@@ -414,6 +414,7 @@ class MetagenomicsWorkflow(SRAReadsModule, QCModule, ReadRecruitmentModule, Cont
         new_group_sizes = {}
         assembly_members = {}
         assembly_types   = {}
+        assembly_base_groups = {}
 
         for g, members in base_groups.items():
             sr_members = [s for s in members if types_by_sample.get(s, {}).get('has_sr')]
@@ -433,6 +434,8 @@ class MetagenomicsWorkflow(SRAReadsModule, QCModule, ReadRecruitmentModule, Cont
                 assembly_members[g_lr] = lr_rs
                 assembly_types[g_sr] = 'SR'
                 assembly_types[g_lr] = 'LR'
+                assembly_base_groups[g_sr] = g
+                assembly_base_groups[g_lr] = g
 
             elif sr_members:
                 new_group_names.append(g)
@@ -440,6 +443,7 @@ class MetagenomicsWorkflow(SRAReadsModule, QCModule, ReadRecruitmentModule, Cont
                 new_group_sizes[g] = len(sr_members)
                 assembly_members[g] = sr_rs
                 assembly_types[g] = 'SR'
+                assembly_base_groups[g] = g
 
             elif lr_members:
                 new_group_names.append(g)
@@ -447,6 +451,7 @@ class MetagenomicsWorkflow(SRAReadsModule, QCModule, ReadRecruitmentModule, Cont
                 new_group_sizes[g] = len(lr_members)
                 assembly_members[g] = lr_rs
                 assembly_types[g] = 'LR'
+                assembly_base_groups[g] = g
 
             else:
                 run.warning(f"Group '{g}' has no SR or LR reads; skipping.")
@@ -455,6 +460,7 @@ class MetagenomicsWorkflow(SRAReadsModule, QCModule, ReadRecruitmentModule, Cont
         self.group_sizes = new_group_sizes
         self.assembly_members = assembly_members
         self.assembly_types = assembly_types
+        self.assembly_base_groups = assembly_base_groups
 
 
     def init_kraken(self):
@@ -950,8 +956,14 @@ class MetagenomicsWorkflow(SRAReadsModule, QCModule, ReadRecruitmentModule, Cont
         if self.get_param_value_from_config('all_against_all'):
             return [rs['id'] for rs in self.readsets]
 
-        # removes the suffix _SR or _LR if present
-        base = group_id[:-3] if group_id.endswith(("_SR", "_LR")) else group_id
+        if self.references_mode:
+            base = group_id
+        else:
+            # Map expanded assembly IDs (e.g. <group>_SR / <group>_LR) back to their base group
+            base = getattr(self, 'assembly_base_groups', {}).get(
+                group_id,
+                group_id[:-3] if group_id.endswith(("_SR", "_LR")) else group_id,
+            )
 
         return [rs['id'] for rs in self.readsets if rs.get('group') == base]
 
