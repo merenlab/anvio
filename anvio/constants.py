@@ -757,3 +757,4 @@ discov_default_contig_window_percentage = 1  # 1% of contig length for contig-le
 discov_default_contig_min_window_length = 300  # minimum window length for contig percentage mode
 discov_default_contig_max_window_length = discov_default_bin_window_length  # maximum window length for any percentage mode
 discov_default_min_reads = 20  # minimum number of mapped reads to compute S and E (otherwise, discov = D^2)
+discov_default_presence_threshold = 0.6  # minimum discov for a genome to be considered present in a sample (see utils.get_discov_interpretation)
