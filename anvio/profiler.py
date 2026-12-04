@@ -845,6 +845,10 @@ class BAMProfilerQuick:
             cursor = 0
             contig_boundaries = []  # list of (offset, contig_name) for window position translation
 
+            # read identity histograms of all contigs in the bin are added up
+            bin_identity_histogram = np.zeros(bamops.READ_IDENTITY_BINS.num_bins, dtype=np.int64) if self.compute_identity_histograms else None
+            bin_num_below_min_identity = 0
+
             for contig_name in bin_data['contigs']:
                 contigs_processed += 1
                 mem_usage, mem_diff = self._update_progress(mem_tracker, mem_usage, mem_diff, bam_index, contigs_processed, num_contigs, total_num_bam_files)
@@ -854,6 +858,10 @@ class BAMProfilerQuick:
                     continue
 
                 bin_num_reads += coverage_obj.num_reads
+
+                if self.compute_identity_histograms:
+                    bin_identity_histogram += coverage_obj.identity_histograms[0]
+                    bin_num_below_min_identity += int(coverage_obj.num_below_min_identity[0])
 
                 # this part of the code could be written in a much more easy-to-read fashion. but it is the
                 # way it is just to achieve maximum memory use efficiency .. especially in minimal mode.
