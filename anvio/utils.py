@@ -523,7 +523,7 @@ def tar_extract_file(input_file_path, output_file_path=None, keep_original=True)
         os.remove(input_file_path)
 
 
-def validate_discov_params(window_length, window_length_as_percentage, min_window_length, max_window_length, alpha, discov_formula, min_reads, require_window_param=True):
+def validate_discov_params(window_length, window_length_as_percentage, min_window_length, max_window_length, alpha, discov_formula, min_reads, require_window_param=True, presence_threshold=None):
     """Validate distribution of coverage (discov) parameters and raise ConfigError for any invalid combination.
 
     Parameters
@@ -548,6 +548,9 @@ def validate_discov_params(window_length, window_length_as_percentage, min_windo
         When True, raise an error if neither window_length nor window_length_as_percentage
         is set. Set to False for callers (e.g. anvi-summarize) that supply context-sensitive
         defaults when the user omits both flags.
+    presence_threshold : float or None
+        The minimum discov score for a genome to be considered present (see `get_discov_interpretation`). Must be
+        in [0, 1]. Not checked if None.
     """
     if require_window_param and not window_length and not window_length_as_percentage:
         raise ConfigError("In order to compute distribution of coverage (discov), we need you to specify a scheme "
@@ -607,6 +610,84 @@ def validate_discov_params(window_length, window_length_as_percentage, min_windo
         raise ConfigError(f"The --discov-min-reads parameter must be a non-negative integer, but you provided "
                           f"'{min_reads}'. Please use 0 if you want S and E to be computed regardless of how many reads "
                           f"map to a given sequence.")
+
+    if presence_threshold is not None and not 0 <= presence_threshold <= 1:
+        raise ConfigError(f"The --discov-threshold parameter must be a value between 0 and 1 (inclusive), since that is "
+                          f"the range of discov scores, but you provided '{presence_threshold}'.")
+
+
+# interpretations of discov and read identity peaks (see `get_discov_interpretation`)
+DISCOV_INTERPRETATION_ABSENT = 'no environmental population with similarity to the reference'
+DISCOV_INTERPRETATION_HIGHLY_SIMILAR = 'a highly similar strain (likely >= 99% ANI) is present'
+DISCOV_INTERPRETATION_CLOSELY_RELATED = 'a closely-related population (likely >= 95% ANI) is present'
+DISCOV_INTERPRETATION_SOMEWHAT_CLOSELY_RELATED = 'a somewhat closely-related population (likely >= 90% ANI) is present'
+DISCOV_INTERPRETATION_DISTANTLY_RELATED_80 = 'a distantly-related population (likely >= 80% ANI) is present'
+DISCOV_INTERPRETATION_DISTANTLY_RELATED = 'a distantly-related population is present'
+DISCOV_INTERPRETATION_NO_READ_IDENTITIES = ('a population with similarity to the reference is present (read identities are not '
+                                            'available to tell how closely related it is)')
+
+
+def get_discov_interpretation(discov, discov_threshold, read_identity_peak, fraction_of_reads_near_peak):
+    """Interprets what is in a sample, based on the discov score of a genome and the peak of its read identity histogram
+
+    Discov determines whether an environmental population with similarity to the reference genome is present in a
+    sample. If it is, the peak of the read identity histogram (see `bamops.ReadIdentityBins.get_histogram_peak`)
+    indicates how closely related that population is to the reference, since for populations with ANI of about 80%
+    or higher to the reference, the peak increases linearly with ANI. Below that, reads that map to the reference
+    either have identities that look random, or all have very high identities because they come from genomic
+    regions that are shared between the reference and the environmental population. So when discov is below the
+    threshold, the peak is not used. The interpretation is the first of these that applies:
+
+        - discov < discov_threshold: DISCOV_INTERPRETATION_ABSENT
+        - the peak is NA: DISCOV_INTERPRETATION_NO_READ_IDENTITIES (e.g., because the reads lack MD tags)
+        - the peak is 100 and fraction_of_reads_near_peak > 0.5: DISCOV_INTERPRETATION_HIGHLY_SIMILAR
+        - the peak is > 97: DISCOV_INTERPRETATION_CLOSELY_RELATED
+        - the peak is > 93: DISCOV_INTERPRETATION_SOMEWHAT_CLOSELY_RELATED
+        - the peak is > 87: DISCOV_INTERPRETATION_DISTANTLY_RELATED_80
+        - otherwise: DISCOV_INTERPRETATION_DISTANTLY_RELATED
+
+    These thresholds were determined with genomes, so they should not be used to interpret individual contigs.
+
+    Parameters
+    ==========
+    discov : float or str
+        The discov score.
+    discov_threshold : float
+        The minimum discov score for the genome to be considered present.
+    read_identity_peak : float, str, or None
+        The peak of the read identity histogram, or 'NA' (or None) if there is none.
+    fraction_of_reads_near_peak : float, str, or None
+        The fraction of reads near that peak, or 'NA' (or None) if there is none.
+
+    The values can also be given as they are reported in output files (i.e., as strings), and it is best to do so,
+    so that the interpretation is consistent with the values users see (e.g., a discov of 0.59996 that is reported
+    as 0.6 is not considered to be below a threshold of 0.6).
+
+    Returns
+    =======
+    (present, interpretation) : tuple
+        Whether the genome is considered present (a bool), and the interpretation (a str).
+    """
+
+    if float(discov) < discov_threshold:
+        return False, DISCOV_INTERPRETATION_ABSENT
+
+    if read_identity_peak in [None, 'NA'] or fraction_of_reads_near_peak in [None, 'NA']:
+        return True, DISCOV_INTERPRETATION_NO_READ_IDENTITIES
+
+    read_identity_peak = float(read_identity_peak)
+    fraction_of_reads_near_peak = float(fraction_of_reads_near_peak)
+
+    if read_identity_peak == 100 and fraction_of_reads_near_peak > 0.5:
+        return True, DISCOV_INTERPRETATION_HIGHLY_SIMILAR
+    elif read_identity_peak > 97:
+        return True, DISCOV_INTERPRETATION_CLOSELY_RELATED
+    elif read_identity_peak > 93:
+        return True, DISCOV_INTERPRETATION_SOMEWHAT_CLOSELY_RELATED
+    elif read_identity_peak > 87:
+        return True, DISCOV_INTERPRETATION_DISTANTLY_RELATED_80
+    else:
+        return True, DISCOV_INTERPRETATION_DISTANTLY_RELATED
 
 
 class CoverageStats:
