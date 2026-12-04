@@ -1293,6 +1293,11 @@ class ProfileSummarizer(DatabasesMetaclass, SummarizerSuperClass):
         The number of reads for each contig and bin is the sum of the number of reads assigned to
         their splits (self.num_reads_per_split, loaded in init_collection_profile).
 
+        If the auxiliary database has read identity histograms, the histograms of the splits in each contig
+        and bin are added up, and the peak of the resulting histogram and the fraction of reads near it are
+        reported (just like in anvi-profile-blitz; see bamops.ReadIdentityBins.get_histogram_peak). Otherwise,
+        these values are NA.
+
         When calculate_Q2Q3_carefully is also True, the bin-level CoverageStats result
         is additionally used to update self.collection_profile with accurate Q2Q3 mean
         coverage values.
@@ -1382,6 +1387,16 @@ class ProfileSummarizer(DatabasesMetaclass, SummarizerSuperClass):
         self.run.info('Discov formula', self.discov_formula)
         self.run.info('Minimum number of mapped reads for full discov calculation', self.discov_min_reads)
 
+        # the peaks of read identity histograms are reported alongside discov, using the bins the histograms
+        # were built with (which are stored in the auxiliary database)
+        identity_histogram_bins = self.split_coverage_values.get_identity_histogram_bins()
+        self.run.info('Read identity peaks reported', identity_histogram_bins is not None)
+        if identity_histogram_bins is None:
+            self.run.warning("The auxiliary database of this profile does not include read identity histograms, so "
+                             "the `read_identity_peak` and `fraction_of_reads_near_peak` columns of the discov output "
+                             "will be NA. If you need them, please see the documentation of `anvi-profile` to learn how "
+                             "to get these histograms.", header="NO READ IDENTITY HISTOGRAMS")
+
         bin_level_rows = []
         contig_level_rows = []
         DISCOV_BINS_OUTPUT='discov_bins.txt'
@@ -1410,11 +1425,15 @@ class ProfileSummarizer(DatabasesMetaclass, SummarizerSuperClass):
             # self.split_coverage_values.get() runs a live SQLite query every call and returns
             # {sample_name: array} for all samples at once
             split_coverages = {}
+            split_identity_histograms = {}
             failed_contigs = set()
             for contig_name in sorted_contigs:
                 for split_name in splits_by_contig[contig_name]:
                     try:
                         split_coverages[split_name] = self.split_coverage_values.get(split_name)
+                        if identity_histogram_bins:
+                            # {sample_name: (num_below_min, histogram)}
+                            split_identity_histograms[split_name] = self.split_coverage_values.get_identity_histograms(split_name)
                     except Exception as e:
                         self.progress.reset()
                         self.run.warning(f"Anvi'o failed to retrieve the coverage arrays for split '{split_name}' "
@@ -1429,8 +1448,10 @@ class ProfileSummarizer(DatabasesMetaclass, SummarizerSuperClass):
 
             for sample_name in self.p_meta['samples']:
                 # assemble per-contig arrays from the cached per-split coverage dicts, and per-contig number of reads
+                # (and read identity histograms, if there are any)
                 contig_arrays = {}
                 contig_num_reads = {}
+                contig_identity_histograms = {}
                 for contig_name in sorted_contigs:
                     if contig_name in failed_contigs:
                         continue
@@ -1438,6 +1459,15 @@ class ProfileSummarizer(DatabasesMetaclass, SummarizerSuperClass):
                               for split_name in splits_by_contig[contig_name]]
                     contig_arrays[contig_name] = numpy.concatenate(arrays)
                     contig_num_reads[contig_name] = sum([self.num_reads_per_split[split_name][sample_name] for split_name in splits_by_contig[contig_name]])
+
+                    if identity_histogram_bins:
+                        histogram = numpy.zeros(identity_histogram_bins.num_bins, dtype=numpy.int64)
+                        num_below_min = 0
+                        for split_name in splits_by_contig[contig_name]:
+                            split_num_below_min, split_histogram = split_identity_histograms[split_name][sample_name]
+                            histogram += split_histogram
+                            num_below_min += int(split_num_below_min)
+                        contig_identity_histograms[contig_name] = (histogram, num_below_min)
 
                 if not contig_arrays:
                     continue
@@ -1455,6 +1485,12 @@ class ProfileSummarizer(DatabasesMetaclass, SummarizerSuperClass):
                                                   discov_min_reads=self.discov_min_reads,
                                                   num_reads=contig_num_reads[contig_name],
                                                   report_discov=True)
+
+                    if identity_histogram_bins:
+                        read_identity_peak, fraction_of_reads_near_peak = identity_histogram_bins.get_histogram_peak_for_output(*contig_identity_histograms[contig_name])
+                    else:
+                        read_identity_peak, fraction_of_reads_near_peak = 'NA', 'NA'
+
                     contig_level_rows.append({'bin_name': bin_id,
                                               'contig_name': contig_name,
                                               'sample_name': sample_name,
@@ -1467,7 +1503,9 @@ class ProfileSummarizer(DatabasesMetaclass, SummarizerSuperClass):
                                               'normalized_spread': f"{c_stats.spread_norm:.4}",
                                               'window_depth_evenness': f"{c_stats.window_depth_evenness:.4}",
                                               'spread_evenness_score': f"{c_stats.spread_evenness_score:.4}",
-                                              'discov': f"{c_stats.discov:.4}"})
+                                              'discov': f"{c_stats.discov:.4}",
+                                              'read_identity_peak': read_identity_peak,
+                                              'fraction_of_reads_near_peak': fraction_of_reads_near_peak})
 
                 # Compute bin-level discov; reuse contig arrays
                 if failed_contigs: # unless one of the contig lookups failed; we don't want to compute based on partial bins
@@ -1484,6 +1522,14 @@ class ProfileSummarizer(DatabasesMetaclass, SummarizerSuperClass):
                                               discov_min_reads=self.discov_min_reads,
                                               num_reads=sum(contig_num_reads.values()),
                                               report_discov=True)
+
+                if identity_histogram_bins:
+                    bin_histogram = sum(contig_identity_histograms[c][0] for c in contig_identity_histograms)
+                    bin_num_below_min = sum(contig_identity_histograms[c][1] for c in contig_identity_histograms)
+                    read_identity_peak, fraction_of_reads_near_peak = identity_histogram_bins.get_histogram_peak_for_output(bin_histogram, bin_num_below_min)
+                else:
+                    read_identity_peak, fraction_of_reads_near_peak = 'NA', 'NA'
+
                 bin_level_rows.append({'bin_name': bin_id,
                                        'sample_name': sample_name,
                                        'length': len(bin_array),
@@ -1494,7 +1540,9 @@ class ProfileSummarizer(DatabasesMetaclass, SummarizerSuperClass):
                                        'normalized_spread': f"{b_stats.spread_norm:.4}",
                                        'window_depth_evenness': f"{b_stats.window_depth_evenness:.4}",
                                        'spread_evenness_score': f"{b_stats.spread_evenness_score:.4}",
-                                       'discov': f"{b_stats.discov:.4}"})
+                                       'discov': f"{b_stats.discov:.4}",
+                                       'read_identity_peak': read_identity_peak,
+                                       'fraction_of_reads_near_peak': fraction_of_reads_near_peak})
 
                 # When careful Q2Q3 was also requested, extract it from the bin-level stats here (it was skipped
                 # in init_collection_profile) to avoid redundant array concatenation and computation
@@ -1507,7 +1555,7 @@ class ProfileSummarizer(DatabasesMetaclass, SummarizerSuperClass):
         # is suppressed so the file starts directly with the data columns.
         bin_headers = ['key', 'bin_name', 'sample_name', 'length', 'num_reads', 'num_windows',
                        'actual_prop_windows_covered', 'expected_prop_windows_covered', 'normalized_spread',
-                       'window_depth_evenness', 'spread_evenness_score', 'discov']
+                       'window_depth_evenness', 'spread_evenness_score', 'discov', 'read_identity_peak', 'fraction_of_reads_near_peak']
         output_file_obj = self.get_output_file_handle(sub_directory='bins_across_samples', prefix=DISCOV_BINS_OUTPUT)
         utils.store_dict_as_TAB_delimited_file({i: row for i, row in enumerate(bin_level_rows)},
                                                None,
@@ -1518,7 +1566,7 @@ class ProfileSummarizer(DatabasesMetaclass, SummarizerSuperClass):
         # Write contig-level output
         contig_headers = ['key', 'bin_name', 'contig_name', 'sample_name', 'partial_contig_in_bin', 'length', 'num_reads', 'num_windows',
                           'actual_prop_windows_covered', 'expected_prop_windows_covered', 'normalized_spread',
-                          'window_depth_evenness', 'spread_evenness_score', 'discov']
+                          'window_depth_evenness', 'spread_evenness_score', 'discov', 'read_identity_peak', 'fraction_of_reads_near_peak']
         output_file_obj = self.get_output_file_handle(sub_directory='bins_across_samples', prefix=DISCOV_CONTIGS_OUTPUT)
         utils.store_dict_as_TAB_delimited_file({i: row for i, row in enumerate(contig_level_rows)},
                                                None,
