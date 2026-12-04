@@ -25,6 +25,7 @@ import anvio.summarizer as summarizer
 import os
 import sys
 import gzip
+import html
 import numpy
 import mistune
 import argparse
@@ -1294,6 +1295,8 @@ class ProfileSummarizer(DatabasesMetaclass, SummarizerSuperClass):
     def get_discov_interpretation_label(self, discov, present, discov_interpretation):
         """Returns a sentence or two that explain the discov interpretation of a bin in a sample, for the HTML output
 
+        The key values are in bold, so the label is HTML (and the values in it are escaped).
+
         Parameters
         ==========
         discov : str
@@ -1302,12 +1305,15 @@ class ProfileSummarizer(DatabasesMetaclass, SummarizerSuperClass):
             What `utils.get_discov_interpretation` returned for the bin in the sample.
         """
 
-        label = (f"For this bin, the discov score is {discov}, and with a presence-absence threshold of {self.discov_threshold}, "
-                 f"that suggests that it is {'present in' if present else 'absent from'} this sample.")
+        bold = lambda text: f"<b>{html.escape(str(text))}</b>"
+
+        label = (f"For this bin, the discov score is {bold(discov)}, and with a presence-absence threshold of "
+                 f"{bold(self.discov_threshold)}, that suggests that it is {bold('present in' if present else 'absent from')} "
+                 f"this sample.")
 
         if present:
             label += (f" Specifically, based on the percent identity distribution of mapped reads, it appears that "
-                      f"{discov_interpretation}.")
+                      f"{bold(discov_interpretation)}.")
         else:
             label += (" The read percent identity distribution could still have peaks of high similarity, but this is likely "
                       "because the only reads that can map from this sample are those originating from genomic regions that "
