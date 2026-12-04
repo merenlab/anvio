@@ -880,7 +880,11 @@ function smoothIdentityHistogram(values, sigma) {
   /* Smooths histogram counts with a Gaussian kernel (sigma is in bins). Weights are renormalized at the
      edges, so bins near the ends are not pulled down by the missing bins beyond them. With short reads,
      percent identities can only take a few discrete values (e.g., 99%, 98%, ... for 100 bp reads), which
-     leaves some bins systematically empty and makes bars look jittery, which this evens out. */
+     leaves some bins systematically empty and makes bars look jittery, which this evens out.
+
+     This is the same calculation as `smooth_identity_histogram` in anvio/bamops.py, which anvi'o uses to
+     find the peaks of these histograms (e.g., for anvi-profile-blitz). If you change one, please change the
+     other as well, so that the peaks anvi'o reports match the ones shown here. */
   var radius = Math.ceil(3 * sigma);
   var smoothed = [];
   for (var i = 0; i < values.length; i++) {
