@@ -122,6 +122,7 @@ def get_args():
     groupE.add_argument(*anvio.A('alpha'), **anvio.K('alpha'))
     groupE.add_argument(*anvio.A('discov-formula'), **anvio.K('discov-formula'))
     groupE.add_argument(*anvio.A('discov-min-reads'), **anvio.K('discov-min-reads'))
+    groupE.add_argument(*anvio.A('discov-threshold'), **anvio.K('discov-threshold'))
 
     return parser.get_args(parser)
 
