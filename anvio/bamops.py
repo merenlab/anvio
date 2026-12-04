@@ -158,6 +158,36 @@ class ReadIdentityBins:
         return self.get_bin_midpoints()[peak_index], num_reads_around_peak / (num_reads_in_bins + int(num_below_min))
 
 
+    def get_histogram_peak_for_output(self, histogram, num_below_min):
+        """Returns the peak of a read identity histogram and the fraction of reads near it as text, for output files
+
+        Programs that report these values (anvi-profile-blitz and anvi-summarize) use this so they report them
+        the same way, in their `read_identity_peak` and `fraction_of_reads_near_peak` columns.
+
+        Parameters
+        ==========
+        histogram : 1D numpy array, or None
+            The number of reads in each bin, or None if there is no histogram (e.g., because the reads lack
+            the information needed to determine their percent identity).
+        num_below_min : int
+            The number of reads below the first bin.
+
+        Returns
+        =======
+        (read_identity_peak, fraction_of_reads_near_peak) : tuple of str
+            See `get_histogram_peak`. Both are 'NA' if there is no histogram, or no reads in any of its bins.
+        """
+
+        if histogram is None:
+            return 'NA', 'NA'
+
+        peak_identity, peak_fraction = self.get_histogram_peak(histogram, num_below_min)
+        if peak_identity is None:
+            return 'NA', 'NA'
+
+        return f"{peak_identity}", f"{peak_fraction:.4}"
+
+
 # the bins used by anvi'o profiling, created once (which also validates the constants at import time)
 READ_IDENTITY_BINS = ReadIdentityBins()
 

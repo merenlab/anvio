@@ -970,24 +970,6 @@ class BAMProfilerQuick:
         return coverage_obj
 
 
-    def _get_read_identity_peak_values(self, identity_histogram, num_below_min_identity):
-        """Returns the formatted `read_identity_peak` and `fraction_of_reads_near_peak` values for the output
-
-        Both are NA if there is no histogram (i.e., the reads in the BAM file lack the information needed to
-        determine their percent identity), or no reads in any of its bins (see
-        `bamops.ReadIdentityBins.get_histogram_peak`).
-        """
-
-        if identity_histogram is None:
-            return 'NA', 'NA'
-
-        peak_identity, peak_fraction = bamops.READ_IDENTITY_BINS.get_histogram_peak(identity_histogram, num_below_min_identity)
-        if peak_identity is None:
-            return 'NA', 'NA'
-
-        return f"{peak_identity}", f"{peak_fraction:.4}"
-
-
     def _write_bin_stats(self, output, bin_name, bam_file_name, bin_data, coverage_array, num_reads, window_output=None, contig_boundaries=None, identity_histogram=None, num_below_min_identity=0):
         if self.report_minimal:
             mean = np.mean(coverage_array)
@@ -998,7 +980,7 @@ class BAMProfilerQuick:
                         discov_window_percentage = self.window_length_as_percentage, discov_min_window_len = self.min_window_length,
                         discov_max_window_len = self.max_window_length, discov_alpha=self.alpha, discov_formula=self.discov_formula,
                         discov_min_reads=self.discov_min_reads, return_window_info=window_output is not None, num_reads=num_reads, report_discov=True)
-            read_identity_peak, fraction_of_reads_near_peak = self._get_read_identity_peak_values(identity_histogram, num_below_min_identity)
+            read_identity_peak, fraction_of_reads_near_peak = bamops.READ_IDENTITY_BINS.get_histogram_peak_for_output(identity_histogram, num_below_min_identity)
             output.write(f"{bin_name}\t"
                          f"{bam_file_name}\t"
                          f"{bin_data['length']}\t"
@@ -1051,9 +1033,9 @@ class BAMProfilerQuick:
                         discov_max_window_len = self.max_window_length, discov_alpha=self.alpha, discov_formula=self.discov_formula,
                         discov_min_reads=self.discov_min_reads, return_window_info=window_output is not None, num_reads=coverage_obj.num_reads, report_discov=True)
             if self.compute_identity_histograms:
-                read_identity_peak, fraction_of_reads_near_peak = self._get_read_identity_peak_values(coverage_obj.identity_histograms[0], coverage_obj.num_below_min_identity[0])
+                read_identity_peak, fraction_of_reads_near_peak = bamops.READ_IDENTITY_BINS.get_histogram_peak_for_output(coverage_obj.identity_histograms[0], coverage_obj.num_below_min_identity[0])
             else:
-                read_identity_peak, fraction_of_reads_near_peak = self._get_read_identity_peak_values(None, 0)
+                read_identity_peak, fraction_of_reads_near_peak = 'NA', 'NA'
             output.write(f"{contig_name}\t"
                          f"{bam_file_name}\t"
                          f"{self.contigs_basic_info[contig_name]['length']}\t"
