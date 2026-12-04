@@ -389,6 +389,7 @@
             {% for plot in collection|lookup:bin|lookup:"identity_histograms" %}
             <div style="margin-top: 15px;">
               <div><b>{{ plot.sample_name }}</b> <span style="color: #888888;">(n={{ plot.num_reads }}{% if plot.peak %}; peak: {{ plot.peak.identity }}%; fraction of reads near peak: {{ plot.peak.fraction }}{% endif %})</span></div>
+              <div style="color: #555555; max-width: 466px; font-size: 0.9em; margin: 4px 0px;">{{ plot.discov_label }}</div>
               <svg width="{{ plot.width }}" height="{{ plot.height }}" style="font-family: sans-serif;">
                 <g transform="translate({{ plot.margin_left }},{{ plot.margin_top }})">
                   <rect x="0" y="0" width="{{ plot.panel_width }}" height="{{ plot.bars_height }}" fill="#000000" fill-opacity="0.03"></rect>

@@ -152,6 +152,7 @@ class SummarizerSuperClass(object):
         self.discov_alpha = A('alpha')
         self.discov_formula = A('discov_formula')
         self.discov_min_reads = A('discov_min_reads') if A('discov_min_reads') is not None else constants.discov_default_min_reads
+        self.discov_threshold = A('discov_threshold') if A('discov_threshold') is not None else constants.discov_default_presence_threshold
         self.output_directory = A('output_dir')
         self.quick = A('quick_summary')
         self.light_summary = A('light_summary')
@@ -215,7 +216,8 @@ class SummarizerSuperClass(object):
         if self.report_discov:
             utils.validate_discov_params(self.discov_window_length, self.discov_window_percentage,
                                          self.discov_min_window_length, self.discov_max_window_length, self.discov_alpha,
-                                         self.discov_formula, self.discov_min_reads, require_window_param=False)
+                                         self.discov_formula, self.discov_min_reads, require_window_param=False,
+                                         presence_threshold=self.discov_threshold)
 
 
     def get_output_file_handle(self, sub_directory=None, prefix='output.txt', overwrite=False, within=None, compress_output=False, add_project_name=False):
@@ -1136,9 +1138,9 @@ class ProfileSummarizer(DatabasesMetaclass, SummarizerSuperClass):
         self.reformat_contig_names = False
 
         # filled by `compute_discov_stats` if the auxiliary database has read identity histograms, so they
-        # can be shown in the HTML output.
+        # can be shown in the HTML output along with the discov interpretation.
         self.identity_histogram_bins = None
-        self.bin_identity_histograms = {} # {bin_id: {sample_name: (histogram, num_below_min)}}
+        self.bin_identity_histograms = {} # {bin_id: {sample_name: {'histogram': ..., 'num_below_min': ..., 'discov': ..., 'present': ..., 'discov_interpretation': ...}}}
 
         DatabasesMetaclass.__init__(self, self.args, self.run, self.progress)
         SummarizerSuperClass.__init__(self, self.args, self.run, self.progress)
@@ -1287,6 +1289,31 @@ class ProfileSummarizer(DatabasesMetaclass, SummarizerSuperClass):
 
         # yay
         self.initialized = True
+
+
+    def get_discov_interpretation_label(self, discov, present, discov_interpretation):
+        """Returns a sentence or two that explain the discov interpretation of a bin in a sample, for the HTML output
+
+        Parameters
+        ==========
+        discov : str
+            The discov score of the bin in the sample, as it is reported in the discov output.
+        present, discov_interpretation : bool, str
+            What `utils.get_discov_interpretation` returned for the bin in the sample.
+        """
+
+        label = (f"For this bin, the discov score is {discov}, and with a presence-absence threshold of {self.discov_threshold}, "
+                 f"that suggests that it is {'present in' if present else 'absent from'} this sample.")
+
+        if present:
+            label += (f" Specifically, based on the percent identity distribution of mapped reads, it appears that "
+                      f"{discov_interpretation}.")
+        else:
+            label += (" The read percent identity distribution could still have peaks of high similarity, but this is likely "
+                      "because the only reads that can map from this sample are those originating from genomic regions that "
+                      "are shared between environmental populations and the reference.")
+
+        return label
 
 
     def get_identity_histogram_plot(self, sample_name, histogram, num_below_min, color):
@@ -1541,6 +1568,7 @@ class ProfileSummarizer(DatabasesMetaclass, SummarizerSuperClass):
         self.run.info('Discov alpha value', self.discov_alpha)
         self.run.info('Discov formula', self.discov_formula)
         self.run.info('Minimum number of mapped reads for full discov calculation', self.discov_min_reads)
+        self.run.info('Discov threshold for presence (for discov interpretation)', self.discov_threshold)
 
         # the peaks of read identity histograms are reported alongside discov, using the bins the histograms
         # were built with (which are stored in the auxiliary database)
@@ -1683,13 +1711,22 @@ class ProfileSummarizer(DatabasesMetaclass, SummarizerSuperClass):
                     bin_histogram = sum(contig_identity_histograms[c][0] for c in contig_identity_histograms)
                     bin_num_below_min = sum(contig_identity_histograms[c][1] for c in contig_identity_histograms)
                     read_identity_peak, fraction_of_reads_near_peak = identity_histogram_bins.get_histogram_peak_for_output(bin_histogram, bin_num_below_min)
-
-                    # we keep these for the HTML output
-                    if bin_id not in self.bin_identity_histograms:
-                        self.bin_identity_histograms[bin_id] = {}
-                    self.bin_identity_histograms[bin_id][sample_name] = (bin_histogram, bin_num_below_min)
                 else:
                     read_identity_peak, fraction_of_reads_near_peak = 'NA', 'NA'
+
+                # genome-level interpretation of the discov score and read identity peak (see utils.get_discov_interpretation)
+                discov = f"{b_stats.discov:.4}"
+                present, discov_interpretation = utils.get_discov_interpretation(discov, self.discov_threshold, read_identity_peak, fraction_of_reads_near_peak)
+
+                # we keep these for the HTML output
+                if identity_histogram_bins:
+                    if bin_id not in self.bin_identity_histograms:
+                        self.bin_identity_histograms[bin_id] = {}
+                    self.bin_identity_histograms[bin_id][sample_name] = {'histogram': bin_histogram,
+                                                                         'num_below_min': bin_num_below_min,
+                                                                         'discov': discov,
+                                                                         'present': present,
+                                                                         'discov_interpretation': discov_interpretation}
 
                 bin_level_rows.append({'bin_name': bin_id,
                                        'sample_name': sample_name,
@@ -1701,9 +1738,10 @@ class ProfileSummarizer(DatabasesMetaclass, SummarizerSuperClass):
                                        'normalized_spread': f"{b_stats.spread_norm:.4}",
                                        'window_depth_evenness': f"{b_stats.window_depth_evenness:.4}",
                                        'spread_evenness_score': f"{b_stats.spread_evenness_score:.4}",
-                                       'discov': f"{b_stats.discov:.4}",
+                                       'discov': discov,
                                        'read_identity_peak': read_identity_peak,
-                                       'fraction_of_reads_near_peak': fraction_of_reads_near_peak})
+                                       'fraction_of_reads_near_peak': fraction_of_reads_near_peak,
+                                       'discov_interpretation': discov_interpretation})
 
                 # When careful Q2Q3 was also requested, extract it from the bin-level stats here (it was skipped
                 # in init_collection_profile) to avoid redundant array concatenation and computation
@@ -1716,7 +1754,8 @@ class ProfileSummarizer(DatabasesMetaclass, SummarizerSuperClass):
         # is suppressed so the file starts directly with the data columns.
         bin_headers = ['key', 'bin_name', 'sample_name', 'length', 'num_reads', 'num_windows',
                        'actual_prop_windows_covered', 'expected_prop_windows_covered', 'normalized_spread',
-                       'window_depth_evenness', 'spread_evenness_score', 'discov', 'read_identity_peak', 'fraction_of_reads_near_peak']
+                       'window_depth_evenness', 'spread_evenness_score', 'discov', 'read_identity_peak', 'fraction_of_reads_near_peak',
+                       'discov_interpretation']
         output_file_obj = self.get_output_file_handle(sub_directory='bins_across_samples', prefix=DISCOV_BINS_OUTPUT)
         utils.store_dict_as_TAB_delimited_file({i: row for i, row in enumerate(bin_level_rows)},
                                                None,
@@ -1773,8 +1812,11 @@ class ProfileSummarizer(DatabasesMetaclass, SummarizerSuperClass):
 
             # plots of the read identity histograms of this bin in each sample (only if discov was computed with them)
             if bin_id in self.bin_identity_histograms:
-                self.summary['collection'][bin_id]['identity_histograms'] = [self.get_identity_histogram_plot(sample_name, histogram, num_below_min, self.summary['collection'][bin_id]['color'])
-                                                                             for sample_name, (histogram, num_below_min) in self.bin_identity_histograms[bin_id].items()]
+                self.summary['collection'][bin_id]['identity_histograms'] = []
+                for sample_name, d in self.bin_identity_histograms[bin_id].items():
+                    plot = self.get_identity_histogram_plot(sample_name, d['histogram'], d['num_below_min'], self.summary['collection'][bin_id]['color'])
+                    plot['discov_label'] = self.get_discov_interpretation_label(d['discov'], d['present'], d['discov_interpretation'])
+                    self.summary['collection'][bin_id]['identity_histograms'].append(plot)
 
         self.progress.end()
 

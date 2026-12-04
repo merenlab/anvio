@@ -409,6 +409,7 @@ class BAMProfilerQuick:
         self.alpha = A('alpha')
         self.discov_formula = A('discov_formula')
         self.discov_min_reads = A('discov_min_reads') if A('discov_min_reads') is not None else constants.discov_default_min_reads
+        self.discov_threshold = A('discov_threshold') if A('discov_threshold') is not None else constants.discov_default_presence_threshold
         self.gen_window_level_output = A('gen_window_level_output')
         self.window_output_file_path = None
         if self.gen_window_level_output and self.output_file_path:
@@ -432,6 +433,8 @@ class BAMProfilerQuick:
             self.run.info('Discov alpha value', self.alpha)
             self.run.info('Discov formula', self.discov_formula)
             self.run.info('Minimum number of mapped reads for full discov calculation', self.discov_min_reads)
+            if self.collection_txt_path:
+                self.run.info('Discov threshold for presence', self.discov_threshold)
         if self.gen_window_level_output:
             self.run.info('Window-level output', self.window_output_file_path)
 
@@ -517,7 +520,7 @@ class BAMProfilerQuick:
         if not self.report_minimal and not self.gene_level_stats:
             utils.validate_discov_params(self.window_length, self.window_length_as_percentage,
                                          self.min_window_length, self.max_window_length, self.alpha, self.discov_formula,
-                                         self.discov_min_reads, require_window_param=True)
+                                         self.discov_min_reads, require_window_param=True, presence_threshold=self.discov_threshold)
 
         if self.gen_window_level_output:
             if self.gene_level_stats:
@@ -817,7 +820,7 @@ class BAMProfilerQuick:
             if self.report_minimal:
                 return ['bin', 'sample', 'length', 'gc_content', 'num_mapped_reads', 'detection', 'mean_cov']
             else:
-                return ['bin', 'sample', 'length', 'gc_content', 'num_mapped_reads', 'detection', 'mean_cov', 'q2q3_cov', 'median_cov', 'min_cov', 'max_cov', 'std_cov', 'num_windows', 'actual_prop_windows_covered', 'expected_prop_windows_covered', 'normalized_spread', 'window_depth_evenness', 'spread_evenness_score', 'discov', 'read_identity_peak', 'fraction_of_reads_near_peak']
+                return ['bin', 'sample', 'length', 'gc_content', 'num_mapped_reads', 'detection', 'mean_cov', 'q2q3_cov', 'median_cov', 'min_cov', 'max_cov', 'std_cov', 'num_windows', 'actual_prop_windows_covered', 'expected_prop_windows_covered', 'normalized_spread', 'window_depth_evenness', 'spread_evenness_score', 'discov', 'read_identity_peak', 'fraction_of_reads_near_peak', 'discov_interpretation']
 
         elif reporting_genes:
             if self.report_minimal:
@@ -980,7 +983,10 @@ class BAMProfilerQuick:
                         discov_window_percentage = self.window_length_as_percentage, discov_min_window_len = self.min_window_length,
                         discov_max_window_len = self.max_window_length, discov_alpha=self.alpha, discov_formula=self.discov_formula,
                         discov_min_reads=self.discov_min_reads, return_window_info=window_output is not None, num_reads=num_reads, report_discov=True)
+            discov = f"{C.discov:.4}"
             read_identity_peak, fraction_of_reads_near_peak = bamops.READ_IDENTITY_BINS.get_histogram_peak_for_output(identity_histogram, num_below_min_identity)
+            # genome-level interpretation of the discov score and read identity peak (see utils.get_discov_interpretation)
+            _, discov_interpretation = utils.get_discov_interpretation(discov, self.discov_threshold, read_identity_peak, fraction_of_reads_near_peak)
             output.write(f"{bin_name}\t"
                          f"{bam_file_name}\t"
                          f"{bin_data['length']}\t"
@@ -999,9 +1005,10 @@ class BAMProfilerQuick:
                          f"{C.spread_norm:.4}\t"
                          f"{C.window_depth_evenness:.4}\t"
                          f"{C.spread_evenness_score:.4}\t"
-                         f"{C.discov:.4}\t"
+                         f"{discov}\t"
                          f"{read_identity_peak}\t"
-                         f"{fraction_of_reads_near_peak}\n")
+                         f"{fraction_of_reads_near_peak}\t"
+                         f"{discov_interpretation}\n")
             if window_output:
                 self._write_window_rows(window_output, bam_file_name, C.windows, bin_name=bin_name, contig_boundaries=contig_boundaries)
 
