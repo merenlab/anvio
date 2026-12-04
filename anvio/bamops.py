@@ -113,13 +113,16 @@ class ReadIdentityBins:
         return [lower + self.bin_width / 2 for lower in self.get_bin_lower_limits()[:-1]] + [100.0]
 
 
-    def get_histogram_peak(self, histogram, num_below_min):
+    def get_histogram_peak(self, histogram, num_below_min, tie_tolerance=0.01):
         """Returns the location of the peak of a read identity histogram, and the fraction of reads around it
 
         The peak is the bin with the highest value after the histogram is smoothed (see
         `smooth_identity_histogram`), which evens out bins that are systematically empty because short
-        reads can only have a few distinct percent identities. If more than one bin has that value, the
-        one with the highest percent identity is the peak.
+        reads can only have a few distinct percent identities. All bins whose smoothed value is within
+        `tie_tolerance` (i.e., 1%) of the highest one are considered tied, and the one with the highest
+        percent identity among them is the peak. Without this tolerance, histograms with a plateau of
+        nearly equal bins would get their peak from whichever bin happens to be slightly higher, so very
+        similar histograms (e.g., from two samples of the same population) could get very different peaks.
 
         Since such systematically empty bins can also be the peak after smoothing, the fraction of reads
         is calculated for the peak bin and the bins on either side of it (only the one below it if the
@@ -131,6 +134,8 @@ class ReadIdentityBins:
             The number of reads in each bin.
         num_below_min : int
             The number of reads below the first bin.
+        tie_tolerance : float, 0.01
+            Bins with a smoothed value of at least (1 - tie_tolerance) times the highest one are tied.
 
         Returns
         =======
@@ -150,8 +155,9 @@ class ReadIdentityBins:
 
         smoothed = smooth_identity_histogram(histogram)
 
-        # argmax returns the first of tied bins, so it is applied to the reversed array to get the last one
-        peak_index = self.num_bins - 1 - int(np.argmax(smoothed[::-1]))
+        # the last of the tied bins is the one with the highest percent identity
+        tied_bins = np.flatnonzero(smoothed >= smoothed.max() * (1 - tie_tolerance))
+        peak_index = int(tied_bins[-1])
 
         num_reads_around_peak = int(histogram[max(0, peak_index - 1):peak_index + 2].sum())
 
