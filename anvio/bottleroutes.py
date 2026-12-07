@@ -682,9 +682,8 @@ class BottleApplication(Bottle):
             If histograms are available, `identity_histograms` is a dict with the lower limits of the bins, the
             min percent identity used during profiling (if any), and for each layer (in the same order as
             `layers`) the histogram counts, the smoothed histogram counts (see `bamops.smooth_identity_histogram`,
-            which is also what anvi'o uses to find the peaks of these histograms, so the interface and the output
-            files of other programs agree), and the number of reads below the first bin, and `unavailable_reason`
-            is None. Otherwise, `identity_histograms` is None, and `unavailable_reason` is a message for the user
+            which is also what anvi'o uses to find the peaks of these histograms), and the number of reads below
+            the first bin, and `unavailable_reason` is None. Otherwise, `identity_histograms` is None, and `unavailable_reason` is a message for the user
             that explains why the histograms are not available.
         """
 
