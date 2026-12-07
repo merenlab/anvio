@@ -618,7 +618,7 @@ def validate_discov_params(window_length, window_length_as_percentage, min_windo
 
 # interpretations of discov and read identity peaks (see `get_discov_interpretation`)
 DISCOV_INTERPRETATION_ABSENT = 'no environmental population with similarity to the reference'
-DISCOV_INTERPRETATION_HIGHLY_SIMILAR = 'a highly similar strain (likely >= 99% ANI) is present'
+DISCOV_INTERPRETATION_HIGHLY_SIMILAR = 'a highly similar population (likely >= 99% ANI) is present'
 DISCOV_INTERPRETATION_CLOSELY_RELATED = 'a closely-related population (likely >= 95% ANI) is present'
 DISCOV_INTERPRETATION_SOMEWHAT_CLOSELY_RELATED = 'a somewhat closely-related population (likely >= 90% ANI) is present'
 DISCOV_INTERPRETATION_DISTANTLY_RELATED_80 = 'a distantly-related population (likely >= 80% ANI) is present'
