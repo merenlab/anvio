@@ -1322,11 +1322,76 @@ class ProfileSummarizer(DatabasesMetaclass, SummarizerSuperClass):
         return label
 
 
+    def get_monotone_curve_path(self, points):
+        """Returns SVG path commands for a smooth curve through points, without the initial 'M'
+
+        This is a port of the 'monotone' interpolation of d3 v3 (`d3_svg_lineMonotone`), which the inspect page
+        of the interactive interface uses to draw smoothed read identity histograms (see `drawIdentityHistogram`
+        in charts.js), so the curves in the HTML output look the same. The curve is a cubic Hermite spline whose
+        tangents are adjusted so that it never overshoots the points (i.e., it does not create peaks or dips
+        that are not in the data).
+
+        Parameters
+        ==========
+        points : list of (x, y) tuples
+            The points in SVG coordinates, with strictly increasing x values.
+
+        Returns
+        =======
+        path : str
+            For instance, 'C x1,y1 x2,y2 x,y C ...', to follow an 'M' to the first point (or an 'L' to it
+            in an area path).
+        """
+
+        def slope(p0, p1):
+            return (p1[1] - p0[1]) / (p1[0] - p0[0])
+
+        if len(points) < 3:
+            return ' '.join([f"L {px},{py}" for px, py in points[1:]])
+
+        # initial tangents are the average slopes of the segments on either side of each point
+        n = len(points) - 1
+        m = [0.0] * (n + 1)
+        d = m[0] = slope(points[0], points[1])
+        for i in range(1, n):
+            d_next = slope(points[i], points[i + 1])
+            m[i] = (d + d_next) / 2
+            d = d_next
+        m[n] = d
+
+        # tangents are then flattened on flat segments and scaled down where they would overshoot
+        for i in range(n):
+            d = slope(points[i], points[i + 1])
+            if abs(d) < 1e-6:
+                m[i] = m[i + 1] = 0
+            else:
+                a, b = m[i] / d, m[i + 1] / d
+                s = a * a + b * b
+                if s > 9:
+                    s = d * 3 / (s ** 0.5)
+                    m[i], m[i + 1] = s * a, s * b
+
+        # and turned into offsets of the Bezier control points
+        tangents = []
+        for i in range(n + 1):
+            s = (points[min(n, i + 1)][0] - points[max(0, i - 1)][0]) / (6 * (1 + m[i] * m[i]))
+            tangents.append((s, m[i] * s))
+
+        segments = []
+        for i in range(n):
+            (x0, y0), (x1, y1) = points[i], points[i + 1]
+            (tx0, ty0), (tx1, ty1) = tangents[i], tangents[i + 1]
+            segments.append(f"C {round(x0 + tx0, 2)},{round(y0 + ty0, 2)} {round(x1 - tx1, 2)},{round(y1 - ty1, 2)} {x1},{y1}")
+
+        return ' '.join(segments)
+
+
     def get_identity_histogram_plot(self, sample_name, histogram, num_below_min, color):
         """Returns the geometry of an SVG plot of a read identity histogram, for the HTML output
 
         This draws the histogram the same way the inspect page of the interactive interface does (see
-        `Chart.prototype.drawIdentityHistogram` in charts.js). In addition, the peak of the
+        `Chart.prototype.drawIdentityHistogram` in charts.js), including the curve of the smoothed histogram
+        (see `get_monotone_curve_path`). In addition, the peak of the
         histogram (see `bamops.ReadIdentityBins.get_histogram_peak`) is marked with a dashed line. The template
         `profile-index.tmpl` turns the returned dictionary into SVG elements.
 
@@ -1444,14 +1509,16 @@ class ProfileSummarizer(DatabasesMetaclass, SummarizerSuperClass):
                                  'label': f"<{format_identity(min_identity)}%: {pretty(num_below_min)} reads ({format_pct(num_below_min / total_reads)})"}
 
         # the smoothed area goes through the centers of the bins, plus the outer edges of the first and last bins
-        # so that it spans the full range. points are ordered by increasing x (i.e., decreasing identity)
+        # so that it spans the full range. points are ordered by increasing x (i.e., decreasing identity), and
+        # connected with the same monotone curve as on the inspect page
         points = [(x(2), smoothed_fractions[0])] + \
                  [(round((x(2 + i) + x(3 + i)) / 2, 2), smoothed_fractions[i]) for i in range(num_bins)] + \
                  [(x(2 + num_bins), smoothed_fractions[-1])]
         points.reverse()
-        line = ' L '.join([f"{px},{y(f)}" for px, f in points])
-        plot['line_path'] = f"M {line}"
-        plot['area_path'] = f"M {points[0][0]},{bars_height} L {line} L {points[-1][0]},{bars_height} Z"
+        points = [(px, y(f)) for px, f in points]
+        curve = self.get_monotone_curve_path(points)
+        plot['line_path'] = f"M {points[0][0]},{points[0][1]} {curve}"
+        plot['area_path'] = f"M {points[0][0]},{bars_height} L {points[0][0]},{points[0][1]} {curve} L {points[-1][0]},{bars_height} Z"
 
         # bins are also there as invisible bars, so hovering shows the actual counts
         for i in range(num_bins):
