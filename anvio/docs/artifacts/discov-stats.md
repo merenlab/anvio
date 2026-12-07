@@ -130,7 +130,7 @@ You can use discov to decide if a given sequence is present or absent in a metag
 
 To help you get an intuition on how to set the threshold, you can take a look at the distribution of discov scores in our test dataset. We manually-validated present or absent genomes across metagenomes that were randomly subsampled, and computed discov for each genome in each subsample using default parameters, or when changing the S-E formula to linear. Below, each dot represents one genome in one subsample (there are 25 total metagenomes each with 20 subsamples keeping 0.1%% to 100%% of reads, and each metagenome has ~5 present and ~5 absent genomes associated wth it). The dashed line indicates the discov threshold with the best precision and recall (highest F1 score) in each case.
 
-![Discov Distributions](../../images/discov_violin_plots.png){:.center-img .width-50}
+![Discov Distributions](../../images/discov-violin-plots.png){:.center-img}
 
 Some rough guidelines from this data: discov thresholds for determining presence should always be set above 0.5. With all default parameters, a threshold around 0.6 is good for avoiding most false positives. The linear formula is more forgiving/ambiguous for mid-range spread and evenness values, and therefore the threshold should generally be set higher when using the linear version than when using the geometric formula. Note that these recommendations apply to __genome-level metrics__ and specifically when using the default fixed window length of 10,000 bp; we haven't tested contig-level metrics comprehensively enough to suggest thresholds for those yet.
 
