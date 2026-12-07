@@ -204,9 +204,10 @@ def smooth_identity_histogram(histogram, sigma=1):
     Each bin becomes the weighted average of the bins within 3 * sigma bins of it. Weights are renormalized
     at the edges, so bins near the ends are not pulled down by the missing bins beyond them.
 
-    This is the same calculation as `smoothIdentityHistogram` in anvio/data/interactive/js/charts.js,
-    which smooths histograms for display in the interactive interface (with a sigma of 1), so if you
-    change one, please change the other as well.
+    Anvi'o uses this function to find the peaks of read identity histograms (see `ReadIdentityBins.get_histogram_peak`),
+    and to smooth the histograms it shows on the inspect page of the interactive interface (see
+    `get_identity_histograms_for_split` in bottleroutes.py) and in the HTML output of anvi-summarize, so
+    the peaks that anvi'o reports always match the ones users see.
 
     Parameters
     ==========
