@@ -2,13 +2,17 @@
 """Relate changes in tRNA-seq seed abundances to the codon usage of gene functions"""
 
 import os
+import sys
 import warnings
+import numpy as np
 import pandas as pd
 import seaborn as sns
 import scipy.cluster.hierarchy as hierarchy
+import scipy.spatial.distance as distance
 
 from argparse import Namespace
 from functools import partial
+from typing import Union
 
 import anvio
 import anvio.terminal as terminal
@@ -31,7 +35,7 @@ __copyright__ = "Copyleft 2015-2022, the Meren Lab (http://merenlab.org/)"
 __credits__ = []
 __license__ = "GPL 3.0"
 __version__ = anvio.__version__
-__authors__ = ['semiller10']
+__authors__ = ['semiller10', 'tucker4']
 __resources__ = []
 __tags__ = ['trnaseq']
 __requires__ = ['trnaseq-contigs-db', 'contigs-db']
@@ -72,38 +76,46 @@ ete_newick_decoding_dict = {v: k for k, v in ete_newick_encoding_dict.items()}
 def main():
     args = get_args()
 
-    ran_helper_mode = run_helper_modes(args)
-    if ran_helper_mode:
-        return
+    try:
+        ran_helper_mode = run_helper_modes(args)
+        if ran_helper_mode:
+            return
 
-    sanity_check(args)
-    args.normalization_methods = args.normalize_affinity if args.normalize_affinity else []
-    # Add an argument the opposite of `no_codon_dendrogram`.
-    args.plot_codon_dendrogram = True if args.plot and not args.no_codon_dendrogram else False
+        sanity_check(args)
+        args.normalization_methods = args.normalize_affinity if args.normalize_affinity else []
+        # Add an argument the opposite of `no_codon_dendrogram`.
+        args.plot_codon_dendrogram = True if args.plot and not args.no_codon_dendrogram else False
 
-    (affinities_dict, stderrs_dict,
-     isoacceptor_abund_ratios_dict, isoacceptor_codon_weights_dict) = get_affinities(args)
-    write_affinity_tables(args, affinities_dict)
-    write_affinity_stderr_tables(args, stderrs_dict)
-    write_isoacceptor_abundance_ratio_tables(args, isoacceptor_abund_ratios_dict)
-    write_isoacceptor_codon_weights_tables(args, isoacceptor_codon_weights_dict)
+        affinities_dict, stderrs_dict, isoacceptor_abund_ratios_dict, \
+            isoacceptor_codon_weights_dict, contributions_dict = get_affinities(args)
+        write_affinity_tables(args, affinities_dict)
+        write_affinity_stderr_tables(args, stderrs_dict)
+        write_isoacceptor_abundance_ratio_tables(args, isoacceptor_abund_ratios_dict)
+        write_isoacceptor_codon_weights_tables(args, isoacceptor_codon_weights_dict)
+        write_isoacceptor_contribution_tables(args, contributions_dict)
 
-    codon_frequency_dict = get_general_codon_frequencies(args, affinities_dict)
-    write_general_codon_frequency_tables(args, codon_frequency_dict)
+        codon_frequency_dict = get_general_codon_frequencies(args, affinities_dict)
+        write_general_codon_frequency_tables(args, codon_frequency_dict)
 
-    # If no subsetting occurred, the returned subset affinity tables contain the identical data as
-    # the passed affinity tables. Subset after generating the codon frequency tables, because those
-    # tables can be saved to file, including all, rather than a subset of, genes or functions for
-    # which affinity was calculated.
-    subset_affinities_dict = subset_affinity_entries(args, affinities_dict)
+        # If no subsetting occurred, the returned subset affinity tables contain the identical data
+        # as the passed affinity tables. Subset after generating the codon frequency tables, because
+        # those tables can be saved to file, including all, rather than a subset of, genes or
+        # functions for which affinity was calculated.
+        subset_affinities_dict = subset_affinity_entries(args, affinities_dict)
 
-    codon_linkage_dict = get_codon_linkage(args, codon_frequency_dict, subset_affinities_dict)
-    write_codon_newick_files(args, codon_linkage_dict)
+        codon_linkage_dict = get_codon_linkage(args, codon_frequency_dict, subset_affinities_dict)
+        write_codon_newick_files(args, codon_linkage_dict)
 
-    sample_linkage_dict = get_sample_linkage(args, subset_affinities_dict)
-    write_sample_newick_files(args, sample_linkage_dict)
+        sample_linkage_dict = get_sample_linkage(args, subset_affinities_dict)
+        write_sample_newick_files(args, sample_linkage_dict)
 
-    plot_affinities(args, subset_affinities_dict, codon_linkage_dict, sample_linkage_dict)
+        plot_affinities(args, subset_affinities_dict, codon_linkage_dict, sample_linkage_dict)
+    except ConfigError as e:
+        print(e)
+        sys.exit(-1)
+    except FilesNPathsError as e:
+        print(e)
+        sys.exit(-2)
 
 
 def get_args():
@@ -114,7 +126,7 @@ def get_args():
         "TWO FILES are required to compute affinities: "
         "(1) A 'trnaseq'-variant contigs database produced by `anvi-merge-trnaseq` and integrated "
         "with (meta)genomic contigs database(s) by `anvi-integrate-trnaseq`, "
-        "(2) a table of **specific** coverages of seeds produced by `anvi-tabulate-trnaseq` from "
+        "(2) a table of tRNA seed **specific** coverages produced by `anvi-tabulate-trnaseq` from "
         "the 'trnaseq'-variant contigs database (and other inputs).")
     group1A.add_argument(*anvio.A('trnaseq-contigs-db'),
                          **anvio.K('trnaseq-contigs-db', {'required': False}))
@@ -123,46 +135,45 @@ def get_args():
 
     group1B = parser.add_argument_group(
         'TRNASEQ SAMPLES',
-        "A BASELINE for the isoacceptor abundance ratios that feed affinity must be defined. "
-        "Either designate one sample as the reference (`--reference-sample`), or use the "
-        "geometric mean of isoacceptor relative abundances across the analyzed samples "
-        "(`--reference-mean`); the two options are mutually exclusive. Sample data is found in "
-        "`seeds-specific-txt`. For convenience, running the current program with the "
-        "`--seeds-specific-txt` argument and the `--list-sample` flag prints all sample names to "
-        "the terminal.")
+        "A REFERENCE for the isoacceptor abundance ratios must be defined: each isoacceptor's "
+        "supply in a sample is expressed relative to its abundance in the reference. The "
+        "reference is the geometric mean of relative abundances over a chosen set of samples, "
+        "defined by exactly one of `--reference-sample` (a single sample), `--reference-samples` "
+        "(an explicit set), or `--reference-mean` (all samples). The samples that receive an "
+        "affinity (the analyzed set) are selected independently with `--analyzed-samples` "
+        "(default: all). Sample data is found in `seeds-specific-txt`; run this program with "
+        "`--seeds-specific-txt` and `--list-samples` to print all sample names.")
     group1B.add_argument(
         '-r', '--reference-sample', metavar='SAMPLE_NAME', type=str,
-        help="The name of the tRNA-seq sample to be used as the reference in the calculation of "
-             "affinities. Mutually exclusive with `--reference-mean`.")
+        help="Use a single tRNA-seq sample as the reference: each analyzed sample's isoacceptor "
+             "abundances are compared to this sample's. By default the reference sample is "
+             "excluded from the analyzed set (a sample compared to itself is trivially zero). "
+             "Mutually exclusive with `--reference-samples` and `--reference-mean`.")
     group1B.add_argument(
-        '--reference-mean', metavar='SAMPLE_NAME[S]', nargs='*', type=str, default=None,
-        help="Compare each analyzed sample's isoacceptor relative abundances to the geometric "
-             "mean of those abundances across the analyzed samples, rather than to a single "
-             "designated reference sample. This is the appropriate choice for datasets in which "
-             "no sample is naturally the reference. Under the geometric-mean centroid, the "
-             "log-ratios across samples sum to zero per isoacceptor, so no sample is privileged, "
-             "and every analyzed sample receives an affinity column in the output. Used as a "
-             "flag with no arguments, every sample in `seeds-specific-txt` is analyzed and "
-             "contributes to the geometric mean. Used with one or more sample names, only those "
-             "samples are analyzed and contribute to the geometric mean. Mutually exclusive with "
-             "`--reference-sample`. The companion option `--nonreference-samples` is for "
-             "`--reference-sample` mode only; in `--reference-mean` mode the sample subset is "
-             "passed directly to `--reference-mean`.")
+        '--reference-samples', metavar='SAMPLE_NAME', nargs='+', type=str, default=None,
+        help="Use the geometric mean of relative abundances across these samples as the "
+             "reference. Useful when the meaningful baseline is a group of samples (e.g., all "
+             "samples at one phase of a cycle). The reference set is independent of the analyzed "
+             "set (`--analyzed-samples`) and the two may overlap. Mutually exclusive with "
+             "`--reference-sample` and `--reference-mean`.")
     group1B.add_argument(
-        '-n', '--nonreference-samples', metavar='SAMPLE_NAME[S]', nargs='+', type=str,
-        help="Names of tRNA-seq samples to be analyzed in `--reference-sample` mode, beside the "
-             "specified reference sample. By default, when this argument is not used, every "
-             "sample in `seeds-specific-txt` other than the reference is analyzed. Not valid in "
-             "`--reference-mean` mode (pass the sample subset to `--reference-mean` directly). "
-             "This argument selects samples but does NOT order them; use `--sample-order` to "
-             "control the column order of the output tables.")
+        '--reference-mean', default=False, action='store_true',
+        help="Use the geometric mean of relative abundances across ALL samples as the reference. "
+             "The appropriate choice when no single sample is naturally the reference. "
+             "Equivalent to passing every sample to `--reference-samples`. Mutually exclusive "
+             "with `--reference-sample` and `--reference-samples`.")
+    group1B.add_argument(
+        '-a', '--analyzed-samples', metavar='SAMPLE_NAME[S]', nargs='+', type=str,
+        help="Names of the tRNA-seq samples to compute affinities for (the analyzed set), in any "
+             "reference mode. By default every sample is analyzed (excluding the single "
+             "`--reference-sample`, if one is used). This chooses which samples get an affinity "
+             "column; it does not affect the reference. Use `--sample-order` to control column "
+             "order. Analyzed samples may also belong to the reference set.")
     group1B.add_argument(
         '--sample-order', metavar='SAMPLE_NAME[S]', nargs='+', type=str,
         help="Explicitly order the analyzed tRNA-seq samples in the output affinity tables. The "
-             "provided list must contain exactly the analyzed samples (i.e., the samples that "
-             "survive any `--nonreference-samples` subsetting); a mismatch is an error. By "
-             "default, when this argument is not used, sample columns are ordered "
-             "alphabetically in both `--reference-sample` and `--reference-mean` modes.")
+             "provided list must contain exactly the analyzed samples; a mismatch is an error. By "
+             "default, sample columns are ordered alphabetically.")
 
     group1C = parser.add_argument_group(
         'GENOMIC INPUTS',
@@ -195,23 +206,6 @@ def get_args():
     group1C.add_argument(*anvio.A('external-genomes'), **anvio.K('external-genomes'))
 
     group1D = parser.add_argument_group(
-        'AFFINITY METRIC',
-        "Affinity measures the relationship between the log isoacceptor abundance ratios from "
-        "the tRNA-seq data (non-reference/reference in `--reference-sample` mode, "
-        "sample/geometric-mean in `--reference-mean` mode) and the relative isoacceptor codon "
-        "weights from the function/gene codon frequency data.")
-    group1D.add_argument( # TODO: allow multiple affinity types, producing multiple output files
-        '--affinity-type', type=str, choices=['pearson', 'spearman', 'dot'], default='pearson',
-        help="Affinity can be calculated using the Pearson correlation coefficient, the Spearman "
-             "rank correlation coefficient, or the dot product. Correlation coefficients are "
-             "normalized to the range, [-1, 1], allowing direct comparison of affinities between "
-             "(non-reference) tRNA-seq samples. Spearman is better than Pearson at measuring "
-             "non-linear relationships between the two variables. Unlike correlation coefficients, "
-             "the dot product is not normalized and so cannot be directly compared between "
-             "samples. It scales with the magnitude of the change in the tRNA pool between the "
-             "reference and non-reference samples.")
-
-    group1E = parser.add_argument_group(
         'OUTPUT',
         "This program requires an output file argument. The output path is a template. Depending "
         "on the arguments, an affinity table can be written there and/or files can be written to "
@@ -223,30 +217,30 @@ def get_args():
         "their paths are likewise derived from the template path. If this program is only run to "
         "generate plots from existing data files rather than to write new files, then a plot can "
         "be stored at the output path, or plots are stored at paths derived from this template.")
-    group1E.add_argument(*anvio.A('output-file'), **anvio.K('output-file'))
-    group1E.add_argument(
+    group1D.add_argument(*anvio.A('output-file'), **anvio.K('output-file'))
+    group1D.add_argument(
         '--separate-genomes', default=False, action='store_true',
         help="Write separate affinity output files for each genome. The name of each genome/bin "
              "is inserted into the output path after a hyphen and before the extension, replacing "
              "any spaces in the name with underscores.")
-    group1E.add_argument(
+    group1D.add_argument(
         '--separate-function-sources', default=False, action='store_true',
         help="Write separate output files for each function source. The name of each source is "
              "inserted into the output path before the extension following a hyphen.")
-    group1E.add_argument(
+    group1D.add_argument(
         '--normalize-affinity',
         nargs='+', choices=['min_max', 'min_max_mean', 'magnitude_min_max'], type=str,
         help="Output normalized affinity data. Normalized affinity data is useful for comparing "
              "which functions (or genes) are favored and disfavored by the tRNA pool across "
-             "multiple (non-reference) samples, especially in graphs; without the option, "
+             "multiple samples, especially in graphs; without the option, "
              "`--shared-isoacceptors`, different isoacceptors can contribute to affinity in each "
              "sample given different sample coverage levels and the effects of isoacceptor "
              "filtering options, so the range of raw affinity values across functions in each "
              "sample can vary for this reason alone despite the same functions being favored and "
              "disfavored across samples. When multiple output tables are written, the name of the "
-             "the normalization option (e.g., 'min_max', 'min_max_mean') is inserted into the "
-             "output path after a hyphen and before the extension. 'raw' is similarly inserted "
-             "into raw affinity output filepaths when normalization is used. "
+             "normalization option (e.g., 'min_max', 'min_max_mean') is inserted into the "
+             "output path after a hyphen and before the extension. The unnormalized (raw) affinity "
+             "table is still written under its base output path. "
              "(1) Min-max normalization of a function in a genome for a given tRNA-seq sample "
              "subtracts the function's affinity from the affinity of the minimum function and "
              "divides by the difference in affinity between the maximum and minimum functions. The "
@@ -259,33 +253,32 @@ def get_args():
              "min-max normalization to yield values that indicate the magnitude of the change in "
              "favorability of the tRNA pool towards functions, disregarding the direction of "
              "change.")
-    group1E.add_argument(
+    group1D.add_argument(
         '--compare-all-function-sources', default=False, action='store_true',
         help="When affinities are calculated for multiple function sources, lump together all "
              "sources in the outputs and apply normalization to all sources. For example, KOfam "
              "and Pfam function affinities could be normalized to each other, written to the same "
              "tables, and shown in the same plots. This flag cannot be used along with "
              "`--separate-function-sources`.")
-    group1E.add_argument(
+    group1D.add_argument(
         '--no-raw-affinity', default=False, action='store_true',
-        help="Do not store tables of raw affinity data. By default, sister tables of regression "
-             "slope standard errors are also written alongside the raw affinity tables, with "
+        help="Do not store tables of raw affinity data. By default, sister tables of affinity "
+             "standard errors are also written alongside the raw affinity tables, with "
              "'-STDERR' inserted before the extension. This flag suppresses both the raw affinity "
              "tables and their stderr companions.")
-    group1E.add_argument(
+    group1D.add_argument(
         '--save-isoacceptor-abundance-ratios', default=False, action='store_true',
         help="Write a table of tRNA isoacceptor abundance ratios. Affinities are derived in part "
-             "from these ratios: non-reference/reference in `--reference-sample` mode, "
-             "sample/geometric-mean across analyzed samples in `--reference-mean` mode. This "
-             "table enables the inspection of data underlying affinities, especially together "
+             "from these ratios: each analyzed sample's relative isoacceptor abundance divided by "
+             "the reference (the geometric mean of relative abundances across the reference set). "
+             "This table enables the inspection of data underlying affinities, especially together "
              "with the output of `--save-isoacceptor-codon-weights`. If `--separate-genomes` is "
              "used, then multiple files are written for each genome, with paths derived from the "
              "provided `--output-file` template. In these paths, '-ABUNDANCE_RATIOS' is added "
              "before the extension. The tables have row indices of genome, decoded amino acid, "
              "and anticodon (including modified wobble nucleotide, if applicable). The column "
-             "headers are tRNA-seq sample names (the analyzed non-reference samples in "
-             "`--reference-sample` mode; every analyzed sample in `--reference-mean` mode).")
-    group1E.add_argument(
+             "headers are the analyzed tRNA-seq sample names.")
+    group1D.add_argument(
         '--save-isoacceptor-codon-weights', default=False, action='store_true',
         help="Write a table of tRNA isoacceptor codon weights, calculated for each isoacceptor "
              "from relative codon frequencies and decoding weights. Affinities are derived in part "
@@ -299,7 +292,7 @@ def get_args():
              "function, and gene information as the corresponding affinity tables. The column "
              "headers are tRNA isoacceptor anticodons (including modified wobble nucleotide, if "
              "applicable).")
-    group1E.add_argument(
+    group1D.add_argument(
         '--save-codon-frequencies', default=False, action='store_true',
         help="Write a table of function or gene codon frequencies. If `--separate-genomes` and/or "
              "`--separate-function-sources` are used, then multiple files are written for each "
@@ -308,8 +301,52 @@ def get_args():
              "before the extension. The tables have the same row indices of genome, function, and "
              "gene information as the corresponding affinity tables. In plot output, these codon "
              "frequency data underlie the x-axis dendrograms of functions or genes.")
+    group1D.add_argument(
+        '--save-isoacceptor-contributions', default=False, action='store_true',
+        help="Write tables decomposing each affinity into additive per-isoacceptor "
+             "contributions. Each isoacceptor's contribution is demand(g,i) * "
+             "log2(supply/reference), and the contributions sum to the affinity exactly. Two "
+             "variants are emitted: the raw contribution, and the SE-normalized contribution "
+             "(contribution / SE(affinity), comparable across gene-sample pairs of differing "
+             "measurement precision). Which variants, aggregations, and statistics are produced "
+             "is controlled by `--contribution-variants`, `--contribution-aggregations`, and "
+             "`--contribution-statistics`. Output paths follow the same `--separate-genomes` / "
+             "`--separate-function-sources` conventions as the other tables, with a "
+             "'-CONTRIBUTIONS' directory rooted alongside the affinity output; see the program "
+             "documentation for the directory layout and the biological reading of the variants.")
+    group1D.add_argument(
+        '--contribution-variants',
+        nargs='+', type=str,
+        choices=list(genomictrnaseq.Affinitizer.contribution_variants),
+        default=None,
+        help="Which contribution variants to compute: 'raw' for the per-isoacceptor contribution "
+             "demand(g,i)*log2(supply/reference) (sums to the affinity), 'norm' for the "
+             "SE-normalized contribution (contribution / SE(affinity)). Requires "
+             "`--save-isoacceptor-contributions`. Default when omitted: "
+             f"{' '.join(genomictrnaseq.Affinitizer.default_contribution_variants)}.")
+    group1D.add_argument(
+        '--contribution-aggregations',
+        nargs='+', type=str,
+        choices=list(genomictrnaseq.Affinitizer.contribution_aggregations),
+        default=None,
+        help="Which contribution aggregation levels to write: 'long' (the full 3-D table with "
+             "one row per (gene, sample, isoacceptor)), 'per_sample' (aggregate over genes), "
+             "'per_gene' (aggregate over samples), 'global' (aggregate over both). Requires "
+             "`--save-isoacceptor-contributions`. Default when omitted: "
+             f"{' '.join(genomictrnaseq.Affinitizer.default_contribution_aggregations)}.")
+    group1D.add_argument(
+        '--contribution-statistics',
+        nargs='+', type=str,
+        choices=list(genomictrnaseq.Affinitizer.contribution_statistics),
+        default=None,
+        help="Which statistics to compute for the aggregated contribution levels (ignored by the "
+             "'long' aggregation, which preserves raw values): 'mean' (mean of signed values), "
+             "'abs_mean' (mean of absolute values, useful for ranking isoacceptors by total "
+             "influence), 'std' (standard deviation of signed values). Requires "
+             "`--save-isoacceptor-contributions`. Default when omitted: "
+             f"{' '.join(genomictrnaseq.Affinitizer.default_contribution_statistics)}.")
 
-    group1F = parser.add_argument_group(
+    group1E = parser.add_argument_group(
         'CLUSTERING',
         "The following arguments control hierarchical clustering and can be supplied for the "
         "production of Newick trees and plots. For both codon frequency and tRNA-seq sample "
@@ -318,17 +355,17 @@ def get_args():
         "distance metrics are listed in the help menu of the hierarchy.distance.pdist function in "
         "the scipy.cluster module. All available linkage methods are listed in the help menu of "
         "the hierarchy.linkage function in the scipy.cluster module.")
-    group1F.add_argument(
+    group1E.add_argument(
         '--codon-distance-metric', metavar='DISTANCE_METRIC', type=str,
         default=constants.distance_metric_default,
         help="The distance metric for the hierarchical clustering of functions or genes by their "
              "codon frequencies.")
-    group1F.add_argument(
+    group1E.add_argument(
         '--codon-linkage-method', metavar='LINKAGE_METHOD', type=str,
         default=constants.linkage_method_default,
         help="The linkage method for the hierarchical clustering of functions or genes by their "
              "codon frequencies.")
-    group1F.add_argument(
+    group1E.add_argument(
         '--save-codon-trees', default=False, action='store_true',
         help="Write Newick-formatted trees of hierarchically clustered codon frequencies. If "
              "functional affinities are calculated, trees are generated per combination of genome "
@@ -339,17 +376,17 @@ def get_args():
              "extension is replaced by '-CODONS.nwk', and the genome name and function source, if "
              "applicable, are added before the extension following hyphens. In plot output, these "
              "trees are displayed as y-axis dendrograms of functions or genes.")
-    group1F.add_argument(
+    group1E.add_argument(
         '--sample-distance-metric', metavar='DISTANCE_METRIC', type=str,
         default=constants.distance_metric_default,
         help="The distance metric for the hierarchical clustering of tRNA-seq samples by their "
              "affinities.")
-    group1F.add_argument(
+    group1E.add_argument(
         '--sample-linkage-method', metavar='LINKAGE_METHOD', type=str,
         default=constants.linkage_method_default,
         help="The linkage method for the hierarchical clustering of tRNA-seq samples by their "
              "affinities.")
-    group1F.add_argument(
+    group1E.add_argument(
         '--save-sample-trees', default=False, action='store_true',
         help="Write Newick-formatted trees of hierarchically clustered tRNA-seq sample affinities. "
              "Trees are generated per combination of genome, function source (unless using either "
@@ -365,7 +402,7 @@ def get_args():
              "select functions or genes, including those filtered for plotting by "
              "`--n-highest-affinity` and `--n-lowest-affinity`.")
 
-    group1G = parser.add_argument_group(
+    group1F = parser.add_argument_group(
         'PLOTS',
         "Static plots can be generated for each genome showing heatmaps of function (or gene) "
         "affinities, with each row being a function and each column being a tRNA-seq sample. A "
@@ -383,49 +420,50 @@ def get_args():
         "https://merenlab.org/tutorials/interactive-interface/ and "
         "https://anvio.org/help/7/programs/anvi-interactive/"
         "#running-anvi-interactive-in-manual-mode)")
-    group1G.add_argument(
+    group1F.add_argument(
         '--plot', default=False, action='store_true',
-        help="Store static plots of function (or gene) affinity. Plots for each combination of "
-             "genome, function annotation source (if `--separate-function-sources` is used), and "
-             "affinity normalization method (if `--normalize-affinity` is used) are written to "
-             "filepaths based on `--output-file`, with the extension changed to '.png'. Genome "
-             "name, function source, and normalization method are inserted before the extension "
-             "following a hyphen. If the program is run solely to generate plots from an existing "
-             "affinity table, then use `--output-file` should specify the (template) path for the "
-             "plot. If the input affinity table path contains a recognized normalization method "
-             "before the extension, then it will also be included in the output path, and the "
-             "scale bar of the heatmap will be adjusted accordingly, with 'min-max' and "
-             "'magnitude-min-max' being on a scale of 0 to 1 and 'min-max-mean' being on a scale "
-             "of -1 to 1.")
-    group1G.add_argument(
+        help="Store static plots of function (or gene) affinity. A plot is made for each "
+             "combination of genome, function annotation source (unless "
+             "`--compare-all-function-sources` is used), and affinity normalization method (if "
+             "`--normalize-affinity` is used) at a path based on `--output-file`, with the "
+             "extension changed to '.pdf'. Following hyphens before the extension, the path adds "
+             "the genome name if more than one genome is plotted, the function source if more than "
+             "one source is plotted or `--separate-function-sources` is used, and the "
+             "normalization method of normalized affinities. If the program is run solely to "
+             "generate plots from an existing affinity table, then `--output-file` should specify "
+             "the (template) path for the plot. A loaded table is plotted on the color scale of "
+             "raw affinities. If it holds normalized affinities, passing their normalization "
+             "method to `--normalize-affinity` also plots them on the scale of that method.")
+    group1F.add_argument(
         '--n-highest-affinity', default=25, type=int,
         help="Plot this number of functions (or genes) with the highest affinities in the genome "
              "averaged across samples. Set this argument and `--n-lowest-affinity` to -1 to plot "
              "all functions. Set this argument to 0 and `--n-lowest-affinity` to a positive "
              "integer to only plot the lowest-affinity functions. In plots of normalized affinity, "
-             "the functions with the highest and lowest unnormalized affinities are displayed.")
-    group1G.add_argument(
+             "the functions with the highest and lowest unnormalized affinities are displayed. The "
+             "default is 25.")
+    group1F.add_argument(
         '--n-lowest-affinity', default=25, type=int,
         help="Plot this number of functions (or genes) with the lowest affinities in the genome "
              "averaged across samples. Set this argument and `--n-highest-affinity` to -1 to plot "
              "all functions. Set this argument to 0 and `--n-highest-affinity` to a positive "
              "integer to only plot the highest-affinity functions. In plots of normalized "
              "affinity, the functions with the highest and lowest unnormalized affinities are "
-             "displayed.")
-    group1G.add_argument(
+             "displayed. The default is 25.")
+    group1F.add_argument(
         '--unlabel-function-accession-source', default=False, action='store_true',
         help="Do not include function accessions or annotation source in the y-axis labels. These "
              "will still be included in Newick tree outputs.")
-    group1G.add_argument(
+    group1F.add_argument(
         '--label-brite-hierarchy', default=False, action='store_true',
         help="When using KEGG BRITE as a function annotation source, display BRITE hierarchies "
              "containing each category rather than the category alone as the y-axis labels. "
              "Regardless, BRITE hierarchies constitute the labels in Newick tree outputs.")
-    group1G.add_argument(
+    group1F.add_argument(
         '--no-codon-dendrogram', default=False, action='store_true',
         help="Remove the y-axis dendrogram clustering functions or genes by their general codon "
              "composition.")
-    group1G.add_argument(
+    group1F.add_argument(
         '--plot-sample-dendrogram', default=False, action='store_true',
         help="This flag adds a dendrogram clustering tRNA-seq samples. Without this flag, samples "
              "are ordered by how they are input to the program or, with `--plot-affinity-file`, "
@@ -435,22 +473,22 @@ def get_args():
              "supplied as a Newick-formatted file by `--plot-sample-tree-file`. Clustering "
              "parameters can be altered with `--sample-distance-metric` and "
              "`--sample-linkage-method`.")
-    group1G.add_argument(
+    group1F.add_argument(
         '--plot-affinity-file', metavar='FILE_PATH', type=str,
         help="An affinity table is needed if running the program only to generate plots.")
-    group1G.add_argument(
+    group1F.add_argument(
         '--select-samples-txt', metavar='FILE_PATH', type=str,
         help="Select a subset tRNA-seq samples in the loaded affinity table for plotting. The "
              "input file should have a single column of sample names. Available sample names in an "
              "affinity table can be printed to the terminal by running this program with the flag, "
              "`--list-samples`.")
-    group1G.add_argument(
+    group1F.add_argument(
         '--plot-codon-file', metavar='FILE_PATH', type=str,
         help="A codon frequency table (see `--save-codon-frequencies` for the proper format) can "
              "be provided if running the program only to generate plots. The table must contain "
              "entries for the displayed functions or genes. Clustering parameters can be altered "
              "with `--sample-distance-metric` and `--sample-linkage-method`.")
-    group1G.add_argument(
+    group1F.add_argument(
         '--plot-codon-tree-file', metavar='NEWICK', type=str,
         help="A Newick-formatted tree of functions or genes from a single genome can be provided "
              "if running the program only to generate plots. `--plot-affinity-file` should be "
@@ -458,13 +496,13 @@ def get_args():
              "annotation source, or functions from multiple sources can be lumped together using "
              "`--compare-all-function-sources`; this program will not split the tree apart into "
              "multiple trees per function source.")
-    group1G.add_argument(
+    group1F.add_argument(
         '--plot-sample-tree-file', metavar='NEWICK', type=str,
         help="A Newick-formatted tree of the tRNA-seq samples can be provided if running the "
              "program only to generate plots. `--plot-affinity-file` should be provided a table "
              "for the corresponding genome.")
 
-    group1H = parser.add_argument_group(
+    group1G = parser.add_argument_group(
         'FUNCTIONS',
         "Functional affinity can be computed for functions from any source, or, indeed, for genes, "
         "in which case, the term \"gene affinity\" should be used instead. By default, functional "
@@ -476,7 +514,7 @@ def get_args():
         "This program makes no effort to avoid redundancy in the genes or functions that are "
         "analyzed. Genes can occur in multiple KEGG KOfams, KEGG BRITE categories, or independent "
         "sources, such as Pfam.")
-    group1H.add_argument(
+    group1G.add_argument(
         '-f', '--function-sources', nargs='*', type=str,
         help="Calculate affinity for functions annotated by these sources, e.g., 'KOfam', "
              "'KEGG_BRITE', 'COG20_FUNCTION'. If `--function-sources` is used as a flag without "
@@ -484,7 +522,7 @@ def get_args():
              "function options or `--gene-affinity`, affinity will be calculated for functions "
              "from the following sources: "
              f"{', '.join(genomictrnaseq.Affinitizer.default_function_sources)}.")
-    group1H.add_argument(
+    group1G.add_argument(
         '--all-brite-categories', default=False, action='store_true',
         help="If using KEGG BRITE as a function source, treat every hierarchy level as a separate "
              "function. For example, \"KEGG Orthology (KO)>>>09100 Metabolism>>>09101 Carbohydrate "
@@ -493,12 +531,12 @@ def get_args():
              "of the hierarchy are ignored. With this flag, higher categories are also reported as "
              "functions: \"09101 Carbohydrate metabolism\", \"09100 Metabolism\", and \"KEGG "
              "Orthology (KO)\".")
-    group1H.add_argument(
+    group1G.add_argument(
         '--function-accessions', nargs='+', type=str,
         help="Calculate affinity for select functions with these accessions from the source "
              "provided in `--function-sources`. To get accessions from multiple sources, instead "
              "use `--select-functions-txt`.")
-    group1H.add_argument(
+    group1G.add_argument(
         '--function-names', nargs='+', type=str,
         help="Calculate affinity for select functions with these names from the source provided in "
              "`--function-sources`. To get function names from multiple sources, instead use "
@@ -507,7 +545,7 @@ def get_args():
              "(KO)>>>09100 Metabolism\" includes and selects \"KEGG Orthology (KO)>>>09100 "
              "Metabolism>>>09101 Carbohydrate metabolism>>>00010 Glycolysis / Gluconeogenesis "
              "[PATH:ko00010]\".")
-    group1H.add_argument(
+    group1G.add_argument(
         '--select-functions-txt', metavar='FILE_PATH', type=str,
         help="Selected functions can be listed in this tab-delimited file of three columns. The "
              "first column should contain function annotation sources, the second column "
@@ -518,12 +556,12 @@ def get_args():
              "\"KEGG Orthology (KO)>>>09100 Metabolism\" includes and selects \"KEGG Orthology "
              "(KO)>>>09100 Metabolism>>>09101 Carbohydrate metabolism>>>00010 Glycolysis / "
              "Gluconeogenesis [PATH:ko00010]\".")
-    group1H.add_argument(
+    group1G.add_argument(
         '--lax-function-sources', default=False, action='store_true',
         help="By default, without this flag, requested function annotation sources must have been "
              "run on every input (meta)genome. With this flag, it doesn't matter if any number of "
              "sources was not run on any number of input (meta)genomes.")
-    group1H.add_argument(
+    group1G.add_argument(
         '--function-blacklist-txt', metavar='FILE_PATH', type=str,
         help="A single-column file of regular expressions that exclude functions from affinity "
              "calculations when patterns occur in function annotation strings. Built-in blacklists "
@@ -532,15 +570,15 @@ def get_args():
              "be provided with this argument. For example, if the file contains the regex, "
              "'[aA]rchaea', then functional annotations containing the substrings, 'archaea' or "
              "'Archaea', are disregarded.")
-    group1H.add_argument(
+    group1G.add_argument(
         '--gene-affinity', default=False, action='store_true',
         help="Compute affinity for genes rather than functions.")
-    group1H.add_argument(
+    group1G.add_argument(
         '--gene-caller-ids', nargs='+', type=int,
         help="Select genes by ID, space-separated, if using `--gene-affinity`, and genomic input "
              "from a single contigs database (not `--internal-genomes` or `--external-genomes`).")
 
-    group1I = parser.add_argument_group(
+    group1H = parser.add_argument_group(
         'SEED ASSIGNMENT',
         "It may not be possible to resolve tRNA transcripts to individual populations or genomes. "
         "tRNAs have relatively short sequences (~70-100 nt) that are often conserved across deep "
@@ -551,7 +589,7 @@ def get_args():
         "`anvi-integrate-trnaseq` cannot have been run with the flag, "
         "`--unambiguous-genome-assignment`, as is the case by default, for the issue of seed "
         "ambiguity to factor into affinity calculations.")
-    group1I.add_argument(
+    group1H.add_argument(
         '--seed-assignment',
         choices=['unambiguous_genome', 'unambiguous_db', 'ambiguous_all', 'ambiguous_choose'],
         type=str, default='unambiguous_genome',
@@ -565,7 +603,11 @@ def get_args():
              "can be run with any number of (meta)genomes, but a selection of these can be used as "
              "inputs to `anvi-compute-trnaseq-functional-affinity`. For example, `unambiguous_db` "
              "could be useful to calculate affinity for a single genome on the basis of "
-             "unambiguous seeds despite multiple genomes having been integrated into the database."
+             "unambiguous seeds despite multiple genomes having been integrated into the database. "
+             "`anvi-integrate-trnaseq` does not store matches to tRNA genes outside the bins being "
+             "integrated, so `unambiguous_db` cannot recognize a seed that matches a gene in an "
+             "integrated bin and a gene outside the integrated bins equally well. To disregard such "
+             "seeds, run `anvi-integrate-trnaseq` with `--unambiguous-genome-assignment`. "
              "(3): `ambiguous_all`: Both unambiguous and ambiguous seeds are used in affinity "
              "calculations. As a result, affinity calculations for different genomes will not be "
              "independent if ambiguous seeds are shared."
@@ -575,7 +617,7 @@ def get_args():
              "For a most likely genome to be chosen, its summed coverage must exceed the "
              "second-highest summed coverage of a genome in every tRNA-seq sample by at least the "
              "`--min-coverage-ratio`. For example, an ambiguous seed matches genomes A, B, and C, "
-             "and there are two samples, 1 and 2 (reference and non-reference). The summed "
+             "and there are two samples, 1 and 2 (reference and analyzed). The summed "
              "coverage of unambiguous seeds assigned to genome A is 10000 in sample 1 and 5000 in "
              "sample 2; coverage for genome B, sample 1 is 1000 and genome B, sample 2 is 100; "
              "coverage for genome C, sample 1 is 500 and genome C, sample 2 is 1000. For sample 1, "
@@ -583,8 +625,9 @@ def get_args():
              "the ratio is 5000/1000 = 5. In both samples, genome A has the highest total "
              "coverage. Therefore, with a `--min-coverage-ratio` ≤5, the ambiguous seed would be "
              "assigned to genome A for affinity calculations. With a `--min-coverage-ratio` >5, "
-             "the ambiguous seed would be excluded from affinity calculations.")
-    group1I.add_argument(
+             "the ambiguous seed would be excluded from affinity calculations. "
+             "The default is `unambiguous_genome`.")
+    group1H.add_argument(
         '--min-coverage-ratio', metavar='FLOAT', type=float,
         default=genomictrnaseq.Affinitizer.default_min_coverage_ratio,
         help="This argument only applies to `--seed-assignment ambiguous_choose` and not any other "
@@ -594,25 +637,26 @@ def get_args():
              "than the other genomes and thereby the likely source of most of the tRNA molecules "
              "represented by the seed. The chosen genome must have at least `--min-coverage-ratio` "
              "greater summed coverage of unambiguous seeds than any of the other genomes in every "
-             "tRNA-seq sample.")
+             "tRNA-seq sample. The default is 5.")
 
-    group1J = parser.add_argument_group(
+    group1I = parser.add_argument_group(
         'ISOACCEPTOR PARAMETERS',
         "The calculation of affinity relies upon the abundances of tRNA isoacceptors, or groups of "
         "seeds with the same anticodon.")
-    group1J.add_argument(
+    group1I.add_argument(
         '--min-coverage', metavar='INT', type=int,
         default=genomictrnaseq.Affinitizer.default_min_coverage,
         help="The coverage threshold for detection of a tRNA isoacceptor. Coverage is measured at "
-             "the 3' (discriminator) nucleotide of the isoacceptor seeds. In `--reference-sample` "
-             "mode the threshold must be met in the reference sample for the isoacceptor to enter "
-             "affinity calculations, and per-sample isoacceptor rows below the threshold are then "
-             "dropped from the analyzed sample's regression. In `--reference-mean` mode the "
-             "isoacceptor's mean `discriminator_1` across the analyzed samples (counting samples "
-             "without a row as zero) must clear the threshold; per-sample rows below the "
-             "threshold are again dropped orthogonally. The flag `--shared-isoacceptors` "
-             "tightens this to 'every analyzed sample must clear the threshold' in both modes.")
-    group1J.add_argument(
+             "the 3' (discriminator) nucleotide of the isoacceptor seeds. The isoacceptor's mean "
+             "`discriminator_1` across the reference set (the samples whose geometric mean is the "
+             "reference; reference samples without a row count as zero) must clear the threshold "
+             "for the isoacceptor to enter affinity calculations -- this keeps the reference "
+             "denominator reliable. With a single `--reference-sample` this reduces to 'that "
+             "sample's coverage must clear the threshold'. Per-sample isoacceptor rows below the "
+             "threshold are then dropped, for analyzed and reference samples alike. The flag "
+             "`--shared-isoacceptors` tightens this to 'every sample used (analyzed or reference) "
+             "must clear the threshold'. The default is 10.")
+    group1I.add_argument(
         '--exclude-unmodified-anticodons', nargs='+', type=str,
         help="Remove tRNA isoacceptors with the given unmodified anticodons from calculation of "
              "affinity. Note that this argument only handles unmodified anticodons. For example, "
@@ -621,7 +665,7 @@ def get_args():
              "modification and tRNA-Ile2, instead use the option `--exclude-modified-anticodons` "
              "with the value, 'ICG LAT'. Exclusion of tRNAs by anticodon occurs before, and "
              "thereby affects, the `--min-isoacceptors` filter.")
-    group1J.add_argument(
+    group1I.add_argument(
         '--exclude-modified-anticodons', nargs='+', type=str,
         help="Remove tRNA isoacceptors with the given modified anticodons from calculation of "
              "anticodon. Recognized modifications are wobble nucleotide I (inosine) (anticodons "
@@ -629,31 +673,32 @@ def get_args():
              "agmatidine, with the only anticodon recognized with this modification being 'LAT'). "
              "Exclusion of tRNAs by anticodon occurs before, and thereby affects, the "
              "`--min-isoacceptors` filter.")
-    group1J.add_argument(
+    group1I.add_argument(
         '--min-isoacceptors', metavar='INT', type=int,
         default=genomictrnaseq.Affinitizer.default_min_isoacceptors,
         help="The minimum number of tRNA isoacceptors that need to be detected in a (meta)genomic "
              "source for affinity to be calculated. For example, say the minimum number of "
              "isoacceptors is 5, there are two internal genomes, A and B, and 10 isoacceptors pass "
              "the minimum coverage threshold in A whereas 4 isoacceptors pass the threshold in B. "
-             "Affinity will be calculated for genome A but not B.")
-    group1J.add_argument(
+             "Affinity will be calculated for genome A but not B. The default is 4.")
+    group1I.add_argument(
         '--shared-isoacceptors', default=False, action='store_true',
-        help="Retain only isoacceptors that pass `--min-coverage` in EVERY analyzed sample (and "
-             "that also pass the other isoacceptor filters). In `--reference-sample` mode 'every "
-             "analyzed sample' means the reference plus all `--nonreference-samples`; in "
-             "`--reference-mean` mode it means every `--nonreference-samples` entry. This "
-             "facilitates the comparison of raw affinity data between samples, because the same "
-             "set of isoacceptors contributes to each sample's regression.")
-    group1J.add_argument(
+        help="Retain only isoacceptors that pass `--min-coverage` in EVERY sample used -- both the "
+             "analyzed samples and the reference-set samples (and that also pass the other "
+             "isoacceptor filters) -- so the same set of isoacceptors anchors every sample's "
+             "affinity. This facilitates comparison of raw affinity data across samples, since the "
+             "analyzed and reference sets then share one isoacceptor universe.")
+    group1I.add_argument(
         '--decoding-weights-txt', metavar='FILE_PATH', type=str,
         help="A tab-delimited file of decoding weights, formatted identically to the file of "
              "default weights generated by running this program with the single option, "
              "`--get-default-decoding-weights`. The default weights used by this program are the "
-             "s(i,j) values from Table 2 of dos Reis, Savva, and Wernisch (2004), which are used "
-             "in their tRNA Adaptation Index (tAI) metric (https://doi.org/10.1093/nar/gkh834). "
+             "bacterial mean wobble s(i,j) values from Table 4 of Sabi and Tuller (2014) "
+             "(https://doi.org/10.1093/dnares/dsu017), which refine the wobble weights of the "
+             "dos Reis, Savva, and Wernisch (2004) tRNA Adaptation Index (tAI) "
+             "(https://doi.org/10.1093/nar/gkh834). "
              "s(i,j) means \"the selective constraint on the efficiency of the codon-anticodon "
-             "coupling.\" Consistent with Table 2, weights are provided for the anticodon wobble "
+             "coupling.\" As in the tAI formulation, weights are provided for the anticodon wobble "
              "nucleotides, A, C, G, T, I (inosine), and L (lysidine) -- these are the row index. "
              "The codon wobble nucleotides, A, C, G, and T, are the column header. A weight of 0 "
              "means that base pairing between the anticodon and codon is maximally efficient "
@@ -674,15 +719,17 @@ def get_args():
              "isoacceptors. For example, say a function contains gene sequences with 1,000 codons "
              "total, of which 300 can be decoded by isoacceptors screened for use in affinity "
              "calculations. If this argument is set to 500, then affinity would not be calculated "
-             "for the function.")
+             "for the function. The default is 0 (no minimum).")
     group1K.add_argument(
         '--function-min-total-codons', type=int, default=0,
         help="Affinity is calculated for functions that contain at least this number of codons "
-             "total. This option cannot be used with `--gene-affinity`.")
+             "total. This option cannot be used with `--gene-affinity`. The default is 0 (no "
+             "minimum).")
     group1K.add_argument(
         '--gene-min-total-codons', type=int, default=0,
         help="Genes must contain at least this number of codons total to contribute to affinity "
-             "calculations. This option can only be used with `--gene-affinity`.")
+             "calculations. This option can only be used with `--gene-affinity`. The default is 0 "
+             "(no minimum).")
     group1K.add_argument(
         '--exclude-codons', nargs='+', type=str,
         help="Remove the given codons from the calculation of affinity.")
@@ -690,26 +737,26 @@ def get_args():
         '--exclude-amino-acids', nargs='+', type=str,
         help="Remove codons that decode the given amino acids from calculation of affinity.")
 
-    group1L = parser.add_argument_group( # TODO: add this functionality
-        'RAREFACTION STATISTICS',
-        "Rarefaction of the tRNA isoacceptors used in calculation of affinity provides a means of "
-        "evaluating how representative the isoacceptors are of the whole tRNA pool. The smaller "
-        "the subset of isoacceptors involved in the calculation, the less reliable the metric is "
-        "at evaluating the gene functions favored for translation by the tRNA pool. Affinity "
-        "results that are sensitive to rarefaction indicate suggest that not enough isoacceptors "
-        "were measured to achieve 'statistical significance'. Separate output files are produced "
-        "for the results of rarefaction.")
-    group1L.add_argument(
-        '--rarefaction-limit', metavar='INT', type=int, default=0,
-        help="Any positive integer for the rarefaction limit will trigger rarefaction of tRNA "
-             "isoacceptors for recomputations of affinities. The rarefaction limit sets the number "
-             "of randomly drawn subsamples of isoacceptors. For example, given a sample with 10 "
-             "isoacceptors used in the calculation of affinity, there are 10 combinations of 1 "
-             "isoacceptor that can be subsampled for recalculation with 1 isoacceptor, 45 "
-             "combinations of 2 isoacceptors, ..., 252 combinations of 5 isoacceptors, ..., and 10 "
-             "combinations of 9 isoacceptors. Setting a rarefaction limit of 100 would not affect "
-             "any subsamples with 100 or fewer combinations, but would, for example, cause random "
-             "subsampling of 100 of the 252 possible combinations of 5 isoacceptors.")
+    # group1L = parser.add_argument_group( # TODO: add this functionality
+    #     'RAREFACTION STATISTICS',
+    #     "Rarefaction of the tRNA isoacceptors used in calculation of affinity provides a means of "
+    #     "evaluating how representative the isoacceptors are of the whole tRNA pool. The smaller "
+    #     "the subset of isoacceptors involved in the calculation, the less reliable the metric is "
+    #     "at evaluating the gene functions favored for translation by the tRNA pool. Affinity "
+    #     "results that are sensitive to rarefaction indicate suggest that not enough isoacceptors "
+    #     "were measured to achieve 'statistical significance'. Separate output files are produced "
+    #     "for the results of rarefaction.")
+    # group1L.add_argument(
+    #     '--rarefaction-limit', metavar='INT', type=int, default=0,
+    #     help="Any positive integer for the rarefaction limit will trigger rarefaction of tRNA "
+    #          "isoacceptors for recomputations of affinities. The rarefaction limit sets the number "
+    #          "of randomly drawn subsamples of isoacceptors. For example, given a sample with 10 "
+    #          "isoacceptors used in the calculation of affinity, there are 10 combinations of 1 "
+    #          "isoacceptor that can be subsampled for recalculation with 1 isoacceptor, 45 "
+    #          "combinations of 2 isoacceptors, ..., 252 combinations of 5 isoacceptors, ..., and 10 "
+    #          "combinations of 9 isoacceptors. Setting a rarefaction limit of 100 would not affect "
+    #          "any subsamples with 100 or fewer combinations, but would, for example, cause random "
+    #          "subsampling of 100 of the 252 possible combinations of 5 isoacceptors.")
 
     group2 = parser.add_argument_group('INFO')
     group2.add_argument(
@@ -791,8 +838,6 @@ def sanity_check(args):
     """Check for valid combinations of arguments."""
     if not args.output_file:
         raise ConfigError("An argument is required for `--output-file`.")
-    if not args.seeds_specific_txt:
-        raise ConfigError("An argument is required for `--seeds-specific-txt`.")
 
     clustering.is_distance_metric_OK(args.codon_distance_metric)
     clustering.is_linkage_method_OK(args.codon_linkage_method)
@@ -831,6 +876,16 @@ def sanity_check(args):
             "`--function-blacklist-txt`.")
 
     if args.plot_affinity_file:
+        if args.save_isoacceptor_contributions:
+            raise ConfigError(
+                "`--save-isoacceptor-contributions` requires affinities to be computed from "
+                "scratch, but `--plot-affinity-file` loads precomputed affinities. Drop one of "
+                "the two flags.")
+        if args.save_isoacceptor_abundance_ratios or args.save_isoacceptor_codon_weights:
+            raise ConfigError(
+                "`--save-isoacceptor-abundance-ratios` and `--save-isoacceptor-codon-weights` "
+                "require affinities to be computed from scratch, but `--plot-affinity-file` loads "
+                "precomputed affinities.")
         sanity_check_plot_affinity_file(args)
         return
 
@@ -853,18 +908,21 @@ def sanity_check(args):
     if args.trnaseq_contigs_db is None:
         raise ConfigError(
             "`--trnaseq-contigs-db` is a required argument for computation of affinities.")
-    if args.reference_sample is None and args.reference_mean is None:
+    if not args.seeds_specific_txt:
         raise ConfigError(
-            "A baseline for the isoacceptor abundance ratios is required: pass either "
-            "`--reference-sample` or `--reference-mean`.")
-    if args.reference_sample and args.reference_mean is not None:
+            "`--seeds-specific-txt` is a required argument for computation of affinities.")
+    n_reference_modes = sum([
+        args.reference_sample is not None,
+        bool(args.reference_samples),
+        bool(args.reference_mean)])
+    if n_reference_modes == 0:
         raise ConfigError(
-            "`--reference-sample` and `--reference-mean` are mutually exclusive.")
-    if args.reference_mean is not None and args.nonreference_samples:
+            "A reference for the isoacceptor abundance ratios is required: pass exactly one of "
+            "`--reference-sample`, `--reference-samples`, or `--reference-mean`.")
+    if n_reference_modes > 1:
         raise ConfigError(
-            "`--nonreference-samples` is for `--reference-sample` mode only. In "
-            "`--reference-mean` mode, pass the sample subset directly to `--reference-mean` "
-            "(no arguments to `--reference-mean` analyzes every sample in `seeds-specific-txt`).")
+            "`--reference-sample`, `--reference-samples`, and `--reference-mean` are mutually "
+            "exclusive; pass exactly one.")
 
     # The following are checks on combinations of genomic inputs.
     if ((args.internal_genomes or args.external_genomes) and
@@ -907,21 +965,25 @@ def sanity_check_plot_affinity_file(args):
         raise ConfigError(
             "`--no-codon-dendrogram` cannot be used with `--plot-codon-file` or "
             "`--plot-codon-tree-file`.")
-    elif not (args.plot_codon_file or args.plot_codon_tree_file):
+    elif not (args.no_codon_dendrogram or args.plot_codon_file or args.plot_codon_tree_file):
         raise ConfigError(
             "To plot the dendrogram of displayed functions or genes, either pass a table of codon "
             "frequency data for tree calculation to `--plot-codon-file`, or pass a Newick tree to "
-            "`--plot-codon-tree-file`.")
+            "`--plot-codon-tree-file`. Use `--no-codon-dendrogram` to plot without the dendrogram.")
 
     if args.plot_codon_tree_file and args.save_codon_trees:
         raise ConfigError(
             "`--plot-codon-tree-file` cannot be used with `--save-codon-trees`. It does not make "
             "sense to resave the tree just loaded for plotting.")
+    if (args.save_codon_frequencies or args.save_codon_trees) and not args.plot_codon_file:
+        raise ConfigError(
+            "`--save-codon-frequencies` and `--save-codon-trees` need codon frequencies, which "
+            "come from `--plot-codon-file` when precomputed affinities are plotted.")
     if args.plot_sample_tree_file and args.save_sample_trees:
         raise ConfigError(
             "`--plot-sample-tree-file` cannot be used with `--save-sample-trees`. It does not make "
             "sense to resave the tree just loaded for plotting.")
-    if args.plot_sample_tree_file and args.normalization_methods:
+    if args.plot_sample_tree_file and args.normalize_affinity:
         raise ConfigError(
             "`--plot-sample-tree-file` cannot be used with `--normalize-affinity`. The sample tree "
             "should be constructed from raw affinities or normalized affinities of a single type. "
@@ -933,7 +995,8 @@ def sanity_check_plot_affinity_file(args):
     if args.plot_codon_file:
         filesnpaths.is_file_tab_delimited(args.plot_codon_file)
     if args.plot_codon_tree_file:
-        filesnpaths.is_proper_newick(args.plot_codon_tree_file)
+        # Gene trees are labeled by gene caller ID.
+        filesnpaths.is_proper_newick(args.plot_codon_tree_file, names_with_only_digits_ok=True)
     if args.plot_sample_tree_file:
         filesnpaths.is_proper_newick(args.plot_sample_tree_file)
 
@@ -974,7 +1037,7 @@ def get_affinities(args):
     """
     Generate or load an affinity table, returning a dictionary containing one or more tables per
     genome, function or gene source, and normalization method. Also return dictionaries of standard
-    errors of the regression slopes used as affinities, plus isoacceptor abundance ratio and
+    errors of the affinities, plus isoacceptor abundance ratio and
     isoacceptor codon weight tables from which affinities are derived.
 
     Parameters
@@ -997,49 +1060,60 @@ def get_affinities(args):
         -- 'min_max', 'min_max_mean', and 'magnitude_min_max' -- being the other possible keys.
 
         The values of the innermost dictionary are affinity tables with rows representing functions
-        or genes and columns representing tRNA-seq samples.
+        or genes and columns representing the tRNA-seq samples in which the genome has affinities.
+
     stderrs_dict : dict or None
         This nested dictionary is structured as follows: genome name -> function or gene source ->
         stderr table. Each stderr table is aligned 1:1 with the corresponding raw affinity table
-        and reports the standard error of the regression slope used as the affinity. Standard
+        and reports the standard error of the affinity (computed from coverage counts). Standard
         errors are only meaningful for raw affinities and are not propagated through normalization.
         `None` is returned in `--plot-affinity-file` mode, where affinities are loaded rather than
         recomputed.
+
     isoacceptor_abund_ratios_dict : dict
         This dictionary is keyed by genome name and contains tables of isoacceptor abundance ratios.
         Affinities are calculated from isoacceptor abundance ratios in conjunction with isoacceptor
         codon weights.
+
     isoacceptor_codon_weights_dict : dict
         This nested dictionary is structured as follows: genome name -> function or gene source ->
         isoacceptor codon weights table. Affinities are calculated from isoacceptor codon weights in
         conjunction with isoacceptor abundance ratios.
+
+    contributions_dict : dict or None
+        When `--save-isoacceptor-contributions` is set: a nested dict
+        `{genome_name: {source: {output_key: pd.DataFrame}}}` of per-isoacceptor
+        contribution tables, with `output_key` strings like 'LONG-RAW' or 'PER_SAMPLE-NORM-MEAN'
+        identifying each (aggregation, variant, statistic) combination. None when the feature is
+        disabled or when affinities are being loaded for plotting (`--plot-affinity-file`).
     """
     if args.plot_affinity_file:
-        # Affinities are being plotted for a single genome but not computed anew.
+        # Affinities are being plotted but not computed anew.
         affinities_dict = load_affinities(args)
         stderrs_dict = None
         isoacceptor_abund_ratios_dict = None
         isoacceptor_codon_weights_dict = None
+        contributions_dict = None
     else:
         # Compute affinities anew.
-        (affinities_dict, stderrs_dict,
-         isoacceptor_abund_ratios_dict, isoacceptor_codon_weights_dict) = generate_affinities(args)
+        affinities_dict, stderrs_dict, isoacceptor_abund_ratios_dict, \
+            isoacceptor_codon_weights_dict, contributions_dict = generate_affinities(args)
 
-    return (affinities_dict, stderrs_dict,
-            isoacceptor_abund_ratios_dict, isoacceptor_codon_weights_dict)
+    return affinities_dict, stderrs_dict, isoacceptor_abund_ratios_dict, \
+        isoacceptor_codon_weights_dict, contributions_dict
 
 
 def load_affinities(args):
-    """Load single genome affinities for the purposes of plotting."""
+    """Load affinities for the purposes of plotting."""
     affinities_df = pd.read_csv(args.plot_affinity_file, sep='\t')
     # Make sure the loaded table is properly formatted.
-    if affinities_df.columns[: 4] == [
+    if affinities_df.columns[: 4].tolist() == [
         'genome_name', 'function_source', 'function_accession', 'function_name']:
         affinities_df = affinities_df.set_index(
             ['genome_name', 'function_source', 'function_accession', 'function_name'])
         args.gene_affinity = False
-    elif affinities_df.columns[: 2] == ['genome_name', 'gene_callers_id']:
-        affinities_df = affinities_df.set_index(['genome_name', 'gene_callers_id'])
+    elif affinities_df.columns[: 2].tolist() == ['genome_name', 'gene_caller_id']:
+        affinities_df = affinities_df.set_index(['genome_name', 'gene_caller_id'])
         if args.gene_affinity is False:
             # Help out the user if they didn't explicitly indicate gene rather function affinity.
             args.gene_affinity = True
@@ -1048,17 +1122,18 @@ def load_affinities(args):
             f"The affinity table loaded from '{args.plot_affinity_file}' does not have the "
             "proper format, with the first columns being 'genome_name', 'function_source', "
             "'function_accession', and 'function_name' for function affinities or 'genome_name' "
-            "and 'gene_callers_id' for gene affinities.")
+            "and 'gene_caller_id' for gene affinities.")
 
     # If also loading a codon tree to plot a y-axis dendrogram, confirm that the table only contains
     # information on one genome.
-    if (args.plot_codon_tree and
+    if (args.plot_codon_tree_file and
         affinities_df.index.get_level_values('genome_name').nunique() > 1):
         raise ConfigError(
-            f"The provided affinity table, '{args.plot_affinity_table}', contains information on "
-            f"more than one genome. However, the provided codon tree, '{args.plot_codon_tree}', is "
-            "only allowed to contain information on one genome. Of course, the affinity table and "
-            "codon tree should contain information on the same genome.")
+            f"The provided affinity table, '{args.plot_affinity_file}', contains information on "
+            "more than one genome. However, the provided codon tree, "
+            f"'{args.plot_codon_tree_file}', is only allowed to contain information on one genome. "
+            "Of course, the affinity table and codon tree should contain information on the same "
+            "genome.")
 
     if args.select_samples_txt:
         # Select a subset of samples.
@@ -1070,68 +1145,85 @@ def load_affinities(args):
             raise ConfigError(
                 "The following samples given in the `--select-samples-txt` file, "
                 f"'{args.select_samples_txt}', are not found in the affinity table loaded from "
-                f"from '{args.plot_affinity_file}'.")
+                f"'{args.plot_affinity_file}': {', '.join(sorted(missing_samples))}")
 
         affinities_df = affinities_df[select_samples]
 
-    # The dictionary of affinity tables will only have one key for a single genome in the outermost
-    # dictionary.
+    if args.plot:
+        if (not args.gene_affinity and
+            affinities_df.index.get_level_values('function_source').nunique() > 1):
+            multiple_sources = True
+        else:
+            multiple_sources = False
+        affinities_df = get_table_with_codon_tree_labels(
+            args, affinities_df, multiple_sources=multiple_sources)
+
+    # Cache the sample columns on `args` for downstream steps, as `generate_affinities` does.
+    args.analyzed_samples = list(affinities_df.columns)
+
     affinities_dict = {}
-    genome_name = affinities_df.index.get_level_values('genome_name')[0]
-    affinities_dict[genome_name] = source_dict = {}
-    if affinities_df.index.get_level_values('function_source').nunique() > 1:
-        multiple_sources = True
-    else:
-        multiple_sources = False
-    if args.gene_affinity:
-        source_dict['genes'] = normalization_dict = {}
-        if args.plot_codon_dendrogram:
-            affinities_df = get_table_with_codon_tree_labels(
-                args, affinities_df, multiple_sources=multiple_sources)
-        normalization_dict['raw'] = affinities_df
-        for normalization_method in args.normalization_methods:
-            normalization_dict[normalization_method] = normalize_affinities_table(affinities_df)
-    elif args.compare_all_function_sources:
-        source_dict['all_functions'] = normalization_dict = {}
-        if args.plot_codon_dendrogram:
-            affinities_df = get_table_with_codon_tree_labels(
-                args, affinities_df, multiple_sources=multiple_sources)
-        normalization_dict['raw'] = affinities_df
-        for normalization_method in args.normalization_methods:
-            normalization_dict[normalization_method] = normalize_affinities_table(affinities_df)
-    else:
-        for source, source_df in affinities_df.groupby('function_source'):
-            source_dict[source] = normalization_dict = {}
-            if args.plot_codon_dendrogram:
-                source_df = get_table_with_codon_tree_labels(
-                    args, source_df, multiple_sources=multiple_sources)
-            normalization_dict['raw'] = source_df
+    for genome_name, genome_df in affinities_df.groupby('genome_name'):
+        # A table for multiple genomes is blank where a genome has no affinities in a sample.
+        genome_df = genome_df.dropna(axis=1, how='all')
+        affinities_dict[genome_name] = source_dict = {}
+        if args.gene_affinity:
+            source_dict['genes'] = normalization_dict = {}
+            normalization_dict['raw'] = genome_df
             for normalization_method in args.normalization_methods:
-                normalization_dict[normalization_method] = normalize_affinities_table(source_df)
+                normalization_dict[normalization_method] = normalize_affinities_table(
+                    genome_df, normalization_method)
+        elif args.compare_all_function_sources:
+            source_dict['all_functions'] = normalization_dict = {}
+            normalization_dict['raw'] = genome_df
+            for normalization_method in args.normalization_methods:
+                normalization_dict[normalization_method] = normalize_affinities_table(
+                    genome_df, normalization_method)
+        else:
+            for source, source_df in genome_df.groupby('function_source'):
+                source_dict[source] = normalization_dict = {}
+                normalization_dict['raw'] = source_df
+                for normalization_method in args.normalization_methods:
+                    normalization_dict[normalization_method] = normalize_affinities_table(
+                        source_df, normalization_method)
 
     run.info(
-        f"Input table of {'function' if args.gene_affinity else 'gene'} affinities",
+        f"Input table of {'gene' if args.gene_affinity else 'function'} affinities",
         args.plot_affinity_file)
 
     return affinities_dict
 
 
 def generate_affinities(args):
-    """Generate affinities anew given one or more genomes. Also return per-genome/source standard
-    errors of the regression slopes used as affinities, plus the isoacceptor abundance ratios and
-    isoacceptor codon weights from which affinities are derived."""
+    """
+    Generate affinities anew given one or more genomes. Also return per-genome/source standard
+    errors of the affinities, plus the isoacceptor abundance ratios and
+    isoacceptor codon weights from which affinities are derived. When
+    `args.save_isoacceptor_contributions` is set, a contributions dict is also returned (None
+    otherwise).
+    """
     args.decoding_weights = parse_decoding_weights_table(args.decoding_weights_txt)
     affinitizer = genomictrnaseq.Affinitizer(args)
-    affinities_df, stderrs_df, isoacceptor_abund_ratios_df, isoacceptor_codon_weights_df = \
-        affinitizer.go(return_component_tables=True)
+    go_result = affinitizer.go(return_component_tables=True)
+
+    if go_result is None:
+        raise ConfigError(
+            "Affinity could not be calculated: no data survived the filters. This commonly "
+            "happens with `--shared-isoacceptors` over many samples (it requires each isoacceptor "
+            "to clear `--min-coverage` in EVERY analyzed and reference sample), or with a "
+            "`--min-coverage` / `--min-isoacceptors` threshold that is too high for this dataset. "
+            "Relax those options, narrow the sample set, or drop `--shared-isoacceptors`.")
+    affinities_df, stderrs_df, isoacceptor_abund_ratios_df, isoacceptor_codon_weights_df, \
+        contributions_dict = go_result
 
     if len(affinities_df) == 0:
         raise ConfigError(
             "Affinity could not be calculated given the input data and/or filters applied to the "
             "data.")
 
-    if args.plot_codon_dendrogram:
-        if affinities_df.index.get_level_values('function_source').nunique() > 1:
+    # Plots are labeled with codon tree labels, with or without the codon dendrogram.
+    if args.plot:
+        if (not args.gene_affinity and
+            affinities_df.index.get_level_values('function_source').nunique() > 1):
             multiple_sources = True
         else:
             multiple_sources = False
@@ -1173,16 +1265,24 @@ def generate_affinities(args):
 
     # Cache the final column list on `args` for downstream consumers (e.g., the sample-linkage
     # warning), regardless of whether `--sample-order` was used.
-    args.nonreference_samples = list(affinities_df.columns)
+    args.analyzed_samples = list(affinities_df.columns)
 
+    # The table has a column for each sample of every genome, in order of first appearance. Keep the
+    # samples in which each genome has affinities, in the order of a run of the genome alone.
+    genome_sample_names_dict = {}
     affinities_dict = {}
     for genome_name, genome_df in affinities_df.groupby('genome_name'):
+        genome_df = genome_df.dropna(axis=1, how='all')
+        if not args.sample_order:
+            genome_df = genome_df[sorted(genome_df.columns)]
+        genome_sample_names_dict[genome_name] = genome_df.columns
         affinities_dict[genome_name] = source_dict = {}
         if args.gene_affinity:
             source_dict['genes'] = normalization_dict = {}
             normalization_dict['raw'] = genome_df
             for normalization_method in args.normalization_methods:
-                normalization_dict[normalization_method] = normalize_affinities_table(genome_df)
+                normalization_dict[normalization_method] = normalize_affinities_table(
+                    genome_df, normalization_method)
         elif args.compare_all_function_sources:
             source_dict['all_functions'] = normalization_dict = {}
             normalization_dict['raw'] = genome_df
@@ -1197,11 +1297,12 @@ def generate_affinities(args):
                     normalization_dict[normalization_method] = normalize_affinities_table(
                         source_df, normalization_method)
 
-    # Standard errors are reported only for the raw regression slopes; they are not propagated
+    # Standard errors are reported only for the raw affinities; they are not propagated
     # through affinity normalization. The dict is therefore one level shallower than
     # `affinities_dict`: genome name -> source -> stderr table.
     stderrs_dict = {}
     for genome_name, genome_df in stderrs_df.groupby('genome_name'):
+        genome_df = genome_df[genome_sample_names_dict[genome_name]]
         stderrs_dict[genome_name] = source_dict = {}
         if args.gene_affinity:
             source_dict['genes'] = genome_df
@@ -1217,6 +1318,8 @@ def generate_affinities(args):
 
     isoacceptor_codon_weights_dict = {}
     for genome_name, genome_df in isoacceptor_codon_weights_df.groupby('genome_name'):
+        # Drop the blank columns of isoacceptors that the genome lacks.
+        genome_df = genome_df.dropna(axis=1, how='all')
         isoacceptor_codon_weights_dict[genome_name] = source_dict = {}
         if args.gene_affinity:
             source_dict['genes'] = genome_df
@@ -1226,8 +1329,8 @@ def generate_affinities(args):
             for source, source_df in genome_df.groupby('function_source'):
                 source_dict[source] = source_df
 
-    return (affinities_dict, stderrs_dict,
-            isoacceptor_abund_ratios_dict, isoacceptor_codon_weights_dict)
+    return affinities_dict, stderrs_dict, isoacceptor_abund_ratios_dict, \
+        isoacceptor_codon_weights_dict, contributions_dict
 
 
 def normalize_affinities_table(affinities_df, normalization_method):
@@ -1270,13 +1373,9 @@ def get_table_with_codon_tree_labels(args, df, multiple_sources=False):
     with codon frequency tables and trees for the same genome."""
     df = df.reset_index()
 
-    if 'KEGG_BRITE' in df['function_source']:
-        # A KEGG function name has a hierarchical format, which each level separated by '>>>'.
-        # Retain the most specific level in the label.
-        df['function_name'] = df['function_name'].apply(lambda n: n.split('>>>')[-1])
-
     if args.gene_affinity:
-        labels = df['gene_callers_id'].tolist()
+        # Labels are strings, like the leaf names of a loaded tree.
+        labels = df['gene_caller_id'].astype(str).tolist()
     else:
         labels = []
         # For consistency, labels always end in parentheses. Empty parentheses are stripped upon
@@ -1306,10 +1405,19 @@ def get_table_with_codon_tree_labels(args, df, multiple_sources=False):
 
     df['label'] = labels
     if args.gene_affinity:
-        df = df.set_index(['genome_name', 'gene_callers_id', 'label'])
+        df = df.set_index(['genome_name', 'gene_caller_id', 'label'])
     else:
         df = df.set_index(
             ['genome_name', 'function_source', 'function_accession', 'function_name', 'label'])
+
+    return df
+
+
+def get_table_without_codon_tree_labels(df):
+    """Return a table without the index level of codon tree labels, if it has one, for writing to
+    file. The passed table keeps its labels for plots and trees."""
+    if 'label' in df.index.names:
+        return df.droplevel('label')
 
     return df
 
@@ -1359,9 +1467,8 @@ def write_affinity_tables(args, affinities_dict):
                     if invalid_derived_output_paths:
                         continue
                     valid_derived_output_paths.append(derived_output_path)
-                    normalized_source_df = normalization_dict[normalization_method]
-                    if args.plot_codon_dendrogram:
-                        normalized_source_df.index = normalized_source_df.index.droplevel('label')
+                    normalized_source_df = get_table_without_codon_tree_labels(
+                        normalization_dict[normalization_method])
                     normalized_source_df.to_csv(derived_output_path, sep='\t')
                 if args.no_raw_affinity:
                     continue
@@ -1375,12 +1482,15 @@ def write_affinity_tables(args, affinities_dict):
                 if invalid_derived_output_paths:
                     continue
                 valid_derived_output_paths.append(derived_output_path)
-                raw_source_df = normalization_dict['raw']
+                raw_source_df = get_table_without_codon_tree_labels(normalization_dict['raw'])
                 raw_source_df.to_csv(derived_output_path, sep='\t')
     elif args.separate_genomes:
-        # Split written affinity data by genome and not by function source.
+        # Split written affinity data by genome and not by function source. Multiple sources
+        # within a genome are concatenated along rows; `function_source` is already a row-index
+        # level on each per-source table, so the combined table is unambiguous. Symmetric with
+        # the `--separate-function-sources`-only branch, which concatenates across genomes for
+        # each source.
         for genome_name, source_dict in affinities_dict.items():
-            normalization_dict = source_dict['all_functions']
             for normalization_method in args.normalization_methods:
                 # Write a table for the genome/normalization method.
                 derived_output_path = (
@@ -1393,9 +1503,9 @@ def write_affinity_tables(args, affinities_dict):
                 if invalid_derived_output_paths:
                     continue
                 valid_derived_output_paths.append(derived_output_path)
-                normalized_genome_df = normalization_dict[normalization_method]
-                if args.plot_codon_dendrogram:
-                    normalized_genome_df.index = normalized_genome_df.index.droplevel('label')
+                normalized_genome_df = pd.concat(
+                    [source_dict[src][normalization_method] for src in source_dict], axis=0)
+                normalized_genome_df = get_table_without_codon_tree_labels(normalized_genome_df)
                 normalized_genome_df.to_csv(derived_output_path, sep='\t')
             if args.no_raw_affinity:
                 continue
@@ -1408,7 +1518,9 @@ def write_affinity_tables(args, affinities_dict):
             if invalid_derived_output_paths:
                 continue
             valid_derived_output_paths.append(derived_output_path)
-            raw_genome_df = normalization_dict['raw']
+            raw_genome_df = pd.concat(
+                [source_dict[src]['raw'] for src in source_dict], axis=0)
+            raw_genome_df = get_table_without_codon_tree_labels(raw_genome_df)
             raw_genome_df.to_csv(derived_output_path, sep='\t')
     elif args.separate_function_sources:
         # Split written affinity data by function source and not by genome. Due to the order of
@@ -1442,8 +1554,9 @@ def write_affinity_tables(args, affinities_dict):
                     continue
                 valid_derived_output_paths.append(derived_output_path)
                 normalized_source_df = pd.concat(normalization_tables_dict[normalization_method])
-                if args.plot_codon_dendrogram:
-                    normalized_source_df.index = normalized_source_df.index.droplevel('label')
+                # Each genome's table has only the samples in which it has affinities.
+                normalized_source_df = normalized_source_df.reindex(columns=args.analyzed_samples)
+                normalized_source_df = get_table_without_codon_tree_labels(normalized_source_df)
                 normalized_source_df.to_csv(derived_output_path, sep='\t')
             if args.no_raw_affinity:
                 continue
@@ -1457,8 +1570,8 @@ def write_affinity_tables(args, affinities_dict):
                 continue
             valid_derived_output_paths.append(derived_output_path)
             raw_source_df = pd.concat(normalization_tables_dict['raw'])
-            if args.plot_codon_dendrogram:
-                raw_source_df.index = raw_source_df.index.droplevel('label')
+            raw_source_df = raw_source_df.reindex(columns=args.analyzed_samples)
+            raw_source_df = get_table_without_codon_tree_labels(raw_source_df)
             raw_source_df.to_csv(derived_output_path, sep='\t')
     else:
         # Write affinity data for each normalization method, including all genomes and sources. As
@@ -1484,14 +1597,16 @@ def write_affinity_tables(args, affinities_dict):
                 continue
             valid_derived_output_paths.append(derived_output_path)
             normalized_df = pd.concat(normalization_tables_dict[normalization_method])
-            if args.plot_codon_dendrogram:
-                normalized_df.index = normalized_df.index.droplevel('label')
+            normalized_df = normalized_df.reindex(columns=args.analyzed_samples)
+            normalized_df = get_table_without_codon_tree_labels(normalized_df)
             normalized_df.to_csv(derived_output_path, sep='\t')
         if not args.no_raw_affinity and not invalid_derived_output_paths:
             # Write a table of raw affinities for the source.
             try:
                 filesnpaths.is_output_file_writable(args.output_file)
                 raw_df = pd.concat(normalization_tables_dict['raw'])
+                raw_df = raw_df.reindex(columns=args.analyzed_samples)
+                raw_df = get_table_without_codon_tree_labels(raw_df)
                 raw_df.to_csv(args.output_file, sep='\t')
                 is_given_output_path_valid = 1
             except FilesNPathsError:
@@ -1532,10 +1647,11 @@ def write_affinity_tables(args, affinities_dict):
 
 
 def write_affinity_stderr_tables(args, stderrs_dict):
-    """Write sister tables to the raw affinity output, recording the standard error of the
-    regression slope used as the affinity. The output structure mirrors `write_affinity_tables`
-    splits across `--separate-genomes` and `--separate-function-sources`, but stderrs are reported
-    only for raw affinities, so there is no normalization-method dimension."""
+    """Write sister tables to the raw affinity output, recording the standard error of each
+    affinity (from the discriminator coverage counts). The output structure mirrors
+    `write_affinity_tables` splits across `--separate-genomes` and `--separate-function-sources`,
+    but stderrs are reported only for raw affinities, so there is no normalization-method
+    dimension."""
     if args.plot_affinity_file:
         # Affinity data was loaded, not generated anew, so stderrs are unavailable.
         return
@@ -1579,10 +1695,7 @@ def write_affinity_stderr_tables(args, stderrs_dict):
             if invalid_derived_output_paths:
                 continue
             valid_derived_output_paths.append(derived_output_path)
-            if args.gene_affinity:
-                stderrs_df = source_dict['genes']
-            else:
-                stderrs_df = source_dict['all_functions']
+            stderrs_df = pd.concat(list(source_dict.values()), axis=0)
             stderrs_df.to_csv(derived_output_path, sep='\t')
     elif args.separate_function_sources:
         # Split written stderr data by function source and not by genome.
@@ -1603,6 +1716,8 @@ def write_affinity_stderr_tables(args, stderrs_dict):
                 continue
             valid_derived_output_paths.append(derived_output_path)
             stderrs_df = pd.concat(stderrs_dfs)
+            # Each genome's table has only the samples in which it has affinities.
+            stderrs_df = stderrs_df.reindex(columns=args.analyzed_samples)
             stderrs_df.to_csv(derived_output_path, sep='\t')
     else:
         # Write stderr data for all genomes and sources in a single table.
@@ -1614,6 +1729,7 @@ def write_affinity_stderr_tables(args, stderrs_dict):
         try:
             filesnpaths.is_output_file_writable(derived_output_path)
             stderrs_df = pd.concat(stderrs_dfs)
+            stderrs_df = stderrs_df.reindex(columns=args.analyzed_samples)
             stderrs_df.to_csv(derived_output_path, sep='\t')
             valid_derived_output_paths.append(derived_output_path)
         except FilesNPathsError:
@@ -1635,8 +1751,8 @@ def write_affinity_stderr_tables(args, stderrs_dict):
 
 
 def write_isoacceptor_abundance_ratio_tables(args, isoacceptor_abund_ratios_dict):
-    """Write one or more tables of isoacceptor abundance ratios in non-reference versus reference
-    samples. Affinities are derived from these abundance ratios and isoacceptor codon weights."""
+    """Write one or more tables of isoacceptor abundance ratios (each analyzed sample over the
+    reference). Affinities are derived from these abundance ratios and isoacceptor codon weights."""
     if not args.save_isoacceptor_abundance_ratios:
         return
 
@@ -1664,6 +1780,8 @@ def write_isoacceptor_abundance_ratio_tables(args, isoacceptor_abund_ratios_dict
             if invalid_derived_output_paths:
                 continue
             valid_derived_output_paths.append(derived_output_path)
+            # Drop samples without the genome's isoacceptors, as in a run of the genome alone.
+            isoacceptor_abund_ratio_df = isoacceptor_abund_ratio_df.dropna(axis=1, how='all')
             isoacceptor_abund_ratio_df.to_csv(derived_output_path, sep='\t')
     else:
         # Write isoacceptor abundance ratio data for all genomes and sources in a single table.
@@ -1733,7 +1851,7 @@ def write_isoacceptor_codon_weights_tables(args, isoacceptor_codon_weights_dict)
         # Split written isoacceptor codon weight data by genome and not by function source.
         for genome_name, source_dict in isoacceptor_codon_weights_dict.items():
             derived_output_path = (
-                f"{output_root}-{genome_name.replace(' ', '_')}-CODONS_WEIGHTS"
+                f"{output_root}-{genome_name.replace(' ', '_')}-CODON_WEIGHTS"
                 f"{output_extension}")
             try:
                 filesnpaths.is_output_file_writable(derived_output_path)
@@ -1742,10 +1860,7 @@ def write_isoacceptor_codon_weights_tables(args, isoacceptor_codon_weights_dict)
             if invalid_derived_output_paths:
                 continue
             valid_derived_output_paths.append(derived_output_path)
-            if args.gene_affinity:
-                isoacceptor_codon_weights_df = source_dict['genes']
-            else:
-                isoacceptor_codon_weights_df = source_dict['all_functions']
+            isoacceptor_codon_weights_df = pd.concat(list(source_dict.values()), axis=0)
             isoacceptor_codon_weights_df.to_csv(derived_output_path, sep='\t')
     elif args.separate_function_sources:
         # Split written isoacceptor codon weight data by function source and not by genome. Due to
@@ -1776,7 +1891,7 @@ def write_isoacceptor_codon_weights_tables(args, isoacceptor_codon_weights_dict)
         for source_dict in isoacceptor_codon_weights_dict.values():
             for isoacceptor_codon_weights_df in source_dict.values():
                 isoacceptor_codon_weights_dfs.append(isoacceptor_codon_weights_df)
-        derived_output_path = f"{output_root}-CODONS{output_extension}"
+        derived_output_path = f"{output_root}-CODON_WEIGHTS{output_extension}"
         try:
             filesnpaths.is_output_file_writable(derived_output_path)
             isoacceptor_codon_weights_df = pd.concat(isoacceptor_codon_weights_dfs)
@@ -1799,6 +1914,234 @@ def write_isoacceptor_codon_weights_tables(args, isoacceptor_codon_weights_dict)
         run.info_single(valid_derived_output_path, level=2)
 
 
+def _split_contribution_output_key(output_key: str) -> tuple[str, str, Union[str, None]]:
+    """
+    Split a contribution `output_key` into (level, variant, stat) components.
+
+    The output keys produced by `Affinitizer._build_contribution_tables` are uppercase
+    composites like 'LONG-RAW' (level + variant, no statistic axis) or 'PER_SAMPLE-NORM-MEAN'
+    (level + variant + statistic). This helper splits them and returns the components
+    lowercased so they can drop straight into filesystem paths and filenames produced by
+    `_contribution_path`.
+
+    Parameters
+    ==========
+    output_key : str
+        A composite output key such as 'LONG-RAW' or 'PER_SAMPLE-NORM-MEAN'.
+
+    Returns
+    =======
+    tuple[str, str, str | None]
+        `(level, variant, stat)`, all lowercased. `level` is one of 'long', 'per_sample',
+        'per_gene', 'global'. `variant` is 'raw' or 'norm'. `stat` is 'mean', 'abs_mean', or
+        'std' for the aggregated levels; `None` for the 'long' level, which has no statistic
+        axis.
+    """
+    level, _, rest = output_key.partition('-')
+    parts = rest.split('-')
+    variant = parts[0]
+    stat = parts[1] if len(parts) > 1 else None
+    return level.lower(), variant.lower(), (stat.lower() if stat else None)
+
+
+def _contribution_path(
+    output_root: str,
+    output_extension: str,
+    output_key: str,
+    genome: str = None,
+    source: str = None
+) -> str:
+    """
+    Compose a filesystem path for one contribution output file under the nested layout.
+
+    The top-level directory is `<output_root>-CONTRIBUTIONS/`, with one subdirectory per
+    aggregation level (`long`, `per_sample`, `per_gene`, `global`) directly inside it. When
+    `--separate-genomes` is in effect (a `genome` is given), files for that genome live
+    under a `<genome>/` subdirectory inside the level dir; otherwise they sit directly in
+    the level dir. The leaf filename encodes the remaining axes -- source (when
+    `--separate-function-sources` is in effect, given via `source`), variant, and statistic.
+
+    Parameters
+    ==========
+    output_root : str
+        `args.output_file` with its extension stripped. Used as a prefix for the top-level
+        `-CONTRIBUTIONS` directory.
+
+    output_extension : str
+        The extension from `args.output_file` (typically '.tsv'). Applied to the leaf filename.
+
+    output_key : str
+        A composite output key like 'LONG-RAW' or 'PER_SAMPLE-NORM-MEAN'; split internally by
+        `_split_contribution_output_key`.
+
+    genome : str, None
+        Genome name to place files under (`--separate-genomes` mode). Spaces in the name are
+        replaced with underscores to keep the path portable. Default `None` means no per-genome
+        subdir; files sit directly in the level dir.
+
+    source : str, None
+        Function source name to prefix the filename with (`--separate-function-sources` mode).
+        Default `None` means no source prefix; sources are concatenated upstream before this
+        function is called.
+
+    Returns
+    =======
+    str
+        The relative path for the output file, e.g. 'out-CONTRIBUTIONS/per_sample/raw-mean.tsv' for
+        a default run, or 'out-CONTRIBUTIONS/per_sample/HIMB59/KOfam-raw-mean.tsv' with both
+        separators in effect.
+    """
+    level, variant, stat = _split_contribution_output_key(output_key)
+    name_parts = []
+    if source is not None:
+        name_parts.append(source)
+    name_parts.append(variant)
+    if stat is not None:
+        name_parts.append(stat)
+    filename = '-'.join(name_parts) + output_extension
+
+    top = f"{output_root}-CONTRIBUTIONS"
+    if genome is not None:
+        return os.path.join(top, level, genome.replace(' ', '_'), filename)
+    return os.path.join(top, level, filename)
+
+
+def write_isoacceptor_contribution_tables(
+    args: Namespace,
+    contributions_dict: Union[genomictrnaseq.IsoacceptorContributionTables, None],
+) -> None:
+    """
+    Write per-isoacceptor share contribution tables under a nested directory.
+
+    Output files are placed under `<output_root>-CONTRIBUTIONS/`, where `<output_root>` is
+    `args.output_file` with its extension stripped. The primary classifier is the aggregation
+    level:
+
+        <output_root>-CONTRIBUTIONS/
+            <level>/                                    (long, per_sample, per_gene, global)
+                [<genome>/]                                   (only when --separate-genomes)
+                [<source>-]<variant>[-<stat>]<extension>
+
+    Without `--separate-genomes` the level directory holds files concatenated across genomes;
+    with `--separate-genomes` each genome's files live in its own `<genome>/` subdirectory.
+    Source filename prefix appears only when `--separate-function-sources` is set; otherwise
+    tables are concatenated across sources within each (genome, level) bucket.
+    `function_source` is already a row-index level in function mode, so concatenation across
+    sources doesn't collide.
+
+    Parameters
+    ==========
+    args : argparse.Namespace
+        The CLI namespace. Consulted fields: `save_isoacceptor_contributions` (boolean gate),
+        `output_file` (path template; the basename is stripped to compose the contribution
+        directory), `separate_genomes`, `separate_function_sources`.
+
+    contributions_dict : Union[IsoacceptorContributionTables, None]
+        Nested dict `{genome: {source: {output_key: DataFrame}}}` produced by
+        `Affinitizer.get_isoacceptor_contributions`. `None` (or an empty dict) is a no-op.
+
+    Returns
+    =======
+    None
+        Files are written to disk as a side effect. Paths actually written are reported through the
+        module-level `run` object. If any target path fails the writability check, every file
+        already written by this call is removed and a `ConfigError` is raised listing offending
+        paths.
+    """
+    if not args.save_isoacceptor_contributions:
+        return
+    if not contributions_dict:
+        return
+
+    output_root, output_extension = os.path.splitext(args.output_file)
+    valid_derived_output_paths: list[str] = []
+    invalid_derived_output_paths: list[str] = []
+
+    # Every (genome, source) bucket carries the same set of output keys for a given request.
+    sample_bucket = next(iter(next(iter(contributions_dict.values())).values()))
+    output_keys = sorted(sample_bucket.keys())
+
+    def _try_write(df: pd.DataFrame, path: str) -> None:
+        """
+        Write `df` to `path` as TSV, creating parent directories on demand and recording the
+        path in the appropriate enclosing list.
+
+        Parameters
+        ==========
+        df : pandas.core.frame.DataFrame
+            The DataFrame to write. Saved with `sep='\\t'` and the default index/header behavior of
+            `DataFrame.to_csv`.
+
+        path : str
+            Target file path. Its parent directory is created via `filesnpaths.gen_output_directory`
+            if it does not already exist.
+
+        Returns
+        =======
+        None
+            Side effects only: appends to the enclosing `valid_derived_output_paths` list on
+            success, or to `invalid_derived_output_paths` if the path is not writable.
+        """
+        filesnpaths.gen_output_directory(os.path.dirname(path))
+        try:
+            filesnpaths.is_output_file_writable(path)
+        except FilesNPathsError:
+            invalid_derived_output_paths.append(path)
+            return
+        df.to_csv(path, sep='\t')
+        valid_derived_output_paths.append(path)
+
+    for output_key in output_keys:
+        if args.separate_genomes and args.separate_function_sources:
+            # One file per (genome, source, output_key) under genomes/.
+            for genome_name, source_dict in contributions_dict.items():
+                for source, src_outputs in source_dict.items():
+                    path = _contribution_path(
+                        output_root, output_extension, output_key,
+                        genome=genome_name, source=source)
+                    _try_write(src_outputs[output_key], path)
+        elif args.separate_genomes:
+            # One file per (genome, output_key) under genomes/; sources concatenated.
+            for genome_name, source_dict in contributions_dict.items():
+                combined_df = pd.concat(
+                    [src_outputs[output_key] for src_outputs in source_dict.values()], axis=0)
+                path = _contribution_path(
+                    output_root, output_extension, output_key, genome=genome_name)
+                _try_write(combined_df, path)
+        elif args.separate_function_sources:
+            # One file per (source, output_key) under aggregation/; genomes concatenated.
+            source_tables = {}
+            for source_dict in contributions_dict.values():
+                for source, src_outputs in source_dict.items():
+                    source_tables.setdefault(source, []).append(src_outputs[output_key])
+            for source, dfs in source_tables.items():
+                path = _contribution_path(
+                    output_root, output_extension, output_key, source=source)
+                _try_write(pd.concat(dfs, axis=0), path)
+        else:
+            # One combined file per output_key under aggregation/; everything concatenated.
+            all_dfs = [
+                src_outputs[output_key] for source_dict in contributions_dict.values()
+                for src_outputs in source_dict.values()]
+            path = _contribution_path(output_root, output_extension, output_key)
+            _try_write(pd.concat(all_dfs, axis=0), path)
+
+    # Report invalid output paths and, if some paths were invalid, also remove files written to
+    # valid paths.
+    if invalid_derived_output_paths:
+        for valid_path in valid_derived_output_paths:
+            os.remove(valid_path)
+        paths_string = ', '.join(["'" + p + "'" for p in invalid_derived_output_paths])
+        raise ConfigError(
+            "The following isoacceptor contribution tables could not be written to the following "
+            f"derived target paths: {paths_string}")
+
+    if valid_derived_output_paths:
+        run.info_single("Saved isoacceptor contribution tables")
+        for valid_path in sorted(valid_derived_output_paths, key=len):
+            run.info_single(valid_path, level=2)
+
+
 def get_general_codon_frequencies(args, affinities_dict):
     """
     Generate or load a table of absolute codon frequencies for each genome.
@@ -1815,6 +2158,9 @@ def get_general_codon_frequencies(args, affinities_dict):
 
     if args.plot_codon_file:
         codon_frequency_dict = load_general_codon_frequencies(args, affinities_dict)
+    elif args.plot_affinity_file:
+        # Plot-only runs lack genomic inputs, and their codon dendrogram comes from the loaded tree.
+        return None
     else:
         codon_frequency_dict = generate_general_codon_frequencies(args, affinities_dict)
 
@@ -1823,9 +2169,9 @@ def get_general_codon_frequencies(args, affinities_dict):
     else:
         sources = []
         for source_dict in codon_frequency_dict.values():
-            for source, normalization_dict in source_dict.items():
+            for source, codon_frequency_df in source_dict.items():
                 if source == 'all_functions':
-                    sources += normalization_dict['raw'].index.get_level_values(
+                    sources += codon_frequency_df.index.get_level_values(
                         'function_source').unique().tolist()
                 else:
                     sources.append(source)
@@ -1855,7 +2201,7 @@ def load_general_codon_frequencies(args, affinities_dict):
     # general codon data.
     missing_codon_genome_names = []
     for genome_name in affinities_dict:
-        if genome_name not in codon_frequency_df:
+        if genome_name not in codon_frequency_df['genome_name'].unique():
             missing_codon_genome_names.append(genome_name)
     missing_affinity_genome_names = []
     for genome_name in codon_frequency_df['genome_name'].unique():
@@ -1880,10 +2226,10 @@ def load_general_codon_frequencies(args, affinities_dict):
             f"'{args.plot_affinity_file}'.{codon_message}{affinity_message}")
 
     if args.gene_affinity:
-        if 'gene_callers_id' not in codon_frequency_df.columns:
+        if 'gene_caller_id' not in codon_frequency_df.columns:
             raise ConfigError(
                 f"The codon frequency table loaded from '{args.plot_codon_file}' does not contain "
-                "a column with the header, 'gene_callers_id'.")
+                "a column with the header, 'gene_caller_id'.")
     else:
         missing_cols = set(['function_source', 'function_accession', 'function_name']).difference(
             codon_frequency_df.columns)
@@ -1893,6 +2239,12 @@ def load_general_codon_frequencies(args, affinities_dict):
                 "function columns with the headers, 'function_source', 'function_accession', and "
                 "'function_name'. The following of these columns is missing: "
                 f"{', '.join(missing_cols)}")
+
+    if args.gene_affinity:
+        codon_frequency_df = codon_frequency_df.set_index(['genome_name', 'gene_caller_id'])
+    else:
+        codon_frequency_df = codon_frequency_df.set_index(
+            ['genome_name', 'function_source', 'function_accession', 'function_name'])
 
     codon_frequency_dict = {}
     for genome_name, genome_df in codon_frequency_df.groupby('genome_name'):
@@ -1958,20 +2310,20 @@ def generate_general_codon_frequencies(args, affinities_dict):
                 gene_caller_ids = None
                 function_accession_dict = {}
                 function_name_dict = {}
-                for source, accession, name in zip(
+                for function_source, accession, name in zip(
                     affinities_df['function_source'],
                     affinities_df['function_accession'],
                     affinities_df['function_name']):
                     try:
-                        function_accession_dict[source].append(accession)
+                        function_accession_dict[function_source].append(accession)
                     except KeyError:
-                        function_accession_dict[source] = [accession]
+                        function_accession_dict[function_source] = [accession]
                     try:
-                        function_name_dict[source].append(name)
+                        function_name_dict[function_source].append(name)
                     except KeyError:
-                        function_name_dict[source] = [name]
+                        function_name_dict[function_source] = [name]
             if isinstance(codon_usage, codonusage.SingleGenomeCodonUsage) and not args.gene_affinity:
-                codon_args.function_sources = [source]
+                codon_args.function_sources = list(function_accession_dict)
                 codon_usage = codonusage.SingleGenomeCodonUsage(codon_args, r=run_quiet)
             if isinstance(codon_usage, codonusage.SingleGenomeCodonUsage):
                 codon_frequency_df = codon_usage.get_frequencies(
@@ -1986,6 +2338,10 @@ def generate_general_codon_frequencies(args, affinities_dict):
                     return_functions=not args.gene_affinity,
                     function_accessions=function_accession_dict,
                     function_names=function_name_dict)
+                if args.gene_affinity:
+                    # `MultiGenomeCodonUsage.get_frequencies` cannot select genes by ID.
+                    codon_frequency_df = codon_frequency_df[
+                        codon_frequency_df.index.isin(gene_caller_ids, level='gene_caller_id')]
             if not multi_genome_info_dict:
                 # An index column consisting of the single provided genome name must be added to the
                 # table returned for a single genome.
@@ -2030,9 +2386,7 @@ def write_general_codon_frequency_tables(args, codon_frequency_dict):
                 if invalid_derived_output_paths:
                     continue
                 valid_derived_output_paths.append(derived_output_path)
-                codon_frequency_df = source_dict[source]
-                if args.plot_codon_dendrogram or args.save_codon_trees:
-                    codon_frequency_df.index = codon_frequency_df.index.droplevel('label')
+                codon_frequency_df = get_table_without_codon_tree_labels(source_dict[source])
                 codon_frequency_df.to_csv(derived_output_path, sep='\t')
     elif args.separate_genomes:
         # Split written codon frequency data by genome and not by function source.
@@ -2046,12 +2400,8 @@ def write_general_codon_frequency_tables(args, codon_frequency_dict):
             if invalid_derived_output_paths:
                 continue
             valid_derived_output_paths.append(derived_output_path)
-            if args.gene_affinity:
-                codon_frequency_df = source_dict['genes']
-            else:
-                codon_frequency_df = source_dict['all_functions']
-            if args.plot_codon_dendrogram or args.save_codon_trees:
-                codon_frequency_df.index = codon_frequency_df.index.droplevel('label')
+            codon_frequency_df = pd.concat(list(source_dict.values()), axis=0)
+            codon_frequency_df = get_table_without_codon_tree_labels(codon_frequency_df)
             codon_frequency_df.to_csv(derived_output_path, sep='\t')
     elif args.separate_function_sources:
         # Split written codon frequency data by function source and not by genome. Due to the order
@@ -2075,8 +2425,7 @@ def write_general_codon_frequency_tables(args, codon_frequency_dict):
                 continue
             valid_derived_output_paths.append(derived_output_path)
             codon_frequency_df = pd.concat(codon_frequency_dfs)
-            if args.plot_codon_dendrogram or args.save_codon_trees:
-                codon_frequency_df.index = codon_frequency_df.index.droplevel('label')
+            codon_frequency_df = get_table_without_codon_tree_labels(codon_frequency_df)
             codon_frequency_df.to_csv(derived_output_path, sep='\t')
     else:
         # Write codon frequency data for all genomes and sources in a single table.
@@ -2088,6 +2437,7 @@ def write_general_codon_frequency_tables(args, codon_frequency_dict):
         try:
             filesnpaths.is_output_file_writable(derived_output_path)
             codon_frequency_df = pd.concat(codon_frequency_dfs)
+            codon_frequency_df = get_table_without_codon_tree_labels(codon_frequency_df)
             codon_frequency_df.to_csv(derived_output_path, sep='\t')
         except FilesNPathsError:
             invalid_derived_output_paths.append(derived_output_path)
@@ -2164,7 +2514,7 @@ def subset_affinity_entries(args, affinities_dict):
                     args.n_highest_affinity < len(subset_raw_affinities_df)):
                     if args.gene_affinity:
                         source_message = ""
-                    elif args.normalized_all_function_sources:
+                    elif args.compare_all_function_sources:
                         source_message = "from all function sources "
                     else:
                         source_message = f"from the function source, {source}, "
@@ -2236,7 +2586,8 @@ def load_codon_linkage_from_newick(args, subset_affinities_dict):
             break
 
     # Confirm that the functions or genes in the subset affinity table are represented in the tree.
-    missing_leaf_labels = sorted(set(subset_affinities_df['label']).difference(set(leaf_labels)))
+    subset_labels = subset_affinities_df.index.get_level_values('label').tolist()
+    missing_leaf_labels = sorted(set(subset_labels).difference(set(leaf_labels)))
     if missing_leaf_labels:
         raise ConfigError(
             "The following functions or genes of interest in the affinity table loaded from "
@@ -2244,38 +2595,37 @@ def load_codon_linkage_from_newick(args, subset_affinities_dict):
             f"'{args.plot_codon_tree_file}': {', '.join(missing_leaf_labels)}")
 
     # Prune the tree to retain the functions or genes of interest.
-    pruned_codon_tree = codon_tree.prune(subset_affinities_df['label'].tolist())
-    pruned_leaf_labels = pruned_codon_tree.get_leaf_names()
-    if pruned_leaf_labels < leaf_labels:
+    codon_tree.prune(subset_labels, preserve_branch_length=True)
+    pruned_leaf_labels = codon_tree.get_leaf_names()
+    if len(pruned_leaf_labels) < len(leaf_labels):
         run.warning(
             f"{len(leaf_labels)} {'genes' if args.gene_affinity else 'functions'} were loaded in "
             f"the codon tree from '{args.plot_codon_tree_file}' and pruned to "
             f"{len(pruned_leaf_labels)} {'genes' if args.gene_affinity else 'functions'} of "
             "interest.")
 
-    # Reindex the raw and normalized affinity tables to match the order of leaves in the dendrogram:
-    # the first leaf is the bottom leaf of the y-axis dendrogram, corresponding to the last row of
-    # the affinity table and heatmap.
+    # Order the rows of the raw and normalized affinity tables like the leaves of the tree, which
+    # are the leaves of the linkage.
     reindexed_info = []
-    for genome_name, source_dict in subset_affinities_df.items():
+    for genome_name, source_dict in subset_affinities_dict.items():
         for source, normalization_dict in source_dict.items():
             for normalization_method, subset_affinities_df in normalization_dict.items():
                 index_names = subset_affinities_df.index.names
                 reindexed_df = subset_affinities_df.reset_index()
                 reindexed_df = reindexed_df.set_index('label')
-                reindexed_df = reindexed_df.loc[pruned_leaf_labels[::-1]]
+                reindexed_df = reindexed_df.loc[pruned_leaf_labels]
                 reindexed_df = reindexed_df.reset_index()
                 reindexed_df = reindexed_df.set_index(index_names)
                 reindexed_info.append((normalization_method, reindexed_df))
-    subset_affinities_df[genome_name][source] = dict(reindexed_info)
+    subset_affinities_dict[genome_name][source] = dict(reindexed_info)
 
-    codon_linkage = clustering.get_linkage_from_tree(
-        pruned_codon_tree, args.codon_linkage_method, args.codon_distance_metric)
-    run.warning(
-        "It is assumed that the loaded codon tree was generated with the distance metric, "
-        f"'{args.codon_distance_metric}', and linkage method, '{args.codon_linkage_method}', that "
-        "have been provided to the program by `--codon-distance-metric` and "
-        "`--codon-linkage-method`.")
+    if len(pruned_leaf_labels) > 1:
+        codon_linkage = clustering.get_linkage_from_tree(codon_tree)
+    else:
+        run.warning(
+            f"Only one {'gene' if args.gene_affinity else 'function'} is plotted for the genome, "
+            f"{genome_name}, so the plot has no codon dendrogram.")
+        codon_linkage = None
 
     codon_linkage_dict = {}
     codon_linkage_dict[genome_name] = source_codon_linkage_dict = {}
@@ -2307,11 +2657,24 @@ def generate_codon_linkages(args, codon_frequency_dict, subset_affinities_dict):
             relative_codon_frequency_df = codon_frequency_df.div(
                 codon_frequency_df.sum(axis=1), axis=0)
 
+            if args.gene_affinity:
+                source_message = ""
+            elif args.compare_all_function_sources:
+                source_message = "from all function sources "
+            else:
+                source_message = f"from the function source, {source}, "
+
             # Displayed functions or genes selected by `--n-highest-affinity` and
             # `--n-lowest-affinity` can be a subset of those saved to file. The saved tree can be
             # pruned to different functions or genes of interest if reloaded when the program is
             # rerun for plotting.
-            if args.save_codon_trees:
+            if args.save_codon_trees and len(relative_codon_frequency_df) < 2:
+                run.warning(
+                    f"The genome, {genome_name}, has only one "
+                    f"{'gene' if args.gene_affinity else 'function'} {source_message}with codon "
+                    "frequencies, so no codon tree is saved for it.")
+                linkage_info_dict['save_linkage'] = None
+            elif args.save_codon_trees:
                 codon_linkage = hierarchy.linkage(
                     relative_codon_frequency_df,
                     method=args.codon_linkage_method,
@@ -2322,7 +2685,12 @@ def generate_codon_linkages(args, codon_frequency_dict, subset_affinities_dict):
                 linkage_info_dict['save_linkage'] = codon_linkage
                 linkage_info_dict['save_labels'] = leaf_labels
 
-            if args.plot_codon_dendrogram:
+            if args.plot_codon_dendrogram and len(subset_affinities_df) < 2:
+                run.warning(
+                    f"Only one {'gene' if args.gene_affinity else 'function'} {source_message}is "
+                    f"plotted for the genome, {genome_name}, so the plot has no codon dendrogram.")
+                linkage_info_dict['plot_linkage'] = None
+            elif args.plot_codon_dendrogram:
                 codon_linkage = hierarchy.linkage(
                     relative_codon_frequency_df.loc[subset_affinities_df.index],
                     method=args.codon_linkage_method,
@@ -2380,6 +2748,9 @@ def write_codon_newick_files(args, codon_linkage_dict):
     for genome_name, source_codon_linkage_dict in codon_linkage_dict.items():
         for source, linkage_info_dict in source_codon_linkage_dict.items():
             codon_linkage = linkage_info_dict['save_linkage']
+            if codon_linkage is None:
+                # A single function or gene has no tree.
+                continue
             labels = encode_newick_labels(linkage_info_dict['save_labels'])
 
             codon_tree = hierarchy.to_tree(codon_linkage)
@@ -2387,7 +2758,11 @@ def write_codon_newick_files(args, codon_linkage_dict):
             leaf_index_label_dict = dict(enumerate(labels))
             newick = clustering.get_tree_object_in_newick(
                 codon_tree, id_to_sample_dict=leaf_index_label_dict)
-            derived_output_path = f"{output_root}-{genome_name}-{source}.nwk"
+            # With genes or lumped function sources, the source key is not a function source.
+            if args.gene_affinity or args.compare_all_function_sources:
+                derived_output_path = f"{output_root}-{genome_name}-CODONS.nwk"
+            else:
+                derived_output_path = f"{output_root}-{genome_name}-{source}-CODONS.nwk"
             try:
                 filesnpaths.is_output_file_writable(derived_output_path)
             except FilesNPathsError:
@@ -2412,7 +2787,7 @@ def write_codon_newick_files(args, codon_linkage_dict):
 
 def get_sample_linkage(args, subset_affinities_dict):
     """Get clusters of tRNA-seq samples."""
-    if len(args.nonreference_samples) == 1:
+    if len(args.analyzed_samples) == 1:
         run.warning("tRNA-seq samples cannot be clustered given only one analyzed sample.")
         return
 
@@ -2460,17 +2835,24 @@ def load_sample_linkage_from_newick(args, subset_affinities_dict):
                 break
 
     # Confirm that the samples in the affinity table are represented in the tree.
-    missing_leaf_labels = sorted(set(subset_affinities_df.columns)).difference(set(leaf_labels))
+    missing_leaf_labels = sorted(set(subset_affinities_df.columns).difference(set(leaf_labels)))
     if missing_leaf_labels:
         raise ConfigError(
             "The following select samples in the affinity table loaded from "
             f"'{args.plot_affinity_file}' are not represented in the sample tree loaded from "
             f"'{args.plot_sample_tree_file}': {', '.join(missing_leaf_labels)}")
 
+    # Samples blank for the genome were dropped on loading, which can leave fewer than two.
+    if len(subset_affinities_df.columns) < 2:
+        run.warning(
+            f"The affinities of the genome, {genome_name}, loaded from '{args.plot_affinity_file}' "
+            "have values in fewer than two samples, so the plot has no sample dendrogram.")
+        return {genome_name: {source: {normalization_method: {'plot_linkage': None}}}}
+
     # Prune the tree to retain the samples of interest.
-    pruned_sample_tree = sample_tree.prune(subset_affinities_df.columns)
-    pruned_leaf_labels = pruned_sample_tree.get_leaf_names()
-    if pruned_leaf_labels < leaf_labels:
+    sample_tree.prune(subset_affinities_df.columns.tolist(), preserve_branch_length=True)
+    pruned_leaf_labels = sample_tree.get_leaf_names()
+    if len(pruned_leaf_labels) < len(leaf_labels):
         run.warning(
             f"{len(leaf_labels)} samples were loaded in the tRNA-seq sample tree from "
             f"'{args.plot_sample_tree_file}' and pruned to {len(pruned_leaf_labels)} samples of "
@@ -2480,13 +2862,7 @@ def load_sample_linkage_from_newick(args, subset_affinities_dict):
     subset_affinities_df = subset_affinities_df[pruned_leaf_labels]
     subset_affinities_dict[genome_name][source][normalization_method] = subset_affinities_df
 
-    sample_linkage = clustering.get_linkage_from_tree(
-        pruned_sample_tree, args.sample_linkage_method, args.sample_distance_metric)
-    run.warning(
-        "It is assumed that the loaded tRNA-seq sample tree was generated with the distance "
-        f"metric, '{args.sample_distance_metric}', and linkage method, "
-        f"'{args.sample_linkage_method}', that have been provided to the program by "
-        "`--codon-distance-metric` and `--codon-linkage-method`.")
+    sample_linkage = clustering.get_linkage_from_tree(sample_tree)
 
     sample_linkage_dict = {}
     sample_linkage_dict[genome_name] = source_sample_linkage_dict = {}
@@ -2496,37 +2872,90 @@ def load_sample_linkage_from_newick(args, subset_affinities_dict):
     normalization_sample_linkage_dict[normalization_method] = {
         'save_linkage': None,
         'save_labels': None,
-        'plot_linkage': sample_linkage}
+        'plot_linkage': sample_linkage,
+        'plot_labels': pruned_leaf_labels}
 
     return sample_linkage_dict
 
 
 def generate_sample_linkages(args, subset_affinities_dict):
-    """Generate cluster linkages of tRNA-seq samples by their affinities."""
+    """Generate cluster linkages of tRNA-seq samples by their affinities. Blank rows and samples are
+    left out. A table with values in fewer than two samples, or with undefined distances between
+    samples, gets no linkage."""
+    if args.save_sample_trees and args.plot_sample_dendrogram:
+        clustering_output_name = "sample tree and dendrogram"
+        no_linkage_message = "no sample tree is saved and the plot has no sample dendrogram"
+    elif args.save_sample_trees:
+        clustering_output_name = "sample tree"
+        no_linkage_message = "no sample tree is saved"
+    else:
+        clustering_output_name = "sample dendrogram"
+        no_linkage_message = "the plot has no sample dendrogram"
+
     sample_linkage_dict = {}
     for genome_name, source_dict in subset_affinities_dict.items():
         sample_linkage_dict[genome_name] = source_sample_linkage_dict = {}
         for source, normalization_dict in source_dict.items():
             source_sample_linkage_dict[source] = normalization_sample_linkage_dict = {}
+            if args.gene_affinity:
+                source_message = ""
+            elif args.compare_all_function_sources:
+                source_message = "from all function sources "
+            else:
+                source_message = f"from the function source, {source}, "
+
             for normalization_method, subset_affinities_df in normalization_dict.items():
+                if normalization_method == 'raw':
+                    affinity_name = "affinities"
+                else:
+                    affinity_name = f"{normalization_method} normalized affinities"
+                table_message = (
+                    f"The {affinity_name} of the genome, {genome_name}, {source_message}")
+
                 # Note that the linkage object is generated from the subset of functions or genes
                 # retained in the affinity tables after application of `--n-highest-affinity` and
                 # `--n-lowest-affinity`. This differs from the codon frequency linkage objects
                 # generated from all functions or genes for which affinity was calculated, not just
-                # those displayed in the plots.
-                sample_linkage = hierarchy.linkage(
-                    subset_affinities_df.values.T,
-                    method=args.sample_linkage_method,
-                    metric=args.sample_distance_metric)
+                # those displayed in the plots. Rows are blank for functions or genes with no codons
+                # decoded by the genome's isoacceptors, and samples are blank where normalized
+                # affinities are undefined.
+                clustered_affinities_df = subset_affinities_df.dropna(how='all')
+                clustered_affinities_df = clustered_affinities_df.dropna(axis=1, how='all')
                 # By default, samples are labeled as integers in the linkage object. Labels are
                 # later updated to be informative.
-                leaf_labels = subset_affinities_df.columns.tolist()
+                leaf_labels = clustered_affinities_df.columns.tolist()
+                if len(leaf_labels) < 2:
+                    run.warning(
+                        f"{table_message}have values in fewer than two samples, so "
+                        f"{no_linkage_message}.")
+                    sample_linkage = None
+                else:
+                    sample_distances = distance.pdist(
+                        clustered_affinities_df.values.T, metric=args.sample_distance_metric)
+                    if np.isfinite(sample_distances).all():
+                        sample_linkage = hierarchy.linkage(
+                            sample_distances, method=args.sample_linkage_method)
+                    else:
+                        run.warning(
+                            f"{table_message}leave some '{args.sample_distance_metric}' distances "
+                            f"between samples undefined, so {no_linkage_message}.")
+                        sample_linkage = None
+
+                blank_sample_names = [
+                    sample_name for sample_name in subset_affinities_df.columns
+                    if sample_name not in leaf_labels]
+                if sample_linkage is not None and blank_sample_names:
+                    run.warning(
+                        f"{table_message}are blank in the following samples, which are left out of "
+                        f"the {clustering_output_name}: {', '.join(blank_sample_names)}")
+
                 normalization_sample_linkage_dict[normalization_method] = linkage_info_dict = {}
                 if args.save_sample_trees:
                     linkage_info_dict['save_linkage'] = sample_linkage
                     linkage_info_dict['save_labels'] = leaf_labels
                 if args.plot_sample_dendrogram:
                     linkage_info_dict['plot_linkage'] = sample_linkage
+                    linkage_info_dict['plot_labels'] = leaf_labels
 
     return sample_linkage_dict
 
@@ -2543,6 +2972,9 @@ def write_sample_newick_files(args, sample_linkage_dict):
         for source, normalization_sample_linkage_dict in source_sample_linkage_dict.items():
             for normalization_method, linkage_info_dict in normalization_sample_linkage_dict.items():
                 sample_linkage = linkage_info_dict['save_linkage']
+                if sample_linkage is None:
+                    # Too few samples have affinities, or the distances between them are undefined.
+                    continue
                 labels = encode_newick_labels(linkage_info_dict['save_labels'])
 
                 sample_tree = hierarchy.to_tree(sample_linkage)
@@ -2550,11 +2982,13 @@ def write_sample_newick_files(args, sample_linkage_dict):
                 leaf_index_label_dict = dict(enumerate(labels))
                 newick = clustering.get_tree_object_in_newick(
                     sample_tree, id_to_sample_dict=leaf_index_label_dict)
-                if normalization_method == 'raw':
-                    derived_output_path = f"{output_root}-{genome_name}-{source}.nwk"
-                else:
-                    derived_output_path = \
-                        f"{output_root}-{genome_name}-{source}-{normalization_method}.nwk"
+                derived_output_path = f"{output_root}-{genome_name}"
+                # With genes or lumped function sources, the source key is not a function source.
+                if not (args.gene_affinity or args.compare_all_function_sources):
+                    derived_output_path = f"{derived_output_path}-{source}"
+                if normalization_method != 'raw':
+                    derived_output_path = f"{derived_output_path}-{normalization_method}"
+                derived_output_path = f"{derived_output_path}-SAMPLES.nwk"
                 try:
                     filesnpaths.is_output_file_writable(derived_output_path)
                 except FilesNPathsError:
@@ -2571,6 +3005,9 @@ def write_sample_newick_files(args, sample_linkage_dict):
                 raise ConfigError(
                     "tRNA-seq sample trees could not be written to the following derived target "
                     f"paths: {', '.join(invalid_derived_output_paths)}")
+
+    if not valid_derived_output_paths:
+        return
 
     run.info_single("Saved tRNA-seq sample Newick trees")
     for valid_derived_output_path in sorted(valid_derived_output_paths, key=len):
@@ -2589,33 +3026,52 @@ def plot_affinities(args, subset_affinities_dict, codon_linkage_dict, sample_lin
     # Given the configuration of options, nothing may be written to this path. Given the template,
     # <root><extension>, substrings can be inserted in the derived filepaths, with the most
     # elaborate such filepath being
-    # <root>-<genome_name>-<function_source>-<normalization_method>.png.
+    # <root>-<genome_name>-<function_source>-<normalization_method>.pdf.
     output_root = os.path.splitext(args.output_file)[0]
     valid_derived_output_paths = []
     invalid_derived_output_paths = []
+    plotted_sources = {
+        source for source_dict in subset_affinities_dict.values() for source in source_dict}
 
+    unplotted_genome_names = set()
     progress.new("Plotting")
     for genome_name, source_dict in subset_affinities_dict.items():
         for source, normalization_dict in source_dict.items():
+            # Linkages made only to save trees, not to plot dendrograms, have no 'plot_linkage'.
             if codon_linkage_dict:
                 codon_linkage_info_dict = codon_linkage_dict[genome_name][source]
-                codon_linkage = codon_linkage_info_dict['plot_linkage']
+                codon_linkage = codon_linkage_info_dict.get('plot_linkage')
             else:
                 codon_linkage = None
 
             for normalization_method, subset_affinities_df in normalization_dict.items():
+                if subset_affinities_df.columns.empty:
+                    # The genome has affinities in none of the samples, as can happen with
+                    # `--select-samples-txt`, and a heatmap cannot be drawn without columns.
+                    unplotted_genome_names.add(genome_name)
+                    continue
+
                 if sample_linkage_dict:
                     sample_linkage_info_dict = sample_linkage_dict[
                         genome_name][source][normalization_method]
-                    sample_linkage = sample_linkage_info_dict['plot_linkage']
+                    sample_linkage = sample_linkage_info_dict.get('plot_linkage')
                 else:
                     sample_linkage = None
+                if sample_linkage is not None:
+                    # Blank samples are left out of the dendrogram. Selecting by membership rather
+                    # than by name keeps repeated samples of `--select-samples-txt` aligned.
+                    clustered_sample_mask = subset_affinities_df.columns.isin(
+                        sample_linkage_info_dict['plot_labels'])
+                    subset_affinities_df = subset_affinities_df.loc[:, clustered_sample_mask]
 
-                # Determine the output path for the plot.
+                # Determine the output path for the plot. A separate plot is made per genome, so the
+                # genome name is inserted to keep the paths distinct when more than one genome is
+                # plotted; with a single genome the plot uses the base output path. Function sources
+                # are named the same way, and always with `--separate-function-sources`.
                 derived_output_path = f"{output_root}"
-                if len(subset_affinities_dict) > 0:
+                if len(subset_affinities_dict) > 1:
                     derived_output_path = f"{derived_output_path}-{genome_name}"
-                if args.separate_function_sources:
+                if args.separate_function_sources or len(plotted_sources) > 1:
                     derived_output_path = f"{derived_output_path}-{source}"
                 if normalization_method != 'raw':
                     derived_output_path = f"{derived_output_path}-{normalization_method}"
@@ -2684,12 +3140,20 @@ def plot_affinities(args, subset_affinities_dict, codon_linkage_dict, sample_lin
                 plot.savefig(derived_output_path, bbox_inches='tight', dpi=image_dpi)
     progress.end()
 
+    if unplotted_genome_names:
+        run.warning(
+            "The following genomes have no values in any of the plotted samples, so they are not "
+            f"plotted: {', '.join(sorted(unplotted_genome_names))}")
+
     if invalid_derived_output_paths:
         for derived_output_path in valid_derived_output_paths:
             os.remove(derived_output_path)
         paths_string = ', '.join(['\'' + path + '\'' for path in invalid_derived_output_paths])
         raise ConfigError(
             f"Plots could not be written to the following derived target paths: {paths_string}")
+
+    if not valid_derived_output_paths:
+        return
 
     run.info_single("Saved plots")
     for valid_derived_output_path in valid_derived_output_paths:
@@ -2699,6 +3163,9 @@ def plot_affinities(args, subset_affinities_dict, codon_linkage_dict, sample_lin
 def get_plot_labels(args, subset_affinities_df):
     """Return labels to display on the codon frequency dendrogram, which can altered from the
     labels generated by `get_table_with_codon_tree_labels`."""
+    if args.gene_affinity:
+        return subset_affinities_df.index.get_level_values('label').tolist()
+
     if args.label_brite_hierarchy:
         plot_labels = subset_affinities_df.index.get_level_values('label').tolist()
     else:

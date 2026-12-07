@@ -89,8 +89,9 @@ class TableForEdges(Table):
 
         db_entries = [tuple(entry) for entry in self.entries]
 
+        placeholders = ','.join(['?'] * len(t.pan_graph_edges_table_structure))
         database = db.DB(self.db_path, utils.get_required_version_for_db(self.db_path))
-        database._exec_many('''INSERT INTO %s VALUES (?,?,?,?,?)''' % t.pan_graph_edges_table_name, db_entries)
+        database._exec_many(f'''INSERT INTO {t.pan_graph_edges_table_name} VALUES ({placeholders})''', db_entries)
         database.disconnect()
 
 
@@ -101,7 +102,8 @@ class TableForRegions(Table):
        with `region_type` set to either 'backbone' (single-context core regions) or
        'variable' (regions with rearrangements / accessory content). The table also stores
        per-region statistics computed by `PangenomeGraphManager.summarize()`, including
-       the composite variability score (CVS) and its scaled components.
+       the composite variability score (CVS) as the geometric and as the arithmetic mean
+       of the four 0-to-1 metrics complexity, diversity, expansion_log and weight of the region.
     """
 
     def __init__(self, db_path, run=run, progress=progress):

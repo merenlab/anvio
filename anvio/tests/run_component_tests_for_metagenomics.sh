@@ -76,6 +76,29 @@ do
     echo
 done
 
+# the raw BAM files lack MD and NM tags, which anvi'o needs to determine the percent identity of reads
+# (for read identity histograms and `--min-percent-identity`), so we add them here. an untagged copy of
+# SAMPLE-01 is kept aside to test profiling without them. the reference is copied, since samtools calmd
+# writes an index file next to it
+INFO "Adding MD and NM tags to the BAM files"
+IDENTITY_DIR=$output_dir/READ-IDENTITY-TESTS
+mkdir -p $IDENTITY_DIR
+cp $files/contigs.fa $IDENTITY_DIR/reference.fa
+cp $output_dir/SAMPLE-01.bam $IDENTITY_DIR/SAMPLE-01-NO-TAGS.bam
+cp $output_dir/SAMPLE-01.bam.bai $IDENTITY_DIR/SAMPLE-01-NO-TAGS.bam.bai
+python - "$output_dir" "$IDENTITY_DIR/reference.fa" << 'ADD_MD_TAGS'
+import os, sys, pysam
+
+output_dir, reference_path = sys.argv[1], sys.argv[2]
+
+for sample in ["SAMPLE-01", "SAMPLE-02", "SAMPLE-03"]:
+    bam_path = os.path.join(output_dir, sample + ".bam")
+    tagged_bam_path = bam_path + ".tagged"
+    pysam.calmd("-b", bam_path, reference_path, save_stdout=tagged_bam_path)
+    os.replace(tagged_bam_path, bam_path)
+    pysam.index(bam_path)
+ADD_MD_TAGS
+
 
 INFO "Rapid profiling of BAM files with anvi-profile blitz in gene mode"
 anvi-profile-blitz $output_dir/*bam \
@@ -147,7 +170,7 @@ anvi-run-hmms -c $output_dir/CONTIGS.db \
 
 INFO "Generating an ad hoc HMM source from two PFAM accessions (A STEP THAT REQUIRES INTERNET CONNECTION AND RESPONSE FROM XFAM.ORG)"
 anvi-script-pfam-accessions-to-hmms-directory --pfam-accessions-list PF00705 PF00706 \
-                                              -O $output_dir/ADHOC_HMMs \
+                                              -o $output_dir/ADHOC_HMMs \
                                               --no-progress
 
 INFO "Running the HMMs in the ad hoc user directory"
@@ -360,6 +383,49 @@ do
                            --no-progress
 done
 
+INFO "Checking read identity histograms of the single profiles"
+for f in 01 02 03
+do
+    anvi-db-info $output_dir/SAMPLE-$f/AUXILIARY-DATA.db > $output_dir/SAMPLE-$f/AUXILIARY-DATA-INFO.txt 2>&1
+    cat $output_dir/SAMPLE-$f/AUXILIARY-DATA-INFO.txt
+    ASSERT_FILE_CONTAINS $output_dir/SAMPLE-$f/AUXILIARY-DATA-INFO.txt "identity_histograms_stored .*: 1"
+done
+
+# the extra profiles below are stored in $IDENTITY_DIR, so they are not included in the merging steps
+# that use all profiles in $output_dir
+INFO "Profiling SAMPLE-01 with --min-percent-identity (which requires MD or NM tags)"
+anvi-profile -i $output_dir/SAMPLE-01.bam \
+             -o $IDENTITY_DIR/SAMPLE-01-MIN-PCT-ID \
+             -c $output_dir/CONTIGS.db \
+             --min-percent-identity 99 \
+             --no-progress \
+             $thread_controller
+anvi-db-info $IDENTITY_DIR/SAMPLE-01-MIN-PCT-ID/AUXILIARY-DATA.db > $IDENTITY_DIR/SAMPLE-01-MIN-PCT-ID/AUXILIARY-DATA-INFO.txt 2>&1
+cat $IDENTITY_DIR/SAMPLE-01-MIN-PCT-ID/AUXILIARY-DATA-INFO.txt
+ASSERT_FILE_CONTAINS $IDENTITY_DIR/SAMPLE-01-MIN-PCT-ID/AUXILIARY-DATA-INFO.txt "identity_histograms_stored .*: 1"
+
+INFO "Profiling a BAM file without MD and NM tags (no read identity histograms)"
+anvi-profile -i $IDENTITY_DIR/SAMPLE-01-NO-TAGS.bam \
+             -o $IDENTITY_DIR/SAMPLE-01-NO-TAGS \
+             -S SAMPLE_01_NO_TAGS \
+             -c $output_dir/CONTIGS.db \
+             --profile-SCVs \
+             --no-progress \
+             $thread_controller
+anvi-db-info $IDENTITY_DIR/SAMPLE-01-NO-TAGS/AUXILIARY-DATA.db > $IDENTITY_DIR/SAMPLE-01-NO-TAGS/AUXILIARY-DATA-INFO.txt 2>&1
+cat $IDENTITY_DIR/SAMPLE-01-NO-TAGS/AUXILIARY-DATA-INFO.txt
+ASSERT_FILE_CONTAINS $IDENTITY_DIR/SAMPLE-01-NO-TAGS/AUXILIARY-DATA-INFO.txt "identity_histograms_stored .*: 0"
+
+INFO "Merging profiles with and without read identity histograms (the merged profile has none)"
+anvi-merge $IDENTITY_DIR/SAMPLE-01-NO-TAGS/PROFILE.db $output_dir/SAMPLE-02/PROFILE.db \
+           -o $IDENTITY_DIR/MIXED-MERGED \
+           -c $output_dir/CONTIGS.db \
+           --skip-hierarchical-clustering \
+           --no-progress
+anvi-db-info $IDENTITY_DIR/MIXED-MERGED/AUXILIARY-DATA.db > $IDENTITY_DIR/MIXED-MERGED/AUXILIARY-DATA-INFO.txt 2>&1
+cat $IDENTITY_DIR/MIXED-MERGED/AUXILIARY-DATA-INFO.txt
+ASSERT_FILE_CONTAINS $IDENTITY_DIR/MIXED-MERGED/AUXILIARY-DATA-INFO.txt "identity_histograms_stored .*: 0"
+
 INFO "Fast summary of the single profile databases"
 anvi-summarize-blitz $output_dir/SAMPLE-0*/PROFILE.db \
                      -c $output_dir/CONTIGS.db \
@@ -380,6 +446,9 @@ anvi-profile -i $output_dir/SAMPLE-01.bam \
              --force-multi \
              --no-progress \
              $thread_controller
+anvi-db-info $output_dir/MULTI-THREAD-SAMPLE-01/AUXILIARY-DATA.db > $output_dir/MULTI-THREAD-SAMPLE-01/AUXILIARY-DATA-INFO.txt 2>&1
+cat $output_dir/MULTI-THREAD-SAMPLE-01/AUXILIARY-DATA-INFO.txt
+ASSERT_FILE_CONTAINS $output_dir/MULTI-THREAD-SAMPLE-01/AUXILIARY-DATA-INFO.txt "identity_histograms_stored .*: 1"
 rm -rf $output_dir/MULTI-THREAD-SAMPLE-01
 
 # Test the profiler's handling of contigs that have zero coverage in the BAM file.
@@ -433,6 +502,9 @@ anvi-merge $PREFILTER_DIR/SAMPLE-*/PROFILE.db \
            -o $PREFILTER_DIR/MERGED \
            -c $PREFILTER_DIR/CONTIGS.db \
            --no-progress
+anvi-db-info $PREFILTER_DIR/MERGED/AUXILIARY-DATA.db > $PREFILTER_DIR/MERGED/AUXILIARY-DATA-INFO.txt 2>&1
+cat $PREFILTER_DIR/MERGED/AUXILIARY-DATA-INFO.txt
+ASSERT_FILE_CONTAINS $PREFILTER_DIR/MERGED/AUXILIARY-DATA-INFO.txt "identity_histograms_stored .*: 1"
 
 # Repeat with multi-threading to exercise the shared memory + WorkerContext path
 INFO "Testing zero-coverage contig handling with multi-threading"
@@ -448,12 +520,18 @@ anvi-merge $PREFILTER_DIR/SAMPLE-*-MT/PROFILE.db \
            -o $PREFILTER_DIR/MERGED-MT \
            -c $PREFILTER_DIR/CONTIGS.db \
            --no-progress
+anvi-db-info $PREFILTER_DIR/MERGED-MT/AUXILIARY-DATA.db > $PREFILTER_DIR/MERGED-MT/AUXILIARY-DATA-INFO.txt 2>&1
+cat $PREFILTER_DIR/MERGED-MT/AUXILIARY-DATA-INFO.txt
+ASSERT_FILE_CONTAINS $PREFILTER_DIR/MERGED-MT/AUXILIARY-DATA-INFO.txt "identity_histograms_stored .*: 1"
 
 INFO "Merging profiles"
 anvi-merge $output_dir/*/PROFILE.db -o $output_dir/SAMPLES-MERGED \
                                     -c $output_dir/CONTIGS.db \
                                     --description $files/example_description.md \
                                     --no-progress
+anvi-db-info $output_dir/SAMPLES-MERGED/AUXILIARY-DATA.db > $output_dir/SAMPLES-MERGED/AUXILIARY-DATA-INFO.txt 2>&1
+cat $output_dir/SAMPLES-MERGED/AUXILIARY-DATA-INFO.txt
+ASSERT_FILE_CONTAINS $output_dir/SAMPLES-MERGED/AUXILIARY-DATA-INFO.txt "identity_histograms_stored .*: 1"
 
 INFO "Merging profiles without any clustering"
 anvi-merge $output_dir/*/PROFILE.db -o $output_dir/SAMPLES-MERGED-WO-CLUSTERING \
@@ -656,6 +734,14 @@ anvi-summarize -p $output_dir/SAMPLES-MERGED/PROFILE.db \
                --quick-summary \
                --no-progress
 
+INFO "Run light summary of CONCOCT results"
+anvi-summarize -p $output_dir/SAMPLES-MERGED/PROFILE.db \
+               -c $output_dir/CONTIGS.db \
+               -o $output_dir/SAMPLES-MERGED-SUMMARY-LIGHT \
+               -C 'cmdline_concoct_RENAMED' \
+               --light-summary \
+               --no-progress
+
 INFO "Generate a SNV variabilty profile for PSAMPLES_Bin_00001 using a collection id"
 anvi-gen-variability-profile -c $output_dir/CONTIGS.db \
                              -p $output_dir/SAMPLES-MERGED/PROFILE.db \
@@ -705,12 +791,11 @@ anvi-gen-variability-profile -c $output_dir/CONTIGS.db \
                              --engine AA \
                              --no-progress
 
-INFO "Computing INSeq stats database"
+INFO "Computing gene level stats database"
 anvi-gen-gene-level-stats-databases -c $output_dir/CONTIGS.db \
                                     -p $output_dir/SAMPLES-MERGED/PROFILE.db \
                                     -C DEFAULT \
                                     -b EVERYTHING \
-                                    --inseq-stats \
                                     --no-progress
 
 INFO "Searching for sequence motifs in the profile database"
@@ -813,6 +898,36 @@ anvi-get-sequences-for-hmm-hits -p $output_dir/SAMPLES-MERGED/PROFILE.db \
                                 -o $output_dir/hmm_hits_sequences_in_Bin_1.txt \
                                 --get-aa-sequences \
                                 --no-progress
+
+INFO "Show available annotation sources for function hits"
+anvi-get-sequences-for-function-hits -c $output_dir/CONTIGS.db \
+                                     --list-annotation-sources \
+                                     --no-progress
+
+INFO "Get DNA sequences for all genes with hits in a functional annotation source"
+anvi-get-sequences-for-function-hits -c $output_dir/CONTIGS.db \
+                                     --annotation-source Pfam \
+                                     -o $output_dir/Pfam_hits_sequences.fa \
+                                     --no-progress
+SHOW_FILE $output_dir/Pfam_hits_sequences.fa
+
+INFO "Get AA sequences for genes with hits to specific accession ids in a functional annotation source"
+anvi-get-sequences-for-function-hits -c $output_dir/CONTIGS.db \
+                                     --annotation-source Pfam \
+                                     --accession-ids PF00117,PF02786 \
+                                     --get-aa-sequences \
+                                     -o $output_dir/Pfam_hits_for_accessions_AA_sequences.fa \
+                                     --no-progress
+SHOW_FILE $output_dir/Pfam_hits_for_accessions_AA_sequences.fa
+
+INFO "Get sequences for function hits in all bins of a collection with a defline format"
+anvi-get-sequences-for-function-hits -p $output_dir/SAMPLES-MERGED/PROFILE.db \
+                                     -c $output_dir/CONTIGS.db \
+                                     -C CONCOCT \
+                                     --annotation-source TIGRFAM \
+                                     --defline-format "{genome_name}_{gene_callers_id}_{accession}" \
+                                     -o $output_dir/TIGRFAM_hits_sequences_in_CONCOCT_bins.fa \
+                                     --no-progress
 
 INFO "Import layer additional data from file"
 anvi-import-misc-data $files/samples-information.txt \
@@ -990,6 +1105,12 @@ anvi-split -p $output_dir/SAMPLES-MERGED/PROFILE.db \
            -C CONCOCT \
            -o $output_dir/CONCOCT_BINS_SPLIT \
            --no-progress
+for bin_dir in $output_dir/CONCOCT_BINS_SPLIT/*/
+do
+    anvi-db-info $bin_dir/AUXILIARY-DATA.db > $bin_dir/AUXILIARY-DATA-INFO.txt 2>&1
+    cat $bin_dir/AUXILIARY-DATA-INFO.txt
+    ASSERT_FILE_CONTAINS $bin_dir/AUXILIARY-DATA-INFO.txt "identity_histograms_stored .*: 1"
+done
 
 INFO "Splitting only Bin_1 from the merged profile"
 anvi-split -p $output_dir/SAMPLES-MERGED/PROFILE.db \
@@ -1078,9 +1199,15 @@ anvi-pan-genome -g $output_dir/TEST-GENOMES.db \
                 $thread_controller
 
 INFO "Generating hmm-hits matrix"
-anvi-script-gen-hmm-hits-matrix-across-genomes -o $output_dir/TEST-GENOME_MATRIX.txt \
-                                               -e $output_dir/external-genomes.txt \
-                                               --hmm-source Bacteria_71
+anvi-gen-hmm-hits-matrix -o $output_dir/TEST-GENOME_MATRIX.txt \
+                         -e $output_dir/external-genomes.txt \
+                         --hmm-source Bacteria_71
+
+INFO "Get sequences for function hits across external genomes"
+anvi-get-sequences-for-function-hits -e $output_dir/external-genomes.txt \
+                                     --annotation-source COG20_FUNCTION \
+                                     -o $output_dir/COG20_FUNCTION_hits_in_external_genomes.fa \
+                                     --no-progress
 
 INFO "Testing anvi-analyze-synteny with default parameters using a pangenome for annotations"
 anvi-analyze-synteny -g $output_dir/TEST-GENOMES.db \

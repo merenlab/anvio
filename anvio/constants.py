@@ -203,6 +203,19 @@ cigar_consumption = numpy.array([
     (1, 1),
 ])
 
+# Codes of the cigarstring operations above that are needed by name, e.g. as indices into the
+# per-operation base counts returned by pysam's `get_cigar_stats`
+CIGAR_M, CIGAR_I, CIGAR_D, CIGAR_S, CIGAR_EQ, CIGAR_X = 0, 1, 2, 4, 7, 8
+CIGAR_OPS_ALIGNED = {CIGAR_M, CIGAR_EQ, CIGAR_X}
+CIGAR_OPS_CONSUMING_READ = {CIGAR_M, CIGAR_I, CIGAR_S, CIGAR_EQ, CIGAR_X}
+
+# Histograms of read percent identities (see `bamops.ReadIdentityBins`): bins start at the minimum and
+# are BIN_WIDTH wide, up to (but excluding) 100%, followed by a final bin for reads that are 100%
+# identical. Reads below the minimum are counted separately. (100 - MIN) must be a multiple of BIN_WIDTH,
+# and bin boundaries should be exact binary floats (e.g., widths of 0.5 or 0.25, but not 0.1)
+READ_IDENTITY_HISTOGRAM_MIN = 80.0
+READ_IDENTITY_HISTOGRAM_BIN_WIDTH = 0.5
+
 # this is to have a common language across multiple modules when genomes (whether they are MAGs,
 # SAGs, or isolate genomes):
 essential_genome_info = ['gc_content', 'num_contigs', 'num_splits', 'total_length', 'num_genes', 'percent_completion', 'percent_redundancy',
@@ -229,7 +242,7 @@ for run_type, default_config in [('single', single_default),
               f"       If you are a developer and getting this error, please make sure the file \n"
               f"       is in anvi'o distribution. If you are a user and getting this error, it \n"
               f"       something went terribly wrong with your installation :(\n")
-        sys.exit()
+        sys.exit(1)
 
 for dir in [d.strip('/').split('/')[-1] for d in glob.glob(os.path.join(clustering_configs_dir, '*/'))]:
     clustering_configs[dir] = {}
@@ -733,3 +746,17 @@ ribosomal_protein_kofams = [
 
 # anvi'o news stuff
 anvio_news_url = "https://raw.githubusercontent.com/merenlab/anvio/master/NEWS.md"
+
+# Default window sizing for the distribution of coverage (discov) metric.
+# These are shared by any program that computes discov (anvi-profile-blitz, anvi-summarize, etc.)
+# and apply when the user has not specified any window length parameters.
+# Bin/genome-level stats use a fixed window so that very large concatenated sequences do not
+# produce windows too large to be informative.
+# Contig-level stats use a percentage-based window to adapt to the wide size distribution of
+# individual contigs, with a floor to prevent degenerate windows on very short contigs.
+discov_default_bin_window_length = 10000      # fixed bp window for bin/genome-level discov
+discov_default_contig_window_percentage = 1  # 1% of contig length for contig-level discov
+discov_default_contig_min_window_length = 300  # minimum window length for contig percentage mode
+discov_default_contig_max_window_length = discov_default_bin_window_length  # maximum window length for any percentage mode
+discov_default_min_reads = 20  # minimum number of mapped reads to compute S and E (otherwise, discov = D^2)
+discov_default_presence_threshold = 0.6  # minimum discov for a genome to be considered present in a sample (see utils.get_discov_interpretation)

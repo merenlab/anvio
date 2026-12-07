@@ -25,6 +25,7 @@ import anvio.summarizer as summarizer
 import os
 import sys
 import gzip
+import html
 import numpy
 import mistune
 import argparse
@@ -35,6 +36,7 @@ from collections import Counter
 
 import anvio
 import anvio.utils as utils
+import anvio.bamops as bamops
 import anvio.hmmops as hmmops
 import anvio.sequence as seqlib
 import anvio.terminal as terminal
@@ -90,8 +92,16 @@ class ArgsTemplateForSummarizerClass:
         self.list_bins = None
         self.debug = None
         self.quick_summary = False
+        self.light_summary = False
         self.init_gene_coverages = False
         self.calculate_Q2Q3_carefully = False
+        self.report_discov = False
+        self.window_length = None
+        self.window_length_as_percentage = None
+        self.min_window_length = None
+        self.max_window_length = None
+        self.alpha = 0.5
+        self.discov_formula = 'linear'
         self.skip_check_collection_name = False
         self.skip_init_functions = False
         self.cog_data_dir = None
@@ -135,8 +145,18 @@ class SummarizerSuperClass(object):
         self.skip_init_functions = A('skip_init_functions')
         self.init_gene_coverages = A('init_gene_coverages')
         self.calculate_Q2Q3_carefully = A('calculate_Q2Q3_carefully')
+        self.report_discov = A('report_discov')
+        self.discov_window_length = A('window_length')
+        self.discov_window_percentage = A('window_length_as_percentage')
+        self.discov_min_window_length = A('min_window_length')
+        self.discov_max_window_length = A('max_window_length')
+        self.discov_alpha = A('alpha')
+        self.discov_formula = A('discov_formula')
+        self.discov_min_reads = A('discov_min_reads') if A('discov_min_reads') is not None else constants.discov_default_min_reads
+        self.discov_threshold = A('discov_threshold') if A('discov_threshold') is not None else constants.discov_default_presence_threshold
         self.output_directory = A('output_dir')
         self.quick = A('quick_summary')
+        self.light_summary = A('light_summary')
         self.debug = A('debug')
         self.cog_data_dir = A('cog_data_dir')
         self.report_aa_seqs_for_gene_calls = A('report_aa_seqs_for_gene_calls')
@@ -148,7 +168,9 @@ class SummarizerSuperClass(object):
         if not self.lazy_init:
             self.sanity_check()
 
-        if self.output_directory:
+        if self.lazy_init:
+            self.output_directory = self.output_directory or "SUMMARY"
+        elif self.output_directory:
             self.output_directory = filesnpaths.check_output_directory(self.output_directory, ok_if_exists=self.delete_output_directory_if_exists or self.just_do_it)
             filesnpaths.gen_output_directory(self.output_directory, delete_if_exists=self.delete_output_directory_if_exists or self.just_do_it)
         else:
@@ -191,6 +213,12 @@ class SummarizerSuperClass(object):
 
             if self.collection_name not in self.collections.collections_dict:
                 raise ConfigError("%s is not a valid collection ID. See a list of available ones with '--list-collections' flag" % self.collection_name)
+
+        if self.report_discov:
+            utils.validate_discov_params(self.discov_window_length, self.discov_window_percentage,
+                                         self.discov_min_window_length, self.discov_max_window_length, self.discov_alpha,
+                                         self.discov_formula, self.discov_min_reads, require_window_param=False,
+                                         presence_threshold=self.discov_threshold)
 
 
     def get_output_file_handle(self, sub_directory=None, prefix='output.txt', overwrite=False, within=None, compress_output=False, add_project_name=False):
@@ -249,7 +277,7 @@ class PanSummarizer(PanSuperclass, SummarizerSuperClass):
         if not self.genomes_storage_is_available:
             raise ConfigError("No genomes storage no summary. Yes. Very simple stuff.")
 
-        if not args.__dict__.get('output_dir'):
+        if not self.lazy_init and not args.__dict__.get('output_dir'):
             project_name = self.p_meta.get('project_name') or 'PROJECT'
             args.output_dir = f'{project_name}-PAN-SUMMARY'
 
@@ -318,9 +346,9 @@ class PanSummarizer(PanSuperclass, SummarizerSuperClass):
             v = None
             for gene_cluster_id in occurrence_of_functions_in_pangenome_dict[gene_cluster_function]['gene_clusters_ids']:
                 if v is None:
-                    v = gene_cluster_frequencies_dataframe.loc[gene_cluster_id, ].astype(int)
+                    v = gene_cluster_frequencies_dataframe.loc[gene_cluster_id].astype(int)
                 else:
-                    v = v.add(gene_cluster_frequencies_dataframe.loc[gene_cluster_id, ])
+                    v = v.add(gene_cluster_frequencies_dataframe.loc[gene_cluster_id])
             D[gene_cluster_function] = {}
             for genome in v.index:
                 D[gene_cluster_function][genome] = v[genome]
@@ -848,6 +876,31 @@ class PanGraphSummarizer(PanGraphSuperclass, SummarizerSuperClass):
         self.run.info('Summary output directory', self.output_directory, nl_before=1, mc='green')
 
 
+    @staticmethod
+    def _short_component_id(component_id):
+        """'CP_0001' -> 1: strip the padded prefix so summary tables carry the plain component number.
+
+           Region/component ids are name strings internally (e.g. 'CP_0001'), but users find bare
+           numbers less confusing in the output tables. Returns '' for missing values, and leaves
+           anything that doesn't parse untouched."""
+        if component_id is None or component_id == '':
+            return ''
+        try:
+            return int(str(component_id).split('_')[-1])
+        except (ValueError, IndexError):
+            return component_id
+
+    @staticmethod
+    def _short_region_id(region_id):
+        """'CP_0001_5' -> 5: keep just the region number within its component. See _short_component_id."""
+        if region_id is None or region_id == '':
+            return ''
+        try:
+            return int(str(region_id).rsplit('_', 1)[-1])
+        except (ValueError, IndexError):
+            return region_id
+
+
     def _build_node_to_bin_map(self):
         node_to_bin = {node_id: '' for node_id in self.synteny_gene_cluster_names}
         if self.collection_dict:
@@ -863,11 +916,12 @@ class PanGraphSummarizer(PanGraphSuperclass, SummarizerSuperClass):
 
         path = os.path.join(self.output_directory, 'SYNGCs.txt')
 
-        header = ['node_id', 'bin_name', 'source_gene_cluster_id', 'node_type', 'region_id', 'region_type',
+        header = ['node_id', 'bin_name', 'source_gene_cluster_id', 'node_type', 'component_id', 'region_id', 'region_type',
                   'node_x', 'node_y', 'num_genomes_present', 'genomes_present']
 
-        # items_additional_data layers (e.g. backbone), in stable order
-        layer_keys = list(self.items_additional_data_keys) if self.items_additional_data_keys else []
+        # items_additional_data layers (e.g. backbone), sorted for a stable column order
+        # so per-run SYNGCs.txt files can be combined positionally without scrambling.
+        layer_keys = sorted(self.items_additional_data_keys) if self.items_additional_data_keys else []
         header += layer_keys
 
         # function consensus columns: ACC + annotation per source
@@ -885,7 +939,12 @@ class PanGraphSummarizer(PanGraphSuperclass, SummarizerSuperClass):
             for node_id in sorted(self.nodes.keys()):
                 node = self.nodes[node_id]
                 region_id = node.get('region_id')
-                region_row = self.regions.get(region_id) if region_id is not None else None
+                component_id = node.get('component_id')
+                # region_id is plain per-component since v7 -- look up by
+                # the (component_id, region_id) composite key.
+                region_row = (self.regions.get((str(component_id), str(region_id)))
+                              if region_id is not None and component_id is not None
+                              else None)
                 region_type = region_row['region_type'] if region_row else ''
 
                 genomes_present = sorted([g for g, gcs in self.synteny_gene_clusters.get(node_id, {}).items() if gcs])
@@ -894,7 +953,8 @@ class PanGraphSummarizer(PanGraphSuperclass, SummarizerSuperClass):
                        node_to_bin.get(node_id, ''),
                        node.get('gene_cluster_id', ''),
                        node.get('node_type', ''),
-                       region_id if region_id is not None else '',
+                       self._short_component_id(component_id),
+                       self._short_region_id(region_id),
                        region_type,
                        node.get('node_x', ''),
                        node.get('node_y', ''),
@@ -929,7 +989,7 @@ class PanGraphSummarizer(PanGraphSuperclass, SummarizerSuperClass):
         function_sources = sorted(self.gene_function_sources)
 
         header = ['node_id', 'bin_name', 'source_gene_cluster_id', 'genome_name', 'gene_caller_id',
-                  'region_id', 'region_type']
+                  'component_id', 'region_id', 'region_type']
         for source in function_sources:
             header.append(source + '_ACC')
             header.append(source)
@@ -949,7 +1009,10 @@ class PanGraphSummarizer(PanGraphSuperclass, SummarizerSuperClass):
                 node = self.nodes[node_id]
                 gene_cluster_id = node.get('gene_cluster_id', '')
                 region_id = node.get('region_id')
-                region_row = self.regions.get(region_id) if region_id is not None else None
+                component_id = node.get('component_id')
+                region_row = (self.regions.get((str(component_id), str(region_id)))
+                              if region_id is not None and component_id is not None
+                              else None)
                 region_type = region_row['region_type'] if region_row else ''
                 bin_name = node_to_bin.get(node_id, '')
 
@@ -957,7 +1020,8 @@ class PanGraphSummarizer(PanGraphSuperclass, SummarizerSuperClass):
                 for genome_name in self.genome_names:
                     for gene_caller_id in per_genome.get(genome_name, []):
                         row = [node_id, bin_name, gene_cluster_id, genome_name, gene_caller_id,
-                               region_id if region_id is not None else '',
+                               self._short_component_id(component_id),
+                               self._short_region_id(region_id),
                                region_type]
 
                         # per-call functions if available
@@ -994,9 +1058,17 @@ class PanGraphSummarizer(PanGraphSuperclass, SummarizerSuperClass):
             self.run.info_single("No regions in the pan-graph-db; skipping REGIONS.txt")
             return
 
-        df = pd.DataFrame.from_dict(self.regions, orient='index')
-        df.index.name = 'region_id'
-        df.to_csv(path, sep='\t')
+        # self.regions is keyed by (component_id, region_id) since v7. Both
+        # are already columns on each row dict, so a straight construction
+        # gives us a flat frame -- no need to lift the tuple key.
+        df = pd.DataFrame(list(self.regions.values()))
+        # match the plain-number component/region ids written into SYNGCs.txt and
+        # GENESxSYNGCs.txt so the three tables stay joinable on the same values
+        if 'component_id' in df.columns:
+            df['component_id'] = df['component_id'].map(self._short_component_id)
+        if 'region_id' in df.columns:
+            df['region_id'] = df['region_id'].map(self._short_region_id)
+        df.to_csv(path, sep='\t', index=False)
 
         self.summary['files']['REGIONS'] = os.path.basename(path)
         self.run.info('Regions file', path)
@@ -1054,7 +1126,9 @@ class ProfileSummarizer(DatabasesMetaclass, SummarizerSuperClass):
         self.summary = {}
         self.summary_type = 'profile'
         self.debug = False
-        self.quick = False
+        A_local = lambda x: self.args.__dict__[x] if x in self.args.__dict__ else None
+        self.quick = A_local('quick_summary') or False
+        self.light_summary = A_local('light_summary') or False
         self.profile_db_path = None
         self.contigs_db_path = None
         self.output_directory = None
@@ -1063,6 +1137,11 @@ class ProfileSummarizer(DatabasesMetaclass, SummarizerSuperClass):
         self.gene_level_coverage_stats_available = False
         self.non_single_copy_gene_hmm_data_available = False
         self.reformat_contig_names = False
+
+        # filled by `compute_discov_stats` if the auxiliary database has read identity histograms, so they
+        # can be shown in the HTML output along with the discov interpretation.
+        self.identity_histogram_bins = None
+        self.bin_identity_histograms = {} # {bin_id: {sample_name: {'histogram': ..., 'num_below_min': ..., 'discov': ..., 'present': ..., 'discov_interpretation': ...}}}
 
         DatabasesMetaclass.__init__(self, self.args, self.run, self.progress)
         SummarizerSuperClass.__init__(self, self.args, self.run, self.progress)
@@ -1077,8 +1156,20 @@ class ProfileSummarizer(DatabasesMetaclass, SummarizerSuperClass):
 
 
     def init(self):
+        # discov requires the number of reads mapped to each split. we check this here, since giving up on discov
+        # must happen before the collection profile is initialized (see `calculate_Q2Q3_carefully`)
+        if self.report_discov and not self.p_meta['blank'] and not self.p_meta['num_reads_stored']:
+            self.run.warning("Discov calculation was requested (--report-discov), but your profile database does not "
+                             "contain the number of reads mapped to each split, which is necessary to compute the expected "
+                             "spread of reads across windows. This happens when a profile database was generated by an older "
+                             "version of anvi'o and then migrated, since this information cannot be recovered from the existing "
+                             "data. If you need discov scores, you will have to re-profile your BAM files with `anvi-profile` "
+                             "(and merge them again, if applicable). Anvi'o will skip the discov output, but all other summary "
+                             "output is unaffected.", header="NUMBER OF READS NOT AVAILABLE")
+            self.report_discov = False
+
         # init profile data for colletion.
-        self.collection_dict, self.bins_info_dict = self.init_collection_profile(self.collection_name, calculate_Q2Q3_carefully=self.calculate_Q2Q3_carefully)
+        self.collection_dict, self.bins_info_dict = self.init_collection_profile(self.collection_name, calculate_Q2Q3_carefully=self.calculate_Q2Q3_carefully, report_discov=self.report_discov)
 
         # let bin names known to all
         self.bin_ids = list(self.collection_profile.keys())
@@ -1201,6 +1292,581 @@ class ProfileSummarizer(DatabasesMetaclass, SummarizerSuperClass):
         self.initialized = True
 
 
+    def get_discov_interpretation_label(self, discov, present, discov_interpretation):
+        """Returns a sentence or two that explain the discov interpretation of a bin in a sample, for the HTML output
+
+        The key values are in bold, so the label is HTML (and the values in it are escaped).
+
+        Parameters
+        ==========
+        discov : str
+            The discov score of the bin in the sample, as it is reported in the discov output.
+        present, discov_interpretation : bool, str
+            What `utils.get_discov_interpretation` returned for the bin in the sample.
+        """
+
+        bold = lambda text: f"<b>{html.escape(str(text))}</b>"
+
+        label = (f"For this bin, the discov score is {bold(discov)}, and with a presence-absence threshold of "
+                 f"{bold(self.discov_threshold)}, that suggests that it is {bold('present in' if present else 'absent from')} "
+                 f"this sample.")
+
+        if present:
+            label += (f" Specifically, based on the percent identity distribution of mapped reads, it appears that "
+                      f"{bold(discov_interpretation)}.")
+        else:
+            label += (" The read percent identity distribution could still have peaks of high similarity, but this is likely "
+                      "because the only reads that can map from this sample are those originating from genomic regions that "
+                      "are shared between environmental populations and the reference.")
+
+        return label
+
+
+    def get_monotone_curve_path(self, points):
+        """Returns SVG path commands for a smooth curve through points, without the initial 'M'
+
+        This is a port of the 'monotone' interpolation of d3 v3 (`d3_svg_lineMonotone`), which the inspect page
+        of the interactive interface uses to draw smoothed read identity histograms (see `drawIdentityHistogram`
+        in charts.js), so the curves in the HTML output look the same. The curve is a cubic Hermite spline whose
+        tangents are adjusted so that it never overshoots the points (i.e., it does not create peaks or dips
+        that are not in the data).
+
+        Parameters
+        ==========
+        points : list of (x, y) tuples
+            The points in SVG coordinates, with strictly increasing x values.
+
+        Returns
+        =======
+        path : str
+            For instance, 'C x1,y1 x2,y2 x,y C ...', to follow an 'M' to the first point (or an 'L' to it
+            in an area path).
+        """
+
+        def slope(p0, p1):
+            return (p1[1] - p0[1]) / (p1[0] - p0[0])
+
+        if len(points) < 3:
+            return ' '.join([f"L {px},{py}" for px, py in points[1:]])
+
+        # initial tangents are the average slopes of the segments on either side of each point
+        n = len(points) - 1
+        m = [0.0] * (n + 1)
+        d = m[0] = slope(points[0], points[1])
+        for i in range(1, n):
+            d_next = slope(points[i], points[i + 1])
+            m[i] = (d + d_next) / 2
+            d = d_next
+        m[n] = d
+
+        # tangents are then flattened on flat segments and scaled down where they would overshoot
+        for i in range(n):
+            d = slope(points[i], points[i + 1])
+            if abs(d) < 1e-6:
+                m[i] = m[i + 1] = 0
+            else:
+                a, b = m[i] / d, m[i + 1] / d
+                s = a * a + b * b
+                if s > 9:
+                    s = d * 3 / (s ** 0.5)
+                    m[i], m[i + 1] = s * a, s * b
+
+        # and turned into offsets of the Bezier control points
+        tangents = []
+        for i in range(n + 1):
+            s = (points[min(n, i + 1)][0] - points[max(0, i - 1)][0]) / (6 * (1 + m[i] * m[i]))
+            tangents.append((s, m[i] * s))
+
+        segments = []
+        for i in range(n):
+            (x0, y0), (x1, y1) = points[i], points[i + 1]
+            (tx0, ty0), (tx1, ty1) = tangents[i], tangents[i + 1]
+            segments.append(f"C {round(x0 + tx0, 2)},{round(y0 + ty0, 2)} {round(x1 - tx1, 2)},{round(y1 - ty1, 2)} {x1},{y1}")
+
+        return ' '.join(segments)
+
+
+    def get_identity_histogram_plot(self, sample_name, histogram, num_below_min, color):
+        """Returns the geometry of an SVG plot of a read identity histogram, for the HTML output
+
+        This draws the histogram the same way the inspect page of the interactive interface does (see
+        `Chart.prototype.drawIdentityHistogram` in charts.js), including the curve of the smoothed histogram
+        (see `get_monotone_curve_path`). In addition, the peak of the
+        histogram (see `bamops.ReadIdentityBins.get_histogram_peak`) is marked with a dashed line. The template
+        `profile-index.tmpl` turns the returned dictionary into SVG elements.
+
+        Parameters
+        ==========
+        sample_name : str
+            The sample this histogram is from.
+        histogram : 1D numpy array
+            The number of reads in each bin of self.identity_histogram_bins.
+        num_below_min : int
+            The number of reads below the first bin.
+        color : str
+            The color of the area of the histogram.
+
+        Returns
+        =======
+        plot : dict
+            Coordinates are relative to the top-left corner of the bars area, which starts at
+            (plot['margin_left'], plot['margin_top']) within an SVG of size (plot['width'], plot['height']).
+        """
+
+        bins = self.identity_histogram_bins
+        num_bins = bins.num_bins
+        min_identity = bins.min_identity
+        bin_width = bins.bin_width
+        lower_limits = bins.get_bin_lower_limits()
+
+        num_reads_in_bins = int(histogram.sum())
+        num_below_min = int(num_below_min)
+        total_reads = num_reads_in_bins + num_below_min
+
+        panel_width, bars_height = 400, 150
+        margin_left, margin_top, margin_right, margin_bottom = 20, 8, 46, 26
+
+        # horizontal positions are in 'slots': slot 0 is for reads below the first bin, slot 1 is an empty
+        # gap, and bins start at slot 2. the axis is reversed, so slot s spans [x(s + 1), x(s)]
+        slot_width = panel_width / (num_bins + 2)
+        x = lambda slot: round(panel_width - slot * slot_width, 2)
+        slot_of_identity = lambda v: 2 + (v - min_identity) / bin_width
+        format_identity = lambda v: ('%.2f' % v).rstrip('0').rstrip('.')
+        format_pct = lambda v: '%.*f%%' % (2 if v < 0.01 else 1, v * 100)
+
+        plot = {'sample_name': sample_name,
+                'color': color,
+                'width': margin_left + panel_width + margin_right,
+                'height': margin_top + bars_height + margin_bottom,
+                'margin_left': margin_left,
+                'margin_top': margin_top,
+                'panel_width': panel_width,
+                'bars_height': bars_height,
+                'center_x': panel_width / 2,
+                'center_y': bars_height / 2,
+                'num_reads': pretty(total_reads),
+                'has_reads': total_reads > 0,
+                'species_cutoff': None,
+                'min_percent_identity_cutoff': None,
+                'peak': None,
+                'below_min_bar': None,
+                'bin_bars': [],
+                'area_path': None,
+                'line_path': None,
+                'y_ticks': [],
+                'x_ticks': []}
+
+        # a faint red background for reads with 95% identity or higher, the conventional species-level cutoff
+        species_cutoff = 95
+        if species_cutoff >= min_identity:
+            plot['species_cutoff'] = {'width': x(slot_of_identity(species_cutoff)),
+                                      'label': f"Reads with {species_cutoff}% identity or higher (the conventional species-level cutoff)"}
+
+        # x-axis ticks are at the centers of the bins they refer to, and the first numeric tick is skipped
+        # when it would collide with the label of the '<min' bar
+        plot['x_ticks'].append({'x': round((x(0) + x(1)) / 2, 2), 'label': f"<{format_identity(min_identity)}"})
+        identity_range = 100 - min_identity
+        step = next((s for s in [0.5, 1, 2, 2.5, 5, 10, 20, 25, 50] if identity_range / s <= 8), 50)
+        v = numpy.ceil(min_identity / step) * step
+        while v <= 100:
+            tick_x = round((x(slot_of_identity(v)) + x(slot_of_identity(v) + 1)) / 2, 2)
+            if abs(tick_x - x(0)) >= 28:
+                plot['x_ticks'].append({'x': tick_x, 'label': format_identity(v)})
+            v += step
+
+        if not total_reads:
+            return plot
+
+        # reads below the min percent identity used during profiling were never counted, so that part of the
+        # histogram is shaded to make it clear that its emptiness is not data. merged profiles have one value
+        # per sample in their self table, which the interactive interface does not shade either
+        min_percent_identity = self.p_meta.get('min_percent_identity')
+        if isinstance(min_percent_identity, float) and min_percent_identity > min_identity:
+            cutoff_x = x(slot_of_identity(min(min_percent_identity, 100)))
+            plot['min_percent_identity_cutoff'] = {'x': cutoff_x,
+                                                   'width': round(x(0) - cutoff_x, 2),
+                                                   'label': f"Reads below the --min-percent-identity of {min_percent_identity}% were not profiled"}
+
+        smoothed_fractions = bamops.smooth_identity_histogram(histogram) / total_reads
+        max_fraction = max(num_below_min / total_reads, float(smoothed_fractions.max()))
+
+        # a 'nice' maximum for the y-axis with about three ticks (like d3's scale.nice() does in the interface)
+        raw_step = max_fraction / 3
+        magnitude = 10 ** numpy.floor(numpy.log10(raw_step))
+        y_step = next(m * magnitude for m in [1, 2, 5, 10] if raw_step <= m * magnitude)
+        y_max = numpy.ceil(max_fraction / y_step) * y_step
+        y = lambda fraction: round(bars_height - fraction / y_max * bars_height, 2)
+        num_decimals = int(max(0, -numpy.floor(numpy.log10(y_step * 100))))
+        for i in range(int(round(y_max / y_step)) + 1):
+            plot['y_ticks'].append({'y': y(i * y_step), 'label': '%.*f%%' % (num_decimals, i * y_step * 100)})
+
+        # the bar for reads below the first bin
+        bar_width = round(max(1, slot_width - (1 if slot_width > 3 else 0)), 2)
+        plot['below_min_bar'] = {'x': x(1),
+                                 'y': y(num_below_min / total_reads),
+                                 'width': bar_width,
+                                 'height': round(bars_height - y(num_below_min / total_reads), 2),
+                                 'label': f"<{format_identity(min_identity)}%: {pretty(num_below_min)} reads ({format_pct(num_below_min / total_reads)})"}
+
+        # the smoothed area goes through the centers of the bins, plus the outer edges of the first and last bins
+        # so that it spans the full range. points are ordered by increasing x (i.e., decreasing identity), and
+        # connected with the same monotone curve as on the inspect page
+        points = [(x(2), smoothed_fractions[0])] + \
+                 [(round((x(2 + i) + x(3 + i)) / 2, 2), smoothed_fractions[i]) for i in range(num_bins)] + \
+                 [(x(2 + num_bins), smoothed_fractions[-1])]
+        points.reverse()
+        points = [(px, y(f)) for px, f in points]
+        curve = self.get_monotone_curve_path(points)
+        plot['line_path'] = f"M {points[0][0]},{points[0][1]} {curve}"
+        plot['area_path'] = f"M {points[0][0]},{bars_height} L {points[0][0]},{points[0][1]} {curve} L {points[-1][0]},{bars_height} Z"
+
+        # bins are also there as invisible bars, so hovering shows the actual counts
+        for i in range(num_bins):
+            lower = lower_limits[i]
+            label = '100%' if (i == num_bins - 1 and lower == 100) else f"[{format_identity(lower)}, {format_identity(lower + bin_width)})%"
+            plot['bin_bars'].append({'x': x(3 + i),
+                                     'width': round(slot_width, 2),
+                                     'label': f"{label}: {pretty(int(histogram[i]))} reads ({format_pct(histogram[i] / total_reads)})"})
+
+        peak_identity, peak_fraction = bins.get_histogram_peak(histogram, num_below_min)
+        if peak_identity is not None:
+            peak_index = bins.get_bin_midpoints().index(peak_identity)
+            plot['peak'] = {'x': round((x(2 + peak_index) + x(3 + peak_index)) / 2, 2),
+                            'identity': format_identity(peak_identity),
+                            'fraction': f"{peak_fraction:.4}"}
+
+        return plot
+
+
+    def compute_discov_stats(self):
+        """Compute distribution of coverage (discov) stats for each bin and each contig.
+
+        Combines per-nucleotide coverage arrays taken from the auxiliary database and calls
+        utils.CoverageStats exactly once per contig and once per bin per sample. Contig arrays
+        are reused to assemble the bin array to avoid multiple reads of the auxiliary DB per split.
+
+        The number of reads for each contig and bin is the sum of the number of reads assigned to
+        their splits (self.num_reads_per_split, loaded in init_collection_profile).
+
+        If the auxiliary database has read identity histograms, the histograms of the splits in each contig
+        and bin are added up, and the peak of the resulting histogram and the fraction of reads near it are
+        reported (just like in anvi-profile-blitz; see bamops.ReadIdentityBins.get_histogram_peak). Otherwise,
+        these values are NA.
+
+        When calculate_Q2Q3_carefully is also True, the bin-level CoverageStats result
+        is additionally used to update self.collection_profile with accurate Q2Q3 mean
+        coverage values.
+
+        Writes two tab-delimited files to the bins_across_samples sub-directory:
+          discov_bins.txt    – one row per bin x sample
+          discov_contigs.txt – one row per contig x sample. If the splits of a contig are in different bins,
+                               each of these bins gets a row for the part of the contig that is in it (see the
+                               partial_contig_in_bin column)
+
+        Note that the discov parameters are established via self.discov_* attributes in SummarizerSuperClass.
+        """
+
+        if self.p_meta['blank']:
+            self.run.warning("Discov calculation was requested, but this is a blank profile with "
+                             "no coverage data. Skipping discov output.")
+            return
+
+        if not self.auxiliary_profile_data_available:
+            q2q3_str = " and careful Q2Q3 calculation" if self.calculate_Q2Q3_carefully else ""
+            self.run.warning(f"Discov calculation was requested (--report-discov), but the auxiliary "
+                             f"data file could not be found at '{self.auxiliary_data_path}'. "
+                             f"Skipping discov output{q2q3_str}. All other summary output is unaffected.",
+                             header="AUXILIARY DATA NOT FOUND")
+            return
+
+        if self.calculate_Q2Q3_carefully:
+            self.run.warning("Since both --report-discov and --calculate-Q2Q3-carefully were requested, "
+                             "anvi'o will compute careful Q2Q3 mean coverage values and discov scores simultaneously, "
+                             "using the same auxiliary coverage data. Depending on the size of your dataset and the number "
+                             "of contigs in your bins this step can take much much longer than usual, since anvi'o "
+                             "will have to do a lot of sorting of very large arrays. But be reassured that you will get the "
+                             "most complete summary possible at the end of this journey.",
+                             header="💀 THINGS WILL TAKE LONGER 💀")
+        else:
+            self.run.warning("Since --report-discov was requested, anvi'o will compute discov scores using the "
+                             "coverage data in the auxiliary database. Depending on the size of your dataset and the number "
+                             "of contigs in your bins this step can take much much longer than usual, since anvi'o "
+                             "will have to do a lot of sorting of very large arrays. But at least you will receive EVEN MOAR "
+                             "DATA as part of the summary output.",
+                             header="💀 THINGS WILL TAKE LONGER 💀")
+
+        # Determine effective window parameters for bin- or contig-level stats (as in anvi-profile-blitz). When
+        # the user has not provided any window length option, use context-sensitive defaults from constants.py:
+        # bins get a fixed window (works well for large concatenated sequences), while contigs get a
+        # percentage-based window (to accommodate smaller contigs). If the user specifies either --window-length
+        # or --window-length-as-percentage, those values are applied uniformly to both levels. Afterwards, any
+        # level that uses percentage-based windows gets the default min/max window lengths unless the user
+        # provides them
+        user_specified_window = self.discov_window_length is not None or self.discov_window_percentage is not None
+        if user_specified_window:
+            bin_wlen = self.discov_window_length
+            bin_wpct = self.discov_window_percentage
+            contig_wlen = self.discov_window_length
+            contig_wpct = self.discov_window_percentage
+        else: # context-specific defaults
+            bin_wlen = constants.discov_default_bin_window_length
+            bin_wpct = None
+            contig_wlen = None
+            contig_wpct = constants.discov_default_contig_window_percentage
+
+        if self.discov_min_window_length is None:
+            minlen = constants.discov_default_contig_min_window_length
+        else:
+            minlen = self.discov_min_window_length
+
+        if self.discov_max_window_length is None:
+            maxlen = constants.discov_default_contig_max_window_length
+        else:
+            maxlen = self.discov_max_window_length
+
+        bin_minlen = minlen if bin_wpct else None
+        bin_maxlen = maxlen if bin_wpct else None
+        contig_minlen = minlen if contig_wpct else None
+        contig_maxlen = maxlen if contig_wpct else None
+
+        if user_specified_window:
+            self.run.info('Discov window length', bin_wlen if bin_wlen else f"{bin_wpct}% of sequence")
+            if bin_wpct:
+                self.run.info('Minimum window length', minlen)
+                self.run.info('Maximum window length', maxlen if maxlen else 'no limit')
+        else:
+            self.run.info('Discov window length (bins)', f"{bin_wlen} bp")
+            contig_max_info = f"max {contig_maxlen} bp" if contig_maxlen else "no maximum limit"
+            self.run.info('Discov window length (contigs)', f"{contig_wpct}% of sequence, min {contig_minlen} bp, {contig_max_info}")
+        self.run.info('Discov alpha value', self.discov_alpha)
+        self.run.info('Discov formula', self.discov_formula)
+        self.run.info('Minimum number of mapped reads for full discov calculation', self.discov_min_reads)
+        self.run.info('Discov threshold for presence (for discov interpretation)', self.discov_threshold)
+
+        # the peaks of read identity histograms are reported alongside discov, using the bins the histograms
+        # were built with (which are stored in the auxiliary database)
+        identity_histogram_bins = self.split_coverage_values.get_identity_histogram_bins()
+        self.identity_histogram_bins = identity_histogram_bins
+        self.run.info('Read identity peaks reported', identity_histogram_bins is not None)
+        if identity_histogram_bins is None:
+            self.run.warning("The auxiliary database of this profile does not include read identity histograms, so "
+                             "the `read_identity_peak` and `fraction_of_reads_near_peak` columns of the discov output "
+                             "will be NA. If you need them, please see the documentation of `anvi-profile` to learn how "
+                             "to get these histograms.", header="NO READ IDENTITY HISTOGRAMS")
+
+        bin_level_rows = []
+        contig_level_rows = []
+        DISCOV_BINS_OUTPUT='discov_bins.txt'
+        DISCOV_CONTIGS_OUTPUT='discov_contigs.txt'
+
+        self.progress.new('Computing discov', progress_total_items=len(self.collection_dict))
+
+        for bin_id in self.collection_dict:
+            self.progress.update(f"'{bin_id}'")
+            self.progress.increment()
+
+            # Group splits by parent contig, preserving within-contig order
+            splits_by_contig = {}
+            for split_name in self.collection_dict[bin_id]:
+                info = self.splits_basic_info[split_name]
+                parent = info['parent']
+                order = info['order_in_parent']
+                splits_by_contig.setdefault(parent, []).append((order, split_name))
+            for contig_name in splits_by_contig:
+                splits_by_contig[contig_name].sort()
+                splits_by_contig[contig_name] = [s for _, s in splits_by_contig[contig_name]]
+
+            sorted_contigs = sorted(splits_by_contig.keys())
+
+            # fetch each split's full coverage dict (all samples) once, outside the sample loop.
+            # self.split_coverage_values.get() runs a live SQLite query every call and returns
+            # {sample_name: array} for all samples at once
+            split_coverages = {}
+            split_identity_histograms = {}
+            failed_contigs = set()
+            # we keep track of contigs for which read identity histograms could not be retrieved. unlike failed_contigs, these
+            # still get discov values, but their read identity values (and those of their bin) are NA
+            contigs_without_identity_histograms = set()
+            for contig_name in sorted_contigs:
+                for split_name in splits_by_contig[contig_name]:
+                    try:
+                        split_coverages[split_name] = self.split_coverage_values.get(split_name)
+                    except Exception as e:
+                        self.progress.reset()
+                        self.run.warning(f"Anvi'o failed to retrieve the coverage arrays for split '{split_name}' "
+                                         f"in contig '{contig_name}' (bin '{bin_id}') from the auxiliary DB. Here is the "
+                                         f"error, in case it means anything to you: {e}.\n"
+                                         f"This contig will be excluded from contig-level discov output, and the bin it "
+                                         f"belongs to will be excluded from bin-level discov output (since its coverage "
+                                         f"array would be incomplete). Please investigate why this happened as it could "
+                                         f"be symptomatic of a more serious issue affecting your data.")
+                        failed_contigs.add(contig_name)
+                        break  # no need to fetch remaining splits for this contig
+
+                    if identity_histogram_bins and contig_name not in contigs_without_identity_histograms:
+                        try:
+                            # {sample_name: (num_below_min, histogram)}
+                            split_identity_histograms[split_name] = self.split_coverage_values.get_identity_histograms(split_name)
+                        except Exception as e:
+                            self.progress.reset()
+                            self.run.warning(f"Anvi'o failed to retrieve the read identity histograms for split '{split_name}' "
+                                             f"in contig '{contig_name}' (bin '{bin_id}') from the auxiliary DB. Here is the "
+                                             f"error, in case it means anything to you: {e}.\n"
+                                             f"Discov values are not affected, but the `read_identity_peak` and "
+                                             f"`fraction_of_reads_near_peak` values of this contig and of the bin it belongs "
+                                             f"to will be NA, and the bin will not have read identity histograms in the HTML output.")
+                            contigs_without_identity_histograms.add(contig_name)
+
+            for sample_name in self.p_meta['samples']:
+                # assemble per-contig arrays from the cached per-split coverage dicts, and per-contig number of reads
+                # (and read identity histograms, if there are any)
+                contig_arrays = {}
+                contig_num_reads = {}
+                contig_identity_histograms = {}
+                for contig_name in sorted_contigs:
+                    if contig_name in failed_contigs:
+                        continue
+                    arrays = [split_coverages[split_name][sample_name]
+                              for split_name in splits_by_contig[contig_name]]
+                    contig_arrays[contig_name] = numpy.concatenate(arrays)
+                    contig_num_reads[contig_name] = sum([self.num_reads_per_split[split_name][sample_name] for split_name in splits_by_contig[contig_name]])
+
+                    if identity_histogram_bins and contig_name not in contigs_without_identity_histograms:
+                        histogram = numpy.zeros(identity_histogram_bins.num_bins, dtype=numpy.int64)
+                        num_below_min = 0
+                        for split_name in splits_by_contig[contig_name]:
+                            split_num_below_min, split_histogram = split_identity_histograms[split_name][sample_name]
+                            histogram += split_histogram
+                            num_below_min += int(split_num_below_min)
+                        contig_identity_histograms[contig_name] = (histogram, num_below_min)
+
+                if not contig_arrays:
+                    continue
+
+                # Compute contig-level discov (one CoverageStats call per contig)
+                for contig_name, contig_array in contig_arrays.items():
+                    c_stats = utils.CoverageStats(contig_array,
+                                                  skip_outliers=True, # we don't need the self.is_outlier attribute
+                                                  discov_window_length=contig_wlen,
+                                                  discov_window_percentage=contig_wpct,
+                                                  discov_min_window_len=contig_minlen,
+                                                  discov_max_window_len=contig_maxlen,
+                                                  discov_alpha=self.discov_alpha,
+                                                  discov_formula=self.discov_formula,
+                                                  discov_min_reads=self.discov_min_reads,
+                                                  num_reads=contig_num_reads[contig_name],
+                                                  report_discov=True)
+
+                    if contig_name in contig_identity_histograms:
+                        read_identity_peak, fraction_of_reads_near_peak = identity_histogram_bins.get_histogram_peak_for_output(*contig_identity_histograms[contig_name])
+                    else:
+                        read_identity_peak, fraction_of_reads_near_peak = 'NA', 'NA'
+
+                    contig_level_rows.append({'bin_name': bin_id,
+                                              'contig_name': contig_name,
+                                              'sample_name': sample_name,
+                                              'partial_contig_in_bin': int(len(splits_by_contig[contig_name]) < self.contigs_basic_info[contig_name]['num_splits']),
+                                              'length': len(contig_array),
+                                              'num_reads': contig_num_reads[contig_name],
+                                              'num_windows': c_stats.num_windows,
+                                              'actual_prop_windows_covered': f"{c_stats.prop_win_covered:.4}",
+                                              'expected_prop_windows_covered': f"{c_stats.spread_expected:.4}",
+                                              'normalized_spread': f"{c_stats.spread_norm:.4}",
+                                              'window_depth_evenness': f"{c_stats.window_depth_evenness:.4}",
+                                              'spread_evenness_score': f"{c_stats.spread_evenness_score:.4}",
+                                              'discov': f"{c_stats.discov:.4}",
+                                              'read_identity_peak': read_identity_peak,
+                                              'fraction_of_reads_near_peak': fraction_of_reads_near_peak})
+
+                # Compute bin-level discov; reuse contig arrays
+                if failed_contigs: # unless one of the contig lookups failed; we don't want to compute based on partial bins
+                    continue
+                bin_array = numpy.concatenate([contig_arrays[c] for c in sorted_contigs if c in contig_arrays])
+                b_stats = utils.CoverageStats(bin_array,
+                                              skip_outliers=True,
+                                              discov_window_length=bin_wlen,
+                                              discov_window_percentage=bin_wpct,
+                                              discov_min_window_len=bin_minlen,
+                                              discov_max_window_len=bin_maxlen,
+                                              discov_alpha=self.discov_alpha,
+                                              discov_formula=self.discov_formula,
+                                              discov_min_reads=self.discov_min_reads,
+                                              num_reads=sum(contig_num_reads.values()),
+                                              report_discov=True)
+
+                # the bin only gets read identity values if the histograms of all of its contigs are available
+                bin_has_identity_histograms = identity_histogram_bins is not None and not contigs_without_identity_histograms
+                if bin_has_identity_histograms:
+                    bin_histogram = sum(contig_identity_histograms[c][0] for c in contig_identity_histograms)
+                    bin_num_below_min = sum(contig_identity_histograms[c][1] for c in contig_identity_histograms)
+                    read_identity_peak, fraction_of_reads_near_peak = identity_histogram_bins.get_histogram_peak_for_output(bin_histogram, bin_num_below_min)
+                else:
+                    read_identity_peak, fraction_of_reads_near_peak = 'NA', 'NA'
+
+                # genome-level interpretation of the discov score and read identity peak (see utils.get_discov_interpretation)
+                discov = f"{b_stats.discov:.4}"
+                present, discov_interpretation = utils.get_discov_interpretation(discov, self.discov_threshold, read_identity_peak, fraction_of_reads_near_peak)
+
+                # we keep these for the HTML output
+                if bin_has_identity_histograms:
+                    if bin_id not in self.bin_identity_histograms:
+                        self.bin_identity_histograms[bin_id] = {}
+                    self.bin_identity_histograms[bin_id][sample_name] = {'histogram': bin_histogram,
+                                                                         'num_below_min': bin_num_below_min,
+                                                                         'discov': discov,
+                                                                         'present': present,
+                                                                         'discov_interpretation': discov_interpretation}
+
+                bin_level_rows.append({'bin_name': bin_id,
+                                       'sample_name': sample_name,
+                                       'length': len(bin_array),
+                                       'num_reads': sum(contig_num_reads.values()),
+                                       'num_windows': b_stats.num_windows,
+                                       'actual_prop_windows_covered': f"{b_stats.prop_win_covered:.4}",
+                                       'expected_prop_windows_covered': f"{b_stats.spread_expected:.4}",
+                                       'normalized_spread': f"{b_stats.spread_norm:.4}",
+                                       'window_depth_evenness': f"{b_stats.window_depth_evenness:.4}",
+                                       'spread_evenness_score': f"{b_stats.spread_evenness_score:.4}",
+                                       'discov': discov,
+                                       'read_identity_peak': read_identity_peak,
+                                       'fraction_of_reads_near_peak': fraction_of_reads_near_peak,
+                                       'discov_interpretation': discov_interpretation})
+
+                # When careful Q2Q3 was also requested, extract it from the bin-level stats here (it was skipped
+                # in init_collection_profile) to avoid redundant array concatenation and computation
+                if self.calculate_Q2Q3_carefully:
+                    self.collection_profile[bin_id]['mean_coverage_Q2Q3'][sample_name] = b_stats.mean_Q2Q3
+
+        self.progress.end()
+
+        # Write bin-level output. Integer keys provide stable row order; the key column itself
+        # is suppressed so the file starts directly with the data columns.
+        bin_headers = ['key', 'bin_name', 'sample_name', 'length', 'num_reads', 'num_windows',
+                       'actual_prop_windows_covered', 'expected_prop_windows_covered', 'normalized_spread',
+                       'window_depth_evenness', 'spread_evenness_score', 'discov', 'read_identity_peak', 'fraction_of_reads_near_peak',
+                       'discov_interpretation']
+        output_file_obj = self.get_output_file_handle(sub_directory='bins_across_samples', prefix=DISCOV_BINS_OUTPUT)
+        utils.store_dict_as_TAB_delimited_file({i: row for i, row in enumerate(bin_level_rows)},
+                                               None,
+                                               headers=bin_headers,
+                                               file_obj=output_file_obj,
+                                               do_not_write_key_column=True)
+
+        # Write contig-level output
+        contig_headers = ['key', 'bin_name', 'contig_name', 'sample_name', 'partial_contig_in_bin', 'length', 'num_reads', 'num_windows',
+                          'actual_prop_windows_covered', 'expected_prop_windows_covered', 'normalized_spread',
+                          'window_depth_evenness', 'spread_evenness_score', 'discov', 'read_identity_peak', 'fraction_of_reads_near_peak']
+        output_file_obj = self.get_output_file_handle(sub_directory='bins_across_samples', prefix=DISCOV_CONTIGS_OUTPUT)
+        utils.store_dict_as_TAB_delimited_file({i: row for i, row in enumerate(contig_level_rows)},
+                                               None,
+                                               headers=contig_headers,
+                                               file_obj=output_file_obj,
+                                               do_not_write_key_column=True)
+
+        self.run.info('Discov output (bins)', os.path.join(self.output_directory, 'bins_across_samples', DISCOV_BINS_OUTPUT))
+        self.run.info('Discov output (contigs)', os.path.join(self.output_directory, 'bins_across_samples', DISCOV_CONTIGS_OUTPUT))
+
+
     def process(self):
         if not self.initialized:
             self.init()
@@ -1208,6 +1874,11 @@ class ProfileSummarizer(DatabasesMetaclass, SummarizerSuperClass):
         if not self.output_directory:
             raise ConfigError("It seems the summarizer class have been inherited without an `output_directory` argument :/ Show stopper "
                               "mistake stopped the show. Bye!")
+
+        # if requested, compute discov from the coverage arrays in the aux DB. We do this first because it will also re-do Q2Q3
+        # if --calculate-Q2Q3-carefully was used
+        if self.report_discov:
+            self.compute_discov_stats()
 
         # summarize bins:
         self.progress.new("Summarizing ...", progress_total_items=len(self.bin_ids))
@@ -1228,14 +1899,27 @@ class ProfileSummarizer(DatabasesMetaclass, SummarizerSuperClass):
             self.summary['meta']['total_nts_in_collection'] += self.summary['collection'][bin_id]['total_length']
             self.summary['meta']['num_contigs_in_collection'] += self.summary['collection'][bin_id]['num_contigs']
 
+            # plots of the read identity histograms of this bin in each sample (only if discov was computed with them)
+            if bin_id in self.bin_identity_histograms:
+                self.summary['collection'][bin_id]['identity_histograms'] = []
+                for sample_name, d in self.bin_identity_histograms[bin_id].items():
+                    plot = self.get_identity_histogram_plot(sample_name, d['histogram'], d['num_below_min'], self.summary['collection'][bin_id]['color'])
+                    plot['discov_label'] = self.get_discov_interpretation_label(d['discov'], d['present'], d['discov_interpretation'])
+                    self.summary['collection'][bin_id]['identity_histograms'].append(plot)
+
         self.progress.end()
 
         # bins are computed, add some relevant meta info:
+        self.summary['meta']['identity_histograms_available'] = len(self.bin_identity_histograms) > 0
         self.summary['meta']['percent_contigs_nts_described_by_collection'] = '%.2f' % (self.summary['meta']['total_nts_in_collection'] * 100.0 / int(self.a_meta['total_length']))
         self.summary['meta']['percent_profile_nts_described_by_collection'] = '%.2f' % (self.summary['meta']['total_nts_in_collection'] * 100.0 / int(self.p_meta['total_length']))
         self.summary['meta']['bins'] = self.get_bins_ordered_by_completeness_and_size()
 
         if not self.quick:
+            self.report_misc_data_files(target_table='layers')
+            self.report_misc_data_files(target_table='items')
+
+        if self.light_summary or not self.quick:
             # generate a TAB-delimited text output file for bin summaries
             summary_of_bins = {}
             properties = ['total_length', 'num_contigs', 'N50', 'GC_content']
@@ -1251,9 +1935,6 @@ class ProfileSummarizer(DatabasesMetaclass, SummarizerSuperClass):
 
             output_file_obj = self.get_output_file_handle(prefix='bins_summary.txt')
             utils.store_dict_as_TAB_delimited_file(summary_of_bins, None, headers=['bins'] + properties, file_obj=output_file_obj)
-
-            self.report_misc_data_files(target_table='layers')
-            self.report_misc_data_files(target_table='items')
 
             # save merged matrices for bins x samples
             for table_name in self.summary['collection_profile_items']:
@@ -1310,7 +1991,7 @@ class ProfileSummarizer(DatabasesMetaclass, SummarizerSuperClass):
             import json
             print(json.dumps(self.summary, sort_keys=True, indent=4))
 
-        self.index_html = SummaryHTMLOutput(self.summary, r=self.run, p=self.progress).generate(quick=self.quick)
+        self.index_html = SummaryHTMLOutput(self.summary, r=self.run, p=self.progress).generate(quick=self.quick or self.light_summary)
 
 
     def get_bins_ordered_by_completeness_and_size(self):
@@ -1669,7 +2350,7 @@ class Bin:
         # in collections stored in the contigs database, split_names that are not in the
         # oritinal contigs used to generate contigs database *may* end up in the
         # collections table. we gotta make sure we deal with them properly:
-        missing_ids = [split_id for split_id in self.split_names if split_id not in self.summary.split_sequences]
+        missing_ids = [split_id for split_id in self.split_names if split_id not in self.summary.splits_basic_info]
         if len(missing_ids):
             for missing_id in missing_ids:
                 self.split_names.remove(missing_id)
@@ -1772,7 +2453,7 @@ class Bin:
 
 
     def store_profile_data(self):
-        if self.summary.quick:
+        if self.summary.quick or self.summary.light_summary:
             return
 
         self.progress.update('Storing profile data ...')
@@ -1802,9 +2483,6 @@ class Bin:
            up above later makes sense of all to generate files and matrices, as well as
            dictionaries to diplay part of this information in the interface.
         """
-
-        if self.summary.quick:
-            return
 
         info_dict = {}
 
@@ -1877,7 +2555,7 @@ class Bin:
 
 
     def store_gene_level_coverage_stats(self):
-        if self.summary.quick:
+        if self.summary.quick or self.summary.light_summary:
             return
 
         if not self.summary.gene_level_coverage_stats_dict:
@@ -1901,7 +2579,7 @@ class Bin:
 
 
     def store_genes_basic_info(self):
-        if self.summary.quick:
+        if self.summary.quick or self.summary.light_summary:
             return
 
         self.progress.update('Sorting out gene calls ...')
@@ -1981,7 +2659,7 @@ class Bin:
 
 
     def store_sequences_for_hmm_hits(self):
-        if self.summary.quick:
+        if self.summary.quick or self.summary.light_summary:
             return
 
         s = SequencesForHMMHits(self.summary.contigs_db_path, split_names_of_interest=self.split_names, progress=progress_quiet, bin_name=self.bin_id)
@@ -2027,7 +2705,7 @@ class Bin:
         self.bin_info_dict['contig_names'] = self.contig_names
         self.bin_info_dict['num_contigs'] = len(self.contig_names)
 
-        if self.summary.quick or quick:
+        if self.summary.quick or self.summary.light_summary or quick:
             return
 
         self.progress.update('Creating the FASTA file ...')

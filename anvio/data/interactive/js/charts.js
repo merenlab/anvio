@@ -46,6 +46,12 @@ var charts;
 var brush;
 var inspect_mode;
 var highlightBoxes;
+// gene_callers_id strings (for the inspected split) that matched a function search on the main
+// page. populated in loadAll() from localStorage. see search.js.
+var search_highlighted_genes = [];
+// solid pale-amber soft-pill accent for those genes — opaque so it never blends with the
+// translucent grey band behind the gene arrows, and a quiet contrast to the green gene arrows.
+var search_highlight_color = '#F7DFBB';
 var indels_enabled;
 var show_nucleotides = true;
 var maxNucleotidesInWindow = 300;
@@ -59,6 +65,13 @@ var order_gene_colors_by_count = true;
 var indel_sequences = {};
 var indel_sequence_counter = 0;
 var indel_sequence_preview_length = 60;
+var chart_margin;
+var chart_content_width;
+// read percent identity histograms for the inspected split (null if the profile does not have them).
+// see `get_identity_histograms_for_split` in bottleroutes.py for its structure.
+var identity_histograms = null;
+// why identity histograms are not available (shown in the settings panel when identity_histograms is null)
+var identity_histograms_unavailable_reason = null;
 
 
 function escape_html(value) {
@@ -153,6 +166,18 @@ function loadAll() {
     highlight_gene = getParameterByName('highlight_gene') === 'true';
     gene_mode = getParameterByName('gene_mode') === 'true';
 
+    // if this split was highlighted on the main page via a function (annotation) search, mark the
+    // matching genes so the user doesn't have to click every gene to find them. in gene_mode
+    // `contig_id` is a gene id rather than a split name, so this is a no-op there.
+    if (!gene_mode) {
+        try {
+            let shg = JSON.parse(localStorage.search_highlighted_genes || '{}');
+            if (shg[contig_id]) {
+                search_highlighted_genes = shg[contig_id].map(x => '' + x);
+            }
+        } catch (e) { /* malformed or absent key: feature stays inactive */ }
+    }
+
     state = typeof localStorage.state === 'undefined' ? {} : JSON.parse(localStorage.state);
 
     // Give URL parameter priority so `anvi-inspect` can force SNVs on initial load.
@@ -191,6 +216,9 @@ function loadAll() {
                 layers = response.layers;
                 coverage = response.coverage;
                 sequence = response.sequence;
+                identity_histograms = response.identity_histograms || null;
+                identity_histograms_unavailable_reason = response.identity_histograms_unavailable_reason ||
+                    "Read identity histograms are not available for this page.";
                 variability = [];
                 indels = [];
 
@@ -391,6 +419,31 @@ function loadAll() {
                 $('#toggle_highlight_box').attr("checked", "checked");
                 $('#toggle_nucl_box').attr("checked", "checked");
 
+                if (identity_histograms) {
+                    // histograms are shown by default when they are available, unless a state says otherwise
+                    if (state['show_identity_histograms'] == null) {
+                        state['show_identity_histograms'] = true;
+                    }
+
+                    // smoothed (area) display by default, unless a state says otherwise
+                    if (state['smooth_identity_histograms'] == null) {
+                        state['smooth_identity_histograms'] = true;
+                    }
+
+                    $('#toggle_identity_histograms_box').prop("checked", Boolean(state['show_identity_histograms']));
+                    $('#toggle_identity_histograms_smooth_box').prop("checked", Boolean(state['smooth_identity_histograms']));
+                } else {
+                    // the option stays in the settings panel, but greyed out with an explanation
+                    $('#toggle_identity_histograms_box').prop("checked", false).prop("disabled", true);
+                    $('#identity_histograms_picker').addClass('disabled').attr('title', 'Read identity histograms are not available for this profile');
+                    $('#toggle_identity_histograms_smooth_box').prop("checked", false).prop("disabled", true);
+                    $('#identity_histograms_smooth_picker').addClass('disabled').attr('title', 'Read identity histograms are not available for this profile');
+                    $('#identity_histograms_unavailable').text(identity_histograms_unavailable_reason + ' ')
+                        .append($('<a>').attr({'href': 'https://anvio.org/help/main/programs/anvi-profile/#read-identity-histograms', 'target': '_blank'})
+                                        .text('Read the docs'))
+                        .show();
+                }
+
                 createCharts(state);
                 $('.loading-screen').hide();
 
@@ -590,6 +643,13 @@ function loadAll() {
                               waitingDialog.hide();
                           },
                       });
+                });
+                $('#toggle_identity_histograms_box').on('change', function() {
+                  toggleIdentityHistograms();
+                });
+                $('#toggle_identity_histograms_smooth_box').on('change', function() {
+                  state['smooth_identity_histograms'] = $(this).is(':checked');
+                  if (showIdentityHistograms()) createCharts(state);
                 });
                 $('#toggle_highlight_box').on('change', function() {
                   toggleHighlightBoxes();
@@ -805,6 +865,20 @@ function toggleInsertionSizeWhiskers() {
   console.log("Toggling insertion size whiskers (" + Math.round(Date.now()/1000) + ")");
   state['show_insertion_size_whiskers'] = !state['show_insertion_size_whiskers'];
   createCharts(state);
+}
+
+function toggleIdentityHistograms() {
+  state['show_identity_histograms'] = !state['show_identity_histograms'];
+  createCharts(state);
+}
+
+function showIdentityHistograms() {
+  return Boolean(state['show_identity_histograms'] && identity_histograms);
+}
+
+function getIdentityHistogramPanelWidth() {
+  // the width of the bars area of each histogram, scaled with the screen but kept readable
+  return Math.round(Math.max(110, Math.min(180, VIEWER_WIDTH * 0.1)));
 }
 
 function toggleSNVScalePosition() {
@@ -1637,6 +1711,14 @@ function processState(state_name, state) {
       $('#fixed_ys_box').attr("checked", state['fixed-y-scale']);
     }
 
+    if(state.hasOwnProperty('show_identity_histograms')){
+      $('#toggle_identity_histograms_box').prop("checked", Boolean(state['show_identity_histograms']));
+    }
+
+    if(state.hasOwnProperty('smooth_identity_histograms')){
+      $('#toggle_identity_histograms_smooth_box').prop("checked", Boolean(state['smooth_identity_histograms']));
+    }
+
     state['state-name'] = current_state_name = state_name;
 
     toastr.success("State '" + current_state_name + "' successfully loaded.");
@@ -1657,6 +1739,8 @@ function serializeSettings() {
 
     state['show_insertion_size_whiskers'] = $("#toggle_insertion_size_whiskers_box").is(":checked");
     state['min-insertion-length-whisker'] = $("#minInsertionLengthWhiskerInput").val();
+    state['show_identity_histograms'] = $("#toggle_identity_histograms_box").is(":checked");
+    state['smooth_identity_histograms'] = $("#toggle_identity_histograms_smooth_box").is(":checked");
     //state['min-indel-coverage'] = $("#minIndelInput").val();
 
     return state;
@@ -1703,11 +1787,15 @@ function createCharts(state){
 
     var margin = {top: 20, right: 50, bottom: 150, left: 50};
     var width = VIEWER_WIDTH * .80;
+    chart_margin = margin;
+    chart_content_width = width;
     var chartHeight = 200;
     var height = ((chartHeight + 10) * visible_layers);
     curr_height = height + 10;
     var contextHeight = 50;
     var contextWidth = width;
+
+    var histogram_panel_width = showIdentityHistograms() ? getIdentityHistogramPanelWidth() : 0;
 
     var svg = d3.select("#chart-container").append("svg")
             .attr("width", width + margin.left + margin.right)
@@ -1783,6 +1871,10 @@ function createCharts(state){
                         variability_d: variability[layer_index][3],
                         competing_nucleotides: competing_nucleotides[layer_index],
                         indels: indels[layer_index],
+                        identity_histogram: showIdentityHistograms() ? {'counts': identity_histograms['histograms'][layer_index],
+                                                                        'smoothed_counts': identity_histograms['smoothed_histograms'][layer_index],
+                                                                        'num_below_min': identity_histograms['num_below_min'][layer_index]} : null,
+                        identity_histogram_width: histogram_panel_width,
                         gc_content: gc_content_array,
                         'gc_content_window_size': gc_content_window_size,
                         'gc_content_step_size': gc_content_step_size,
@@ -1921,6 +2013,8 @@ function Chart(options){
     this.variability_d = options.variability_d;
     this.competing_nucleotides = options.competing_nucleotides;
     this.indels = options.indels;
+    this.identity_histogram = options.identity_histogram;
+    this.identity_histogram_width = options.identity_histogram_width;
     this.gc_content = options.gc_content;
     this.gc_content_window_size = options.gc_content_window_size;
     this.gc_content_step_size = options.gc_content_step_size;
@@ -2319,7 +2413,236 @@ function Chart(options){
                    .attr("class","sample-title")
                    .attr("transform", "translate(0,20)")
                    .html(left_redirect + this.name + right_redirect);
+
+    if (this.identity_histogram) {
+        this.drawIdentityHistogram();
+    }
 }
+
+
+Chart.prototype.drawIdentityHistogram = function() {
+    /* Draws the read percent identity histogram of this sample as an inset at the bottom-right corner of
+       its coverage plot. Included in SVG exports, but can be turned off, obviously */
+    var counts = this.identity_histogram['counts'];
+    var num_below_min = this.identity_histogram['num_below_min'];
+    var bin_lower_limits = identity_histograms['bin_lower_limits'];
+    var bin_width = identity_histograms['bin_width'];
+    var min_identity = bin_lower_limits[0];
+    var min_percent_identity = identity_histograms['min_percent_identity'];
+    var num_bins = counts.length;
+
+    var total_reads = num_below_min + counts.reduce(function(a, b) { return a + b; }, 0);
+    var format_int = d3.format(",d");
+    var format_pct = function(v) { return (v * 100).toFixed(v < 0.01 ? 2 : 1) + '%'; };
+    var format_identity = function(v) { return (+v.toFixed(2)).toString(); };
+
+    var panel_width = this.identity_histogram_width;
+    var padding = 6;
+    var padding_left = 14;  // room for the '100' label under the left-most bar
+    var y_axis_width = 34;
+    var axis_height = 18;
+    var bars_height = Math.round(this.height * 0.4) + 16;
+    var inset_width = padding_left + panel_width + y_axis_width;
+    var padding_bottom = 4;  // space between the x-axis labels and the bottom edge of the inset
+    var inset_height = padding + bars_height + axis_height + padding_bottom;
+    var inset_offset_right = 15;   // distance from the right edge of the coverage plot
+    var inset_offset_bottom = 15;  // distance from the bottom of the coverage plot
+    var color = this.color;
+
+    var inset = this.samples_svg.append("g")
+                        .attr("class", "identity-histogram " + this.name.toLowerCase())
+                        .style("pointer-events", "all")
+                        .attr("transform", "translate(" + (this.margin.left + this.width - inset_width - inset_offset_right) + "," +
+                                                          (this.margin.top + (this.height * this.id) + (10 * this.id) + this.height - inset_height - inset_offset_bottom) + ")");
+
+    inset.append("rect")
+         .attr("width", inset_width)
+         .attr("height", inset_height)
+         .attr("rx", 3)
+         .attr("fill", "#FFFFFF")
+         .attr("fill-opacity", 0.9)
+         .attr("stroke", "#DDDDDD")
+         .attr("stroke-width", 0.5);
+
+    var container = inset.append("g").attr("transform", "translate(" + padding_left + "," + padding + ")");
+
+    // horizontal positions are in 'slots': slot 0 is for reads below the first bin, slot 1 is an
+    // empty gap, and bins start at slot 2. the axis is reversed, so 100% is on the left and identity
+    // decreases towards the right, where reads below the first bin are. slot s spans [x(s + 1), x(s)].
+    var x = d3.scale.linear().domain([0, num_bins + 2]).range([panel_width, 0]);
+    var slot_of_identity = function(v) { return 2 + (v - min_identity) / bin_width; };
+    var slot_width = x(0) - x(1);
+    var bar_width = Math.max(1, slot_width - (slot_width > 3 ? 1 : 0));
+
+    var bars = container.append("g");
+
+    bars.append("rect")
+        .attr("x", 0)
+        .attr("y", 0)
+        .attr("width", panel_width)
+        .attr("height", bars_height)
+        .attr("fill", "#000")
+        .attr("fill-opacity", 0.03);
+
+    // a faint red background for reads with 95% identity or higher, which is the conventional
+    // species-level cutoff in microbiology. with the reversed axis, it spans from the left edge
+    // to the lower limit of the 95% bin
+    var species_cutoff = 95;
+    if (species_cutoff >= min_identity) {
+        bars.append("rect")
+            .attr("x", 0)
+            .attr("y", 0)
+            .attr("width", x(slot_of_identity(species_cutoff)))
+            .attr("height", bars_height)
+            .attr("fill", "#FF0000")
+            .attr("fill-opacity", 0.08)
+            .append("title")
+            .text("Reads with " + species_cutoff + "% identity or higher (the conventional species-level cutoff)");
+    }
+
+    if (total_reads == 0) {
+        bars.append("text")
+            .attr("x", panel_width / 2)
+            .attr("y", bars_height / 2)
+            .attr("text-anchor", "middle")
+            .attr("font-size", "10px")
+            .attr("fill", "#999")
+            .text("no reads");
+    } else {
+        var data = [{'slot': 0, 'count': num_below_min, 'label': '< ' + format_identity(min_identity) + '%', 'below_min': true}];
+        for (var i = 0; i < num_bins; i++) {
+            var lower = bin_lower_limits[i];
+            var label = (i == num_bins - 1 && lower == 100) ? '100%' : '[' + format_identity(lower) + ', ' + format_identity(lower + bin_width) + ')%';
+            data.push({'slot': 2 + i, 'count': counts[i], 'label': label, 'below_min': false});
+        }
+
+        // when smoothing, bins (but not the '<min' bar) are shown as an area of smoothed fractions. with short
+        // reads, percent identities can only take a few discrete values, which leaves some bins systematically
+        // empty and makes bars look jittery, which smoothing evens out. the smoothed counts come from the server,
+        // which smooths them with `smooth_identity_histogram` in anvio/bamops.py, the same function anvi'o uses
+        // to find the peaks of these histograms (e.g., for anvi-profile-blitz and anvi-summarize)
+        var smooth = Boolean(state['smooth_identity_histograms']);
+        var smoothed_fractions = smooth ? this.identity_histogram['smoothed_counts'].map(function(c) { return c / total_reads; }) : null;
+
+        var max_fraction = smooth ? Math.max(num_below_min / total_reads, d3.max(smoothed_fractions))
+                                  : d3.max(data, function(d) { return d.count / total_reads; });
+        var y = d3.scale.linear().domain([0, max_fraction]).range([bars_height, 0]).nice();
+
+        // reads below the min percent identity used for profiling were never counted, so we shade
+        // that part of the histogram to make it clear that its emptiness is not data
+        if (min_percent_identity && min_percent_identity > min_identity) {
+            var cutoff_x = x(slot_of_identity(Math.min(min_percent_identity, 100)));
+            bars.append("rect")
+                .attr("x", cutoff_x)
+                .attr("y", 0)
+                .attr("width", x(0) - cutoff_x)
+                .attr("height", bars_height)
+                .attr("fill", "#999")
+                .attr("fill-opacity", 0.25)
+                .append("title")
+                .text("Reads below the --min-percent-identity of " + min_percent_identity + "% were not profiled");
+
+            bars.append("line")
+                .attr("x1", cutoff_x).attr("x2", cutoff_x)
+                .attr("y1", 0).attr("y2", bars_height)
+                .attr("stroke", "#666")
+                .attr("stroke-dasharray", "2,2");
+        }
+
+        if (smooth) {
+            // points are at bin centers, plus the outer edges of the first and last bins so the area
+            // spans the full range
+            var points = smoothed_fractions.map(function(f, i) { return [x(2 + i + 0.5), f]; });
+            points.unshift([x(2), smoothed_fractions[0]]);
+            points.push([x(2 + num_bins), smoothed_fractions[num_bins - 1]]);
+            points.reverse();  // the x axis is reversed, and monotone interpolation needs increasing x values
+
+            var area = d3.svg.area()
+                         .interpolate("monotone")
+                         .x(function(p) { return p[0]; })
+                         .y0(bars_height)
+                         .y1(function(p) { return y(p[1]); });
+
+            var line = d3.svg.line()
+                         .interpolate("monotone")
+                         .x(function(p) { return p[0]; })
+                         .y(function(p) { return y(p[1]); });
+
+            bars.append("path")
+                .datum(points)
+                .attr("class", "identity-histogram-area")
+                .attr("d", area)
+                .attr("fill", color)
+                .attr("fill-opacity", 0.5);
+
+            bars.append("path")
+                .datum(points)
+                .attr("d", line)
+                .attr("fill", "none")
+                .attr("stroke", color)
+                .attr("stroke-width", 1.2);
+        }
+
+        // in smooth mode, bins are still there as invisible bars, so hovering shows the actual counts
+        bars.selectAll(".identity-histogram-bar")
+            .data(data)
+            .enter()
+            .append("rect")
+            .attr("class", "identity-histogram-bar")
+            .attr("x", function(d) { return x(d.slot + 1); })
+            .attr("y", function(d) { return smooth && !d.below_min ? 0 : y(d.count / total_reads); })
+            .attr("width", bar_width)
+            .attr("height", function(d) { return smooth && !d.below_min ? bars_height : bars_height - y(d.count / total_reads); })
+            .attr("fill", function(d) { return d.below_min ? '#888' : color; })
+            .attr("fill-opacity", function(d) { return d.below_min ? 0.6 : (smooth ? 0 : 0.7); })
+            .append("title")
+            .text(function(d) { return d.label + ": " + format_int(d.count) + " reads (" + format_pct(d.count / total_reads) + ")"; });
+
+        var y_axis = d3.svg.axis().scale(y).orient("right").ticks(3).tickFormat(d3.format(".0%"));
+        bars.append("g")
+            .attr("class", "y axis noselect")
+            .attr("transform", "translate(" + (panel_width + 4) + ",0)")
+            .call(y_axis);
+    }
+
+    // x axis ticks, at the centers of the bins they refer to
+    var range = 100 - min_identity;
+    var step = [0.5, 1, 2, 2.5, 5, 10, 20, 25, 50].find(function(s) { return range / s <= 4; }) || 50;
+    // the first numeric tick is skipped when it would collide with the label of the '<min' bar
+    var tick_values = [0.5];
+    for (var v = Math.ceil(min_identity / step) * step; v <= 100; v += step) {
+        if (Math.abs(x(slot_of_identity(v)) - x(0)) < 28) continue;
+        tick_values.push(slot_of_identity(v) + 0.5);
+    }
+
+    var x_axis = d3.svg.axis()
+                   .scale(x)
+                   .orient("bottom")
+                   .tickValues(tick_values)
+                   .tickSize(3)
+                   .tickFormat(function(t) {
+                       if (t == 0.5) return '<' + format_identity(min_identity);
+                       return format_identity(min_identity + (t - 2.5) * bin_width);
+                   });
+
+    container.append("g")
+             .attr("class", "x axis noselect")
+             .attr("transform", "translate(0," + bars_height + ")")
+             .call(x_axis)
+             .selectAll("text")
+             .attr("font-size", "9px");
+
+    // the number of reads goes to the top-right corner of the bars area, which is almost always empty
+    // since most reads have high identity and those bars are on the left
+    bars.append("text")
+        .attr("class", "noselect")
+        .attr("x", panel_width - 3)
+        .attr("y", 11)
+        .attr("text-anchor", "end")
+        .attr("font-size", "10px")
+        .attr("fill", "#555")
+        .text("n=" + format_int(total_reads));
+};
 
 Chart.prototype.showOnly = function(b){
     this.xScale.domain(b); var xS = this.xScale;
@@ -2352,4 +2675,184 @@ Chart.prototype.showOnly = function(b){
     this.textContainerIndels.selectAll(".indels_text").data(d3.entries(this.indels)).attr("font-size", 2*mk_font_size+"px");
 
     this.chartContainer.select(".x.axis.top").call(this.xAxisTop);
+}
+
+function exportInspectSvg() {
+    window.URL = (window.URL || window.webkitURL);
+
+    var prefix = {
+        xmlns: "http://www.w3.org/2000/xmlns/",
+        xlink: "http://www.w3.org/1999/xlink",
+        svg:   "http://www.w3.org/2000/svg"
+    };
+
+    var chartSvgEl = document.querySelector('#chart-container svg');
+    if (!chartSvgEl) {
+        toastr.error('Nothing to export — the chart has not been drawn yet.');
+        return;
+    }
+
+    var chartW = parseFloat(chartSvgEl.getAttribute('width'));
+
+    // getBBox() gives the tight bounding box of rendered content, excluding the large
+    // bottom margin reserved for axis labels. This prevents excess whitespace in the
+    // export when some sample layers are hidden.
+    var contentBox = chartSvgEl.getBBox();
+    var contentBottom = contentBox.y + contentBox.height;
+
+    var contextSvgEl = document.querySelector('#context-container svg');
+    var contextH = contextSvgEl ? parseFloat(contextSvgEl.getAttribute('height')) : 0;
+
+    var titleHeight = 50;
+    var totalH = titleHeight + contentBottom + contextH;
+
+    var merged = document.createElementNS(prefix.svg, 'svg');
+    merged.setAttributeNS(prefix.xmlns, "xmlns",       prefix.svg);
+    merged.setAttributeNS(prefix.xmlns, "xmlns:xlink", prefix.xlink);
+    merged.setAttribute('width', chartW);
+    merged.setAttribute('height', totalH);
+    merged.setAttribute('viewBox', '0 0 ' + chartW + ' ' + totalH);
+
+    var bg = document.createElementNS(prefix.svg, 'rect');
+    bg.setAttribute('width', chartW);
+    bg.setAttribute('height', totalH);
+    bg.setAttribute('fill', 'white');
+    merged.appendChild(bg);
+
+    // Inline the CSS rules that govern axis rendering. Without these, axis paths
+    // get fill:black (looking thick). Brush rects are handled via explicit attributes
+    // below (after appendLayer) so we don't rely on CSS for their fill/visibility.
+    var defs = document.createElementNS(prefix.svg, 'defs');
+    var style = document.createElementNS(prefix.svg, 'style');
+    style.setAttribute('type', 'text/css');
+    style.textContent = [
+        '.axis path, .axis line { fill: none; stroke: #aaa; shape-rendering: crispEdges; }',
+        'g.context g.axis path { stroke-opacity: 0; }',
+        'g.context g.axis line { stroke-opacity: .5; }',
+    ].join(' ');
+    defs.appendChild(style);
+
+    // Clip path for the chart data area. When the user has zoomed in with the brush,
+    // D3 remaps data outside the visible range to x coordinates that fall outside the
+    // axis boundaries. Without a clipPath the paths overflow the chart frame in the
+    // exported SVG.
+    //
+    // The clip is applied to individual data path elements (path.chart, path.line,
+    // SNV markers) rather than to the whole layer group. This is important because
+    // the y-axis groups live in the same layer group but at x positions outside the
+    // data column — clipping the group would clip the axes too.
+    //
+    // Because each data path element sits inside a chartContainer group that is
+    // already translated by margin.left in x, the clip rect uses x=0 (not
+    // x=margin.left). When SVG evaluates the clip, x=0 in the clip path definition
+    // resolves to x=margin.left in the merged SVG coordinate system — exactly the
+    // left edge of the data column.
+    var clipPath = document.createElementNS(prefix.svg, 'clipPath');
+    clipPath.setAttribute('id', 'inspect-chart-clip');
+    var clipRect = document.createElementNS(prefix.svg, 'rect');
+    clipRect.setAttribute('x', 0);
+    clipRect.setAttribute('y', -9999);
+    clipRect.setAttribute('width', chart_content_width || (chartW - 100));
+    clipRect.setAttribute('height', 99999);
+    clipPath.appendChild(clipRect);
+    defs.appendChild(clipPath);
+
+    merged.appendChild(defs);
+
+    // Title matching the inspect page header: bold split name + " detailed"
+    var title = document.createElementNS(prefix.svg, 'text');
+    title.setAttribute('x', chartW / 2);
+    title.setAttribute('y', '35');
+    title.setAttribute('text-anchor', 'middle');
+    title.setAttribute('font-family', 'Roboto, Helvetica, Arial, sans-serif');
+    title.setAttribute('font-size', '30px');
+    title.setAttribute('font-weight', '300');
+    title.setAttribute('fill', '#666');
+    var boldSpan = document.createElementNS(prefix.svg, 'tspan');
+    boldSpan.setAttribute('font-weight', '700');
+    boldSpan.textContent = page_header;
+    title.appendChild(boldSpan);
+    var restSpan = document.createElementNS(prefix.svg, 'tspan');
+    restSpan.textContent = ' detailed';
+    title.appendChild(restSpan);
+    merged.appendChild(title);
+
+    function appendLayer(svgEl, offsetX, offsetY, opts) {
+        if (!svgEl) return;
+        var g = document.createElementNS(prefix.svg, 'g');
+        g.setAttribute('transform', 'translate(' + offsetX + ',' + offsetY + ')');
+        var clone = svgEl.cloneNode(true);
+        // remove elements that we don't want in the exported SVG
+        if (opts && opts.strip) {
+            opts.strip.forEach(function(sel) {
+                [].forEach.call(clone.querySelectorAll(sel), function(el) {
+                    el.parentNode.removeChild(el);
+                });
+            });
+        }
+        // clip some elements (for instance, can pass the coverage chart here to keep only visible parts of it when zoomed)
+        if (opts && opts.clipElements) {
+            opts.clipElements.forEach(function(sel) {
+                [].forEach.call(clone.querySelectorAll(sel), function(el) {
+                    el.setAttribute('clip-path', 'url(#inspect-chart-clip)');
+                });
+            });
+        }
+        while (clone.firstChild) {
+            g.appendChild(clone.firstChild);
+        }
+        merged.appendChild(g);
+    }
+
+    // Clip is applied to specific data path elements only, not to the whole layer group.
+    // This keeps the y-axis groups (which live outside the data column in x) unclipped.
+    // Sample titles sit in the left margin and must not be clipped.
+    // The context layer (gene arrows) is already filtered to the visible range by
+    // drawArrows() and does not need clipping.
+    appendLayer(chartSvgEl, 0, titleHeight, {clipElements: ['path.chart', 'path.line']});
+    appendLayer(document.querySelector('#highlight-boxes svg'), 0, titleHeight);
+    appendLayer(document.querySelector('#SNV-boxes svg'), 0, titleHeight, {clipElements: ['.SNV_text', '.indels_text', '.insertion_size_whisker_stem', '.insertion_size_whisker_cap']});
+    appendLayer(document.querySelector('#sample-titles svg'), 0, titleHeight);
+    appendLayer(contextSvgEl, 0, titleHeight + contentBottom);
+
+    // Brush rects: D3 sets inline styles (visibility:hidden on .background, cursor on both)
+    // that prevent correct rendering in standalone SVG viewers. Here we explicitly set the
+    // style so every viewer renders them without needing CSS or opacity compositing.
+    // .background → light grey: composited equivalent of rgba(0,0,0,0.1) over white,
+    //              which is what the live-page CSS actually renders (the lavender rule is
+    //              overridden by a more-specific grey rule in charts.css).
+    // .extent    → slightly darker grey with a stroke border; composited equivalent of
+    //              rgba(0,0,0,0.125) over the background. Shows the zoomed region when
+    //              the user has made a selection.
+    [].forEach.call(merged.querySelectorAll('.brush rect.background'), function(rect) {
+        rect.style.removeProperty('visibility');
+        rect.style.removeProperty('cursor');
+        rect.setAttribute('fill', 'rgb(230,230,230)');
+        // g.x.brush has no transform, so moving rect.background to the first child of the
+        // parent context group keeps it at the same position but paints it before the axis,
+        // letting tick marks render on top of the background rather than behind it.
+        var contextGroup = rect.parentNode.parentNode;
+        contextGroup.insertBefore(rect, contextGroup.firstChild);
+    });
+    [].forEach.call(merged.querySelectorAll('.brush rect.extent'), function(rect) {
+        rect.style.removeProperty('cursor');
+        rect.setAttribute('fill', 'rgb(201,201,201)');
+        rect.setAttribute('stroke', 'rgb(130,130,130)');
+        rect.setAttribute('stroke-width', '1');
+    });
+
+    var doctype = '<?xml version="1.0" standalone="no"?><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">';
+    var svgStr = doctype + (new XMLSerializer()).serializeToString(merged);
+
+    var filename = (page_header || 'inspect').replace(/[^a-z0-9]/gi, '_') + '.svg';
+    var url = window.URL.createObjectURL(new Blob([svgStr], { "type": "text\/xml" }));
+    var a = document.createElement("a");
+    document.body.appendChild(a);
+    a.setAttribute("download", filename);
+    a.setAttribute("href", url);
+    a.style["display"] = "none";
+    a.click();
+    document.body.removeChild(a);
+
+    setTimeout(function() { window.URL.revokeObjectURL(url); }, 10);
 }

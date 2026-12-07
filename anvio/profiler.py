@@ -402,6 +402,19 @@ class BAMProfilerQuick:
         self.genes_of_interest_file = A('genes_of_interest')
         self.report_minimal = A('report_minimal')
         self.collection_txt_path = A('collection_txt')
+        self.window_length = A('window_length')
+        self.window_length_as_percentage = A('window_length_as_percentage')
+        self.min_window_length = A('min_window_length')
+        self.max_window_length = A('max_window_length')
+        self.alpha = A('alpha')
+        self.discov_formula = A('discov_formula')
+        self.discov_min_reads = A('discov_min_reads') if A('discov_min_reads') is not None else constants.discov_default_min_reads
+        self.discov_threshold = A('discov_threshold') if A('discov_threshold') is not None else constants.discov_default_presence_threshold
+        self.gen_window_level_output = A('gen_window_level_output')
+        self.window_output_file_path = None
+        if self.gen_window_level_output and self.output_file_path:
+            base, ext = os.path.splitext(self.output_file_path)
+            self.window_output_file_path = f"{base}-WINDOWS{ext}"
 
         if not self.gene_caller:
             self.gene_caller = utils.get_default_gene_caller(self.contigs_db_path)
@@ -412,6 +425,18 @@ class BAMProfilerQuick:
         self.run.info('Contigs DB', self.contigs_db_path)
         self.run.info('Num BAM files', len(self.bam_file_paths))
         self.run.info('Reporting', 'MINIMAL' if self.report_minimal else 'EVERYTHING', mc="red" if self.report_minimal else "green")
+        if not self.report_minimal and not self.gene_level_stats: # report parameters for discov
+            self.run.info('Discov window length', self.window_length if self.window_length else f"{self.window_length_as_percentage}% of sequence")
+            if self.window_length_as_percentage:
+                self.run.info('Minimum window length', self.min_window_length)
+                self.run.info('Maximum window length', self.max_window_length if self.max_window_length else 'no limit')
+            self.run.info('Discov alpha value', self.alpha)
+            self.run.info('Discov formula', self.discov_formula)
+            self.run.info('Minimum number of mapped reads for full discov calculation', self.discov_min_reads)
+            if self.collection_txt_path:
+                self.run.info('Discov threshold for presence', self.discov_threshold)
+        if self.gen_window_level_output:
+            self.run.info('Window-level output', self.window_output_file_path)
 
         # if requested, load genes of interest
         self.gene_ids_of_interest = set([])
@@ -431,6 +456,10 @@ class BAMProfilerQuick:
         self.gene_calls_per_contig = {}
         self.collection_bins = OrderedDict()
         self.contig_names_to_process = []
+
+        # set per BAM file in `report_stats` (see `get_identity_histogram_eligibility_of_bam_files`)
+        self.compute_identity_histograms_per_bam_file = {}
+        self.compute_identity_histograms = False
 
 
     def sanity_check(self):
@@ -487,6 +516,21 @@ class BAMProfilerQuick:
                 raise ConfigError(f"The gene caller '{self.gene_caller}' is not among those that are found in "
                                   f"the contigs database (and shown above for your convenience).")
 
+        # discov parameter sanity checks
+        if not self.report_minimal and not self.gene_level_stats:
+            utils.validate_discov_params(self.window_length, self.window_length_as_percentage,
+                                         self.min_window_length, self.max_window_length, self.alpha, self.discov_formula,
+                                         self.discov_min_reads, require_window_param=True, presence_threshold=self.discov_threshold)
+
+        if self.gen_window_level_output:
+            if self.gene_level_stats:
+                raise ConfigError("The flag `--gen-window-level-output` is not compatible with `--gene-mode`, as there "
+                                  "are no windows to report for gene-level stats.")
+            if self.report_minimal:
+                raise ConfigError("The flag `--gen-window-level-output` requires full output (the discov windows must "
+                                  "be computed), and is therefore not compatible with `--report-minimal`.")
+            if self.window_output_file_path:
+                filesnpaths.is_output_file_writable(self.window_output_file_path, ok_if_exists=False)
 
 
     def process(self):
@@ -515,6 +559,21 @@ class BAMProfilerQuick:
 
         if self.collection_txt_path:
             self.init_collection_bins()
+        elif self.window_length:
+            # sanity check contig lengths for discov
+            contigs_smaller_than_window = []
+            for cname in self.contig_names_to_process:
+                if self.contigs_basic_info[cname]['length'] < self.window_length:
+                    contigs_smaller_than_window.append(cname)
+            if contigs_smaller_than_window:
+                self.run.warning(f"{len(contigs_smaller_than_window)} out of {len(self.contig_names_to_process)} contigs "
+                                 f"({(len(contigs_smaller_than_window)/len(self.contig_names_to_process)):.2f}%) are smaller "
+                                 f"than the requested window size for the discov metric. These contigs will not be split into "
+                                 f"multiple windows when computing discov, and hence their spread (S) score will become BINARY "
+                                 f"(0 if no reads mapped, or 1 if any reads mapped to the contig). Just so you know. In case "
+                                 f"the percentage of affected contigs is very high, you probably want to consider using a "
+                                 f"percentage-based window length instead (ie, with `--window-length-as-percentage`). Here "
+                                 f"is one of the affected contigs (in case you want to check): {contigs_smaller_than_window[0]}")
 
         if self.gene_level_stats:
             self.recover_gene_data()
@@ -625,7 +684,9 @@ class BAMProfilerQuick:
 
             gc_content = (weighted_gc / bin_length) if bin_length else 0
 
-            self.collection_bins[bin_name] = {'contigs': contigs,
+            # contigs are sorted by name so that the bin-level coverage array (and therefore the discov windows)
+            # does not depend on the order of the collection-txt, and matches the one in anvi-summarize
+            self.collection_bins[bin_name] = {'contigs': sorted(contigs),
                                               'length': bin_length,
                                               'gc_content': gc_content}
 
@@ -680,11 +741,22 @@ class BAMProfilerQuick:
         reporting_bins = len(self.collection_bins) > 0
         reporting_genes = self.gene_level_stats and not reporting_bins
 
+        # read identity histograms are computed for each BAM file whose reads carry the information needed to
+        # determine their percent identity, but only for full reports of contigs or bins, since those are the
+        # only outputs that include their peaks. we learn this before starting the progress bar, so warnings
+        # about BAM files without it can be displayed properly
+        if not self.report_minimal and not self.gene_level_stats:
+            self.compute_identity_histograms_per_bam_file = self.get_identity_histogram_eligibility_of_bam_files()
+        else:
+            self.compute_identity_histograms_per_bam_file = dict([(p, False) for p in self.bam_file_paths])
+
         self.progress.new("Bleep bloop", progress_total_items=total_num_items)
         self.progress.update('...')
 
         mem_tracker = terminal.TrackMemory(at_most_every=5)
         mem_usage, mem_diff = mem_tracker.start()
+
+        window_output = filesnpaths.AppendableFile(self.window_output_file_path, append_type=dict) if self.gen_window_level_output else None
 
         with open(self.output_file_path, 'w') as output:
             header = self._get_header(reporting_bins, reporting_genes)
@@ -696,17 +768,51 @@ class BAMProfilerQuick:
 
                 bam = bamops.BAMFileObject(bam_file_path, 'rb')
                 bam_file_name = os.path.splitext(os.path.basename(bam_file_path))[0]
+                self.compute_identity_histograms = self.compute_identity_histograms_per_bam_file[bam_file_path]
 
                 if reporting_bins:
-                    mem_usage, mem_diff = self._process_bins_for_bam(bam, bam_file_name, output, mem_tracker, mem_usage, mem_diff, i, num_contigs, total_num_bam_files)
+                    mem_usage, mem_diff = self._process_bins_for_bam(bam, bam_file_name, output, mem_tracker, mem_usage, mem_diff, i, num_contigs, total_num_bam_files, window_output=window_output)
                 elif reporting_genes:
                     mem_usage, mem_diff = self._process_genes_for_bam(bam, bam_file_name, output, contig_names, mem_tracker, mem_usage, mem_diff, i, num_contigs, total_num_bam_files)
                 else:
-                    mem_usage, mem_diff = self._process_contigs_for_bam(bam, bam_file_name, output, contig_names, mem_tracker, mem_usage, mem_diff, i, num_contigs, total_num_bam_files)
+                    mem_usage, mem_diff = self._process_contigs_for_bam(bam, bam_file_name, output, contig_names, mem_tracker, mem_usage, mem_diff, i, num_contigs, total_num_bam_files, window_output=window_output)
 
                 bam.close()
 
             self.progress.end()
+
+        if window_output:
+            window_output.close()
+
+
+    def get_identity_histogram_eligibility_of_bam_files(self):
+        """Returns a dict of BAM file paths and whether read identity histograms can be computed for them
+
+        Uses the same criterion as `anvi-profile` (see BAMProfiler.init_profile_from_BAM), and warns about
+        BAM files that do not meet it.
+        """
+
+        # as in anvi-profile, as many as 1% of sampled reads may lack the information needed to determine
+        # their percent identity
+        requirement = lambda x: sum(x) / len(x) >= 0.99
+
+        eligibility = {}
+        for bam_file_path in self.bam_file_paths:
+            bam = bamops.BAMFileObject(bam_file_path, 'rb')
+            eligibility[bam_file_path] = bam.reads_have_identity_information(require=requirement)
+            bam.close()
+
+        bam_files_without_identity = [os.path.basename(p) for p, eligible in eligibility.items() if not eligible]
+        if bam_files_without_identity:
+            self.run.warning(f"Anvi'o can't determine the percent identity of many of the reads in "
+                             f"{pp(len(bam_files_without_identity))} of your {pp(len(self.bam_file_paths))} BAM files, "
+                             f"since they lack MD or NM tags (and their CIGAR strings don't use the '=' and 'X' "
+                             f"operations instead of 'M'). This does not affect any of the other numbers reported by "
+                             f"this program, but anvi'o will not compute histograms of read percent identities for these "
+                             f"BAM files, so their `read_identity_peak` and `fraction_of_reads_near_peak` values will be "
+                             f"NA: {', '.join(bam_files_without_identity)}.", header="NO READ IDENTITY HISTOGRAMS")
+
+        return eligibility
 
 
     def _get_header(self, reporting_bins, reporting_genes):
@@ -714,7 +820,7 @@ class BAMProfilerQuick:
             if self.report_minimal:
                 return ['bin', 'sample', 'length', 'gc_content', 'num_mapped_reads', 'detection', 'mean_cov']
             else:
-                return ['bin', 'sample', 'length', 'gc_content', 'num_mapped_reads', 'detection', 'mean_cov', 'q2q3_cov', 'median_cov', 'min_cov', 'max_cov', 'std_cov']
+                return ['bin', 'sample', 'length', 'gc_content', 'num_mapped_reads', 'detection', 'mean_cov', 'q2q3_cov', 'median_cov', 'min_cov', 'max_cov', 'std_cov', 'num_windows', 'actual_prop_windows_covered', 'expected_prop_windows_covered', 'normalized_spread', 'window_depth_evenness', 'spread_evenness_score', 'discov', 'read_identity_peak', 'fraction_of_reads_near_peak', 'discov_interpretation']
 
         elif reporting_genes:
             if self.report_minimal:
@@ -726,12 +832,12 @@ class BAMProfilerQuick:
             if self.report_minimal:
                 return ['contig', 'sample', 'length', 'gc_content', 'num_mapped_reads', 'detection', 'mean_cov']
             else:
-                return ['contig', 'sample', 'length', 'gc_content', 'num_mapped_reads', 'detection', 'mean_cov', 'q2q3_cov', 'median_cov', 'min_cov', 'max_cov', 'std_cov']
+                return ['contig', 'sample', 'length', 'gc_content', 'num_mapped_reads', 'detection', 'mean_cov', 'q2q3_cov', 'median_cov', 'min_cov', 'max_cov', 'std_cov', 'num_windows', 'actual_prop_windows_covered', 'expected_prop_windows_covered', 'normalized_spread', 'window_depth_evenness', 'spread_evenness_score', 'discov', 'read_identity_peak', 'fraction_of_reads_near_peak']
 
         raise ConfigError("This function reached a point it should have never :(")
 
 
-    def _process_bins_for_bam(self, bam, bam_file_name, output, mem_tracker, mem_usage, mem_diff, bam_index, num_contigs, total_num_bam_files):
+    def _process_bins_for_bam(self, bam, bam_file_name, output, mem_tracker, mem_usage, mem_diff, bam_index, num_contigs, total_num_bam_files, window_output=None):
         """Process bin-level reporting for a single BAM file."""
 
         contigs_processed = 0
@@ -744,6 +850,11 @@ class BAMProfilerQuick:
 
             combined_coverage = None
             cursor = 0
+            contig_boundaries = []  # list of (offset, contig_name) for window position translation
+
+            # read identity histograms of all contigs in the bin are added up
+            bin_identity_histogram = np.zeros(bamops.READ_IDENTITY_BINS.num_bins, dtype=np.int64) if self.compute_identity_histograms else None
+            bin_num_below_min_identity = 0
 
             for contig_name in bin_data['contigs']:
                 contigs_processed += 1
@@ -754,6 +865,10 @@ class BAMProfilerQuick:
                     continue
 
                 bin_num_reads += coverage_obj.num_reads
+
+                if self.compute_identity_histograms:
+                    bin_identity_histogram += coverage_obj.identity_histograms[0]
+                    bin_num_below_min_identity += int(coverage_obj.num_below_min_identity[0])
 
                 # this part of the code could be written in a much more easy-to-read fashion. but it is the
                 # way it is just to achieve maximum memory use efficiency .. especially in minimal mode.
@@ -772,6 +887,7 @@ class BAMProfilerQuick:
                     if combined_coverage is None:
                         combined_coverage = np.empty(bin_data['length'], dtype=coverage_obj.c.dtype)
 
+                    contig_boundaries.append((cursor, contig_name))
                     combined_coverage[cursor:cursor + len(coverage_obj.c)] = coverage_obj.c
                     cursor += len(coverage_obj.c)
 
@@ -789,12 +905,13 @@ class BAMProfilerQuick:
 
             combined_coverage = combined_coverage[:cursor]
 
-            self._write_bin_stats(output, bin_name, bam_file_name, bin_data, combined_coverage, bin_num_reads)
+            self._write_bin_stats(output, bin_name, bam_file_name, bin_data, combined_coverage, bin_num_reads, window_output=window_output,
+                                  contig_boundaries=contig_boundaries, identity_histogram=bin_identity_histogram, num_below_min_identity=bin_num_below_min_identity)
 
         return mem_usage, mem_diff
 
 
-    def _process_contigs_for_bam(self, bam, bam_file_name, output, contig_names, mem_tracker, mem_usage, mem_diff, bam_index, num_contigs, total_num_bam_files):
+    def _process_contigs_for_bam(self, bam, bam_file_name, output, contig_names, mem_tracker, mem_usage, mem_diff, bam_index, num_contigs, total_num_bam_files, window_output=None):
         """Process contig-level reporting for a single BAM file."""
 
         contigs_processed = 0
@@ -807,7 +924,7 @@ class BAMProfilerQuick:
             if coverage_obj is None:
                 continue
 
-            self._write_contig_stats(output, contig_name, bam_file_name, coverage_obj)
+            self._write_contig_stats(output, contig_name, bam_file_name, coverage_obj, window_output=window_output)
 
         return mem_usage, mem_diff
 
@@ -848,20 +965,28 @@ class BAMProfilerQuick:
         coverage_obj = bamops.Coverage()
 
         try:
-            coverage_obj.run(bam, contig_name, read_iterator='fetch', skip_coverage_stats=True)
-        except:
+            coverage_obj.run(bam, contig_name, read_iterator='fetch', skip_coverage_stats=True, compute_identity_histograms=self.compute_identity_histograms)
+        except KeyError:
+            # the contig is not among the references of this BAM file
             return None
 
         return coverage_obj
 
 
-    def _write_bin_stats(self, output, bin_name, bam_file_name, bin_data, coverage_array, num_reads):
+    def _write_bin_stats(self, output, bin_name, bam_file_name, bin_data, coverage_array, num_reads, window_output=None, contig_boundaries=None, identity_histogram=None, num_below_min_identity=0):
         if self.report_minimal:
             mean = np.mean(coverage_array)
             detection = np.sum(coverage_array > 0) / len(coverage_array)
             self._write_bin_stats_minimal(output, bin_name, bam_file_name, bin_data, mean, detection, num_reads)
         else:
-            C = utils.CoverageStats(coverage_array, skip_outliers=True)
+            C = utils.CoverageStats(coverage_array, skip_outliers=True, discov_window_length=self.window_length,
+                        discov_window_percentage = self.window_length_as_percentage, discov_min_window_len = self.min_window_length,
+                        discov_max_window_len = self.max_window_length, discov_alpha=self.alpha, discov_formula=self.discov_formula,
+                        discov_min_reads=self.discov_min_reads, return_window_info=window_output is not None, num_reads=num_reads, report_discov=True)
+            discov = f"{C.discov:.4}"
+            read_identity_peak, fraction_of_reads_near_peak = bamops.READ_IDENTITY_BINS.get_histogram_peak_for_output(identity_histogram, num_below_min_identity)
+            # genome-level interpretation of the discov score and read identity peak (see utils.get_discov_interpretation)
+            _, discov_interpretation = utils.get_discov_interpretation(discov, self.discov_threshold, read_identity_peak, fraction_of_reads_near_peak)
             output.write(f"{bin_name}\t"
                          f"{bam_file_name}\t"
                          f"{bin_data['length']}\t"
@@ -873,7 +998,19 @@ class BAMProfilerQuick:
                          f"{C.median}\t"
                          f"{C.min}\t"
                          f"{C.max}\t"
-                         f"{C.std:.4}\n")
+                         f"{C.std:.4}\t"
+                         f"{C.num_windows}\t"
+                         f"{C.prop_win_covered:.4}\t"
+                         f"{C.spread_expected:.4}\t"
+                         f"{C.spread_norm:.4}\t"
+                         f"{C.window_depth_evenness:.4}\t"
+                         f"{C.spread_evenness_score:.4}\t"
+                         f"{discov}\t"
+                         f"{read_identity_peak}\t"
+                         f"{fraction_of_reads_near_peak}\t"
+                         f"{discov_interpretation}\n")
+            if window_output:
+                self._write_window_rows(window_output, bam_file_name, C.windows, bin_name=bin_name, contig_boundaries=contig_boundaries)
 
 
     def _write_bin_stats_minimal(self, output, bin_name, bam_file_name, bin_data, mean, detection, num_reads):
@@ -886,7 +1023,7 @@ class BAMProfilerQuick:
                      f"{mean:.4}\n")
 
 
-    def _write_contig_stats(self, output, contig_name, bam_file_name, coverage_obj):
+    def _write_contig_stats(self, output, contig_name, bam_file_name, coverage_obj, window_output=None):
         if self.report_minimal:
             mean = np.mean(coverage_obj.c)
             detection = np.sum(coverage_obj.c > 0) / len(coverage_obj.c)
@@ -898,7 +1035,14 @@ class BAMProfilerQuick:
                          f"{detection:.4}\t"
                          f"{mean:.4}\n")
         else:
-            C = utils.CoverageStats(coverage_obj.c, skip_outliers=True)
+            C = utils.CoverageStats(coverage_obj.c, skip_outliers=True, discov_window_length=self.window_length,
+                        discov_window_percentage = self.window_length_as_percentage, discov_min_window_len = self.min_window_length,
+                        discov_max_window_len = self.max_window_length, discov_alpha=self.alpha, discov_formula=self.discov_formula,
+                        discov_min_reads=self.discov_min_reads, return_window_info=window_output is not None, num_reads=coverage_obj.num_reads, report_discov=True)
+            if self.compute_identity_histograms:
+                read_identity_peak, fraction_of_reads_near_peak = bamops.READ_IDENTITY_BINS.get_histogram_peak_for_output(coverage_obj.identity_histograms[0], coverage_obj.num_below_min_identity[0])
+            else:
+                read_identity_peak, fraction_of_reads_near_peak = 'NA', 'NA'
             output.write(f"{contig_name}\t"
                          f"{bam_file_name}\t"
                          f"{self.contigs_basic_info[contig_name]['length']}\t"
@@ -910,7 +1054,18 @@ class BAMProfilerQuick:
                          f"{C.median}\t"
                          f"{C.min}\t"
                          f"{C.max}\t"
-                         f"{C.std:.4}\n")
+                         f"{C.std:.4}\t"
+                         f"{C.num_windows}\t"
+                         f"{C.prop_win_covered:.4}\t"
+                         f"{C.spread_expected:.4}\t"
+                         f"{C.spread_norm:.4}\t"
+                         f"{C.window_depth_evenness:.4}\t"
+                         f"{C.spread_evenness_score:.4}\t"
+                         f"{C.discov:.4}\t"
+                         f"{read_identity_peak}\t"
+                         f"{fraction_of_reads_near_peak}\n")
+            if window_output:
+                self._write_window_rows(window_output, bam_file_name, C.windows, contig_name=contig_name)
 
 
     def _write_gene_stats(self, output, gene_callers_id, contig_name, bam_file_name, gene_length, num_mapped_reads, coverage_array):
@@ -937,6 +1092,61 @@ class BAMProfilerQuick:
                          f"{GC.min}\t"
                          f"{GC.max}\t"
                          f"{GC.std:.4}\n")
+
+
+    def _write_window_rows(self, window_output, bam_file_name, windows, contig_name=None, bin_name=None, contig_boundaries=None):
+        """Append per-window stats to the window-level output file.
+
+        Parameters
+        ==========
+        window_output : AppendableFile
+            Open AppendableFile for window-level output.
+        bam_file_name : str
+            Sample name derived from the BAM filename.
+        windows : dict
+            Dict-of-dicts from CoverageStats.windows, keyed by sequential integer.
+        contig_name : str
+            For contig mode: the contig all windows belong to. Window positions are
+            already relative to this contig.
+        bin_name : str
+            For bin mode: the bin these windows belong to.
+        contig_boundaries : list
+            For bin mode: list of (offset, contig_name) pairs sorted by offset, used
+            to translate concatenated-array positions back to per-contig coordinates.
+        """
+        if contig_boundaries:
+            # bin mode: translate concatenated positions back to per-contig coordinates
+            offsets = np.array([b[0] for b in contig_boundaries])
+            enriched = {}
+            for i, w in windows.items():
+                idx = int(np.searchsorted(offsets, w['start'], side='right')) - 1
+                ctg_name = contig_boundaries[idx][1]
+                ctg_offset = contig_boundaries[idx][0]
+                enriched[i] = {'bin': bin_name,
+                               'contig': ctg_name,
+                               'sample': bam_file_name,
+                               'window_start': w['start'] - ctg_offset,
+                               'window_stop': w['stop'] - ctg_offset,
+                               'window_length': w['length'],
+                               'has_coverage': w['has_coverage'],
+                               'mean_coverage': w['mean_coverage'],
+                               'num_bases_with_coverage': w['num_bases_with_coverage']}
+            headers = ['key', 'bin', 'contig', 'sample', 'window_start', 'window_stop', 'window_length', 'has_coverage', 'mean_coverage', 'num_bases_with_coverage']
+        else:
+            # contig mode: positions are already relative to the contig
+            enriched = {}
+            for i, w in windows.items():
+                enriched[i] = {'contig': contig_name,
+                               'sample': bam_file_name,
+                               'window_start': w['start'],
+                               'window_stop': w['stop'],
+                               'window_length': w['length'],
+                               'has_coverage': w['has_coverage'],
+                               'mean_coverage': w['mean_coverage'],
+                               'num_bases_with_coverage': w['num_bases_with_coverage']}
+            headers = ['key', 'contig', 'sample', 'window_start', 'window_stop', 'window_length', 'has_coverage', 'mean_coverage', 'num_bases_with_coverage']
+
+        window_output.append(enriched, headers=headers, do_not_write_key_column=True)
 
 
 class BAMProfiler(dbops.ContigsSuperclass):
@@ -978,6 +1188,18 @@ class BAMProfiler(dbops.ContigsSuperclass):
         self.total_coverage_values_for_all_contigs = 0
         self.total_reads_kept = 0
         self.description_file_path = A('description')
+
+        # read identity histograms are computed whenever the reads in the BAM file carry the information
+        # needed to determine their percent identity (see `init_profile_from_BAM`), and stored in the
+        # auxiliary database. the number below is the reads with an identity below the first bin
+        self.compute_identity_histograms = False
+        self.num_reads_below_min_identity = 0
+
+        # this will be set to `True` by `_apply_bam_index_prefilter` if there is not a single read
+        # in the BAM file that is mapped to any of the contigs we are interested in. in that case
+        # anvi'o will not profile anything, but will still generate a proper single profile database
+        # in which every contig and split has zero coverage
+        self.nothing_to_profile = False
 
         if self.fetch_filter:
             valid_fetch_filters = [k for k in constants.fetch_filters.keys() if k]
@@ -1157,19 +1379,47 @@ class BAMProfiler(dbops.ContigsSuperclass):
         else:
             eligible_contigs = all_contig_names
 
+        if self._user_specified_contigs_of_interest and not eligible_contigs:
+            _db.disconnect()
+            raise ConfigError("None of the contig names you have declared via `--contigs-of-interest` match to any of "
+                              "the contig names in your contigs database :/ Perhaps you have a typo, or you are using "
+                              "the wrong contigs database for this analysis?")
+
         # Contigs with coverage that are also eligible
         contigs_to_profile = contigs_with_coverage & eligible_contigs
         self._contigs_skipped_by_prefilter = eligible_contigs - contigs_to_profile
 
         if not contigs_to_profile:
+            # there is not a single read in this BAM file that is mapped to any of the contigs we
+            # care about. this is not an error: when one recruits reads from a large number of
+            # metagenomes using a small reference, some of those metagenomes will have nothing that
+            # matches it. so here anvi'o gives up on profiling, and lets the rest of the class know
+            # that every eligible contig (all of which are already in
+            # `self._contigs_skipped_by_prefilter`) will be backfilled with zero coverage by
+            # `store_zero_coverage_for_skipped_splits`. the resulting profile database is a
+            # first-class citizen: it has the same number of contigs, splits, and nucleotides as
+            # any other profile database generated from the same contigs database, thus it can be
+            # merged with them, and the sample will show up in downstream results with zero
+            # coverage everywhere.
             _db.disconnect()
+
+            self.nothing_to_profile = True
+
             if self._user_specified_contigs_of_interest:
-                raise ConfigError("None of the contigs you specified via `--contigs-of-interest` have any mapped "
-                                  "reads in the BAM file. The BAM file does contain reads mapped to other contigs, "
-                                  "but none of them match your list. There is nothing to profile here.")
+                self.run.warning("None of the contigs you specified via `--contigs-of-interest` have any mapped reads "
+                                 "in this BAM file (even though the BAM file does contain reads that are mapped to "
+                                 "other contigs). Anvi'o will still generate a single profile database for this "
+                                 "sample, but every contig in it will have zero coverage.",
+                                 header="NOTHING MAPPED TO YOUR CONTIGS OF INTEREST 🤷", lc="yellow")
             else:
-                raise ConfigError("None of the contigs in the BAM file have any mapped reads. There is nothing "
-                                  "to profile here.")
+                self.run.warning("There is not a single read in this BAM file that is mapped to any of the contigs in "
+                                 "your contigs database. Anvi'o will still generate a single profile database for this "
+                                 "sample so it can be merged with others and be visible in your downstream analyses, "
+                                 "but every contig in it will have zero coverage. If this is unexpected, you may want "
+                                 "to take a look at your mapping results.",
+                                 header="NOTHING MAPPED TO ANYTHING 🤷", lc="yellow")
+
+            return
 
         # Get split names for the contigs we will actually profile.
         # Uses a temp table + JOIN with parameterized inserts to avoid SQL injection
@@ -1250,6 +1500,7 @@ class BAMProfiler(dbops.ContigsSuperclass):
                        'SNVs_profiled': not self.skip_SNV_profiling,
                        'SCVs_profiled': self.profile_SCVs,
                        'INDELs_profiled': not self.skip_INDEL_profiling,
+                       'num_reads_stored': not self.blank,
                        'min_percent_identity': self.min_percent_identity or 0,
                        'fetch_filter': self.fetch_filter,
                        'min_coverage_for_variability': self.min_coverage_for_variability,
@@ -1306,6 +1557,15 @@ class BAMProfiler(dbops.ContigsSuperclass):
         self.run.info('Minimum percent identity of reads to be profiled', self.min_percent_identity, mc='green')
         self.run.info('Fetch filter engaged', self.fetch_filter, mc='green', nl_after=1)
 
+        if self.min_percent_identity or self.fetch_filter:
+            self.run.warning("Please keep in mind that the read filtering you have requested (via `--min-percent-identity` "
+                             "and/or `--fetch-filter`) will not only affect the coverage values stored in your profile and "
+                             "auxiliary databases, but also the number of reads per split and per contig that anvi'o stores "
+                             "in the profile database. Therefore, any downstream calculations that rely on these numbers, such "
+                             "as the distribution of coverage (discov) scores, will be computed from the filtered reads only, and "
+                             "will not be directly comparable to those computed from unfiltered reads (i.e., by "
+                             "`anvi-profile-blitz`). YOU HAVE BEEN WARNED.")
+
         self.run.info('Is merged profile?', False)
         self.run.info('Is blank profile?', self.blank)
         self.run.info('Skip contigs shorter than', self.min_contig_length)
@@ -1347,7 +1607,11 @@ class BAMProfiler(dbops.ContigsSuperclass):
                                                          view_name=None if table_name.endswith('contigs') else view)
         elif self.input_file_path:
             self.init_profile_from_BAM()
-            if self.num_threads > 1 or self.args.force_multi:
+            if self.nothing_to_profile:
+                # there are no contigs to distribute among workers. the single-threaded code path
+                # will simply backfill zero coverage for every contig and split:
+                self.profile_single_thread()
+            elif self.num_threads > 1 or self.args.force_multi:
                 if self.num_splits > 200000 and self.num_threads > 20:
                     self.run.warning(f"We noticed that you have more than 200,000 splits and are using more than 20 "
                                      f"threads. In fact, you have {self.num_splits:,} splits and are using "
@@ -1373,7 +1637,11 @@ class BAMProfiler(dbops.ContigsSuperclass):
 
         self._log_mem("before clustering")
 
-        if self.contigs_shall_be_clustered:
+        if self.contigs_shall_be_clustered and self.nothing_to_profile:
+            self.run.warning("You asked anvi'o to cluster your contigs, but since there is not a single read in this "
+                             "BAM file that is mapped to any of them, there is no data to cluster them with. Anvi'o "
+                             "is skipping the hierarchical clustering step for this sample.")
+        elif self.contigs_shall_be_clustered:
             self.cluster_contigs()
 
         if self.bam:
@@ -1443,7 +1711,32 @@ class BAMProfiler(dbops.ContigsSuperclass):
             for split in contig.splits:
                 self.auxiliary_db.append(split.name, self.sample_id, split.coverage.c)
 
+                if self.compute_identity_histograms:
+                    # each split has a single row of identity histograms (see Contig.analyze_coverage)
+                    self.auxiliary_db.append_identity_histogram(split.name,
+                                                                self.sample_id,
+                                                                split.coverage.num_below_min_identity[0],
+                                                                split.coverage.identity_histograms[0])
+
         self.auxiliary_db.store()
+
+
+    def store_identity_histogram_meta(self):
+        """Records how to interpret the read identity histograms in the auxiliary database, if there are any"""
+
+        if not self.compute_identity_histograms:
+            return
+
+        self.auxiliary_db.set_identity_histogram_meta(bamops.READ_IDENTITY_BINS)
+
+
+    def report_identity_histograms(self):
+        if not self.compute_identity_histograms:
+            self.run.info("Read identity histograms stored", False, mc='red')
+            return
+
+        self.run.info("Read identity histograms stored", True)
+        self.run.info(f"Num reads below {bamops.READ_IDENTITY_BINS.min_identity}% identity", self.num_reads_below_min_identity)
 
 
     def store_zero_coverage_for_skipped_splits(self):
@@ -1527,6 +1820,13 @@ class BAMProfiler(dbops.ContigsSuperclass):
             # detect it's all zeros and store the integer length — we shortcut that.
             for split_name, length in rows:
                 self.auxiliary_db.coverage_entries.append((split_name, self.sample_id, length))
+
+            # same shortcut for read identity histograms: an all-zero histogram is stored as the
+            # number of bins (see AuxiliaryDataForSplitCoverages.append_identity_histogram)
+            if self.compute_identity_histograms:
+                for split_name, _ in rows:
+                    self.auxiliary_db.identity_histogram_entries.append((split_name, self.sample_id, 0, bamops.READ_IDENTITY_BINS.num_bins))
+
             self.auxiliary_db.store()
 
             # Write to zero_coverage_splits instead of view tables
@@ -1661,6 +1961,7 @@ class BAMProfiler(dbops.ContigsSuperclass):
         ctx.min_coverage_for_variability = self.min_coverage_for_variability
         ctx.report_variability_full = self.report_variability_full
         ctx.min_percent_identity = self.min_percent_identity
+        ctx.compute_identity_histograms = self.compute_identity_histograms
         ctx.skip_edges = self.skip_edges
 
         # Metadata
@@ -1810,18 +2111,29 @@ class BAMProfiler(dbops.ContigsSuperclass):
         self.contig_names = self.bam.references
         self.contig_lengths = self.bam.lengths
 
-        if self.min_percent_identity:
-            # We will permit as many as 1% of sampled reads to be missing an MD tag, for whatever
-            # crazy mapping reason, although it is most probable that if 1 read is missing an MD
-            # tag, they all are.
-            requirement = lambda x: sum(x) / len(x) >= 0.99
+        # We will permit as many as 1% of sampled reads to lack the information needed to
+        # determine their percent identity, for whatever crazy mapping reason, although it is
+        # most probable that if 1 read is missing it, they all are. This information is required
+        # for --min-percent-identity, and for read identity histograms.
+        requirement = lambda x: sum(x) / len(x) >= 0.99
+        self.compute_identity_histograms = self.bam.reads_have_identity_information(require=requirement)
 
-            if not self.bam.reads_have_MD_tags(require=requirement):
-                raise ConfigError("Your BAM file has reads that do not have MD "
-                                  "tags, which give essential information about the "
-                                  "reference bases in alignments. Unfortunately, "
-                                  "this is required to use --min-percent-identity. "
-                                  "Please remove this flag or redo your mapping.")
+        if not self.compute_identity_histograms:
+            if self.min_percent_identity:
+                raise ConfigError("Anvi'o can't determine the percent identity of many of the reads in your "
+                                  "BAM file :/ This requires reads to have an MD tag or an NM tag (or a CIGAR "
+                                  "string that uses the '=' and 'X' operations instead of 'M'), which give "
+                                  "essential information about mismatches between reads and the reference. "
+                                  "Unfortunately, this is required to use --min-percent-identity. Please "
+                                  "remove this flag or redo your mapping.")
+            else:
+                self.run.warning("Anvi'o can't determine the percent identity of many of the reads in your BAM "
+                                 "file, since they lack MD or NM tags (and their CIGAR strings don't use the '=' "
+                                 "and 'X' operations instead of 'M'). This is not a problem for profiling, but "
+                                 "anvi'o will not compute histograms of read percent identities for this sample, "
+                                 "and the auxiliary database will not include them. If you need them, you can "
+                                 "add MD tags to your BAM file with `samtools calmd`, or redo your mapping.",
+                                 header="NO READ IDENTITY HISTOGRAMS")
 
         utils.check_contig_names(self.contig_names)
 
@@ -1830,6 +2142,49 @@ class BAMProfiler(dbops.ContigsSuperclass):
 
         self.run.info('Number of reads in the BAM file', pp(int(self.num_reads_mapped)))
         self.run.info('Number of sequences in the contigs DB', pp(len(self.contig_names)))
+
+        if self.nothing_to_profile:
+            # `_apply_bam_index_prefilter` has already established that not a single read in this
+            # BAM file is mapped to any of our contigs. everything below sets the stage for
+            # `store_zero_coverage_for_skipped_splits` to do all the work: it will add every
+            # length-eligible contig and split to the profile database with zero coverage, and
+            # will increment the three `self` table variables anvi'o sets to zero here (which is
+            # critical, since `anvi-merge` requires them to be identical across profile databases).
+            if not set(self.contig_names) & self.contig_names_in_contigs_db:
+                raise ConfigError("Not only there are no reads in this BAM file that are mapped to any of your contigs, "
+                                  "but also not a single contig name in the BAM file matches to a contig name in your "
+                                  "contigs database. Which means you are most likely using a contigs database that has "
+                                  "nothing to do with this BAM file. Here is a contig name from your BAM file: '%s', and "
+                                  "here is one from your contigs database: '%s'. If they look like they should have "
+                                  "matched, you may have failed to fix your contig names in your FASTA file prior to "
+                                  "mapping, which is described here: %s"
+                                        % (self.contig_names[0] if len(self.contig_names) else 'N/A',
+                                           next(iter(self.contig_names_in_contigs_db), 'N/A'),
+                                           'http://goo.gl/Q9ChpS'))
+
+            self.contig_names = []
+            self.contig_lengths = []
+            self.contig_name_to_splits = {}
+            self.split_names = set([])
+            self.num_contigs = 0
+            self.num_splits = 0
+            self.total_length = 0
+
+            profile_db = dbops.ProfileDatabase(self.profile_db_path, quiet=True)
+            profile_db.db.set_meta_value('num_splits', self.num_splits)
+            profile_db.db.set_meta_value('num_contigs', self.num_contigs)
+            profile_db.db.set_meta_value('total_length', self.total_length)
+            profile_db.disconnect()
+
+            self.run.info('Contigs with at least one mapped read', 'None. Every contig will have zero coverage',
+                          mc='red', nl_after=1)
+
+            self.layer_additional_data['total_reads_mapped'] = self.num_reads_mapped
+            self.layer_additional_keys.append('total_reads_mapped')
+
+            self._log_mem("after BAM init")
+
+            return
 
         if self.contig_names_of_interest:
             contig_name_to_index = {name: i for i, name in enumerate(self.contig_names)}
@@ -1984,7 +2339,7 @@ class BAMProfiler(dbops.ContigsSuperclass):
         timer.make_checkpoint('Gene info for split added')
 
         # analyze coverage for each split
-        contig.analyze_coverage(bam_file, self.min_percent_identity)
+        contig.analyze_coverage(bam_file, self.min_percent_identity, compute_identity_histograms=self.compute_identity_histograms)
         timer.make_checkpoint('Coverage done')
 
         if not self.skip_SNV_profiling:
@@ -2029,7 +2384,7 @@ class BAMProfiler(dbops.ContigsSuperclass):
     def profile_single_thread(self):
         """The main method for anvi-profile when num_threads is 1"""
 
-        if not self.contig_sequences:
+        if self.num_contigs and not self.contig_sequences:
             self.init_contig_sequences(contig_names_of_interest=set(self.contig_names))
 
         self._log_mem("after loading contig sequences")
@@ -2090,6 +2445,7 @@ class BAMProfiler(dbops.ContigsSuperclass):
         self.progress.update(f"{received_contigs}/{self.num_contigs} contigs ⚙ | WRITING TO DB 💾 ...")
         self.store_contigs_buffer()
         self.store_zero_coverage_for_skipped_splits()
+        self.store_identity_histogram_meta()
         self.auxiliary_db.close()
 
         self._log_mem("after profiling + DB writes")
@@ -2121,6 +2477,8 @@ class BAMProfiler(dbops.ContigsSuperclass):
             self.layer_additional_keys.append('num_SCVs_reported')
             self.run.info("Num SCVs reported", self.layer_additional_data['num_SCVs_reported'])
 
+        self.report_identity_histograms()
+
         if self.total_reads_kept != self.num_reads_mapped:
             # Num reads in profile do not equal num reads in bam
             diff = self.num_reads_mapped - self.total_reads_kept
@@ -2151,7 +2509,16 @@ class BAMProfiler(dbops.ContigsSuperclass):
         self.layer_additional_data['total_reads_kept'] = self.total_reads_kept
         self.layer_additional_keys.append('total_reads_kept')
 
-        self.check_contigs(num_contigs=received_contigs)
+        if not self.nothing_to_profile:
+            self.check_contigs(num_contigs=received_contigs)
+        elif not self.num_splits:
+            # nothing was profiled AND nothing was backfilled with zero coverage, which means the
+            # min/max contig length criteria have removed every single contig from consideration:
+            raise ConfigError("Anvi'o applied your min/max length criteria for contigs to filter out the bad ones "
+                              "and has bad news: not a single contig in your contigs database was greater than %s "
+                              "and smaller than %s nts :( So this profiling attempt did not really go anywhere. "
+                              "Please remove your half-baked output directory if it is still there: '%s'."
+                                    % (pp(self.min_contig_length), pp(self.max_contig_length), self.output_directory))
 
 
     def profile_multi_thread(self):
@@ -2291,6 +2658,7 @@ class BAMProfiler(dbops.ContigsSuperclass):
             self.progress.update(f"{received_contigs}/{self.num_contigs} contigs ⚙ | WRITING TO DB 💾 ...")
             self.store_contigs_buffer()
             self.store_zero_coverage_for_skipped_splits()
+            self.store_identity_histogram_meta()
             self.auxiliary_db.close()
 
             self._log_mem("after profiling + DB writes")
@@ -2320,6 +2688,8 @@ class BAMProfiler(dbops.ContigsSuperclass):
                 self.layer_additional_data['num_SCVs_reported'] = self.variable_codons_table.num_entries
                 self.layer_additional_keys.append('num_SCVs_reported')
                 self.run.info("Num SCVs reported", self.layer_additional_data['num_SCVs_reported'])
+
+            self.report_identity_histograms()
 
             if self.total_reads_kept != self.num_reads_mapped:
                 diff = self.num_reads_mapped - self.total_reads_kept
@@ -2354,32 +2724,50 @@ class BAMProfiler(dbops.ContigsSuperclass):
 
             self.total_reads_kept += contig.coverage.num_reads
 
+            if self.compute_identity_histograms:
+                self.num_reads_below_min_identity += sum(int(split.coverage.num_below_min_identity[0]) for split in contig.splits)
+
         self.generate_variable_nts_table()
         self.generate_variable_codons_table()
         self.generate_indels_table()
         self.store_split_coverages()
 
-        # Identify zero-coverage splits within covered contigs. These splits belong to
-        # contigs that DID have reads, but the reads did not cover every split. Instead
-        # of writing zero rows to all 12 view tables, we record them in
-        # zero_coverage_splits and skip them during atomic data generation.
+        # Identify zero-coverage contigs and splits. A contig can have zero coverage despite being
+        # profiled if none of its reads survived (e.g., all were removed by read filters, or the BAM
+        # index counted alignments without a CIGAR or sequence). Such contigs, and all of their splits,
+        # are recorded in the zero_coverage tables just like the contigs skipped by the BAM index
+        # prefilter. Splits within covered contigs may also have zero coverage if the reads did not
+        # cover every split. Instead of writing zero rows to all view tables, we record all of these
+        # in zero_coverage tables and skip them during atomic data generation.
+        zero_cov_contig_names = set()
         zero_cov_split_names = set()
         for contig in self.contigs:
+            if contig.coverage.mean == 0:
+                zero_cov_contig_names.add(contig.name)
+                zero_cov_split_names.update(split.name for split in contig.splits)
+                continue
+
             for split in contig.splits:
                 if split.coverage.mean == 0:
                     zero_cov_split_names.add(split.name)
 
-        if zero_cov_split_names:
+        if zero_cov_contig_names or zero_cov_split_names:
             profile_db = dbops.ProfileDatabase(self.profile_db_path, quiet=True)
-            profile_db.db._exec_many(
-                'INSERT INTO %s VALUES (?,?)' % t.zero_coverage_splits_table_name,
-                [(name, self.sample_id) for name in zero_cov_split_names])
+            if zero_cov_contig_names:
+                profile_db.db._exec_many(
+                    'INSERT INTO %s VALUES (?,?)' % t.zero_coverage_contigs_table_name,
+                    [(name, self.sample_id) for name in zero_cov_contig_names])
+            if zero_cov_split_names:
+                profile_db.db._exec_many(
+                    'INSERT INTO %s VALUES (?,?)' % t.zero_coverage_splits_table_name,
+                    [(name, self.sample_id) for name in zero_cov_split_names])
             profile_db.disconnect()
 
         # the crux of the profiling
         for atomic_data_field in self.essential_data_fields_for_anvio_profiles:
             view_data_splits, view_data_contigs = contigops.get_atomic_data(self.sample_id, self.contigs, atomic_data_field,
-                                                                            zero_cov_splits=zero_cov_split_names)
+                                                                            zero_cov_splits=zero_cov_split_names,
+                                                                            zero_cov_contigs=zero_cov_contig_names)
 
             table_name = '_'.join([atomic_data_field, 'splits'])
             TablesForViews(self.profile_db_path,
@@ -2396,6 +2784,34 @@ class BAMProfiler(dbops.ContigsSuperclass):
                                                  table_name=table_name,
                                                  view_name=None,
                                                  append_mode=True)
+
+        # the number of reads per split and contig are stored like atomic data. zero values
+        # are not stored: zero-coverage contigs and splits are already skipped (and every contig with coverage
+        # has at least one read), but a split with coverage may still have no reads assigned to it (if all reads
+        # covering it have most of their aligned bases in neighboring splits). those splits go into the
+        # zero_read_splits table instead
+        num_reads_splits, num_reads_contigs = contigops.get_atomic_data(self.sample_id, self.contigs, 'num_reads',
+                                                                        zero_cov_splits=zero_cov_split_names,
+                                                                        zero_cov_contigs=zero_cov_contig_names)
+        TablesForViews(self.profile_db_path,
+                       progress=self.progress) \
+                            .create_new_view(view_data=[d for d in num_reads_splits if d[2] > 0],
+                                             table_name=t.num_reads_splits_table_name,
+                                             view_name=None,
+                                             append_mode=True)
+
+        TablesForViews(self.profile_db_path,
+                       progress=self.progress) \
+                            .create_new_view(view_data=num_reads_contigs,
+                                             table_name=t.num_reads_contigs_table_name,
+                                             view_name=None,
+                                             append_mode=True)
+
+        zero_read_split_rows = [(item, layer) for item, layer, value in num_reads_splits if value == 0]
+        if zero_read_split_rows:
+            profile_db = dbops.ProfileDatabase(self.profile_db_path, quiet=True)
+            profile_db.db._exec_many('INSERT INTO %s VALUES (?,?)' % t.zero_read_splits_table_name, zero_read_split_rows)
+            profile_db.disconnect()
 
 
     def check_contigs(self, num_contigs=None):
@@ -2479,7 +2895,7 @@ class WorkerContext:
         contig_name_to_genes, genes_in_contigs_dict, nt_positions_info,
         a_meta, sample_id, skip_SNV_profiling, skip_INDEL_profiling,
         profile_SCVs, min_coverage_for_variability, report_variability_full,
-        min_percent_identity, skip_edges, input_file_path, fetch_filter,
+        min_percent_identity, compute_identity_histograms, skip_edges, input_file_path, fetch_filter,
         contig_names, contig_lengths
 
     If process_contig or its callees are modified to access new attributes,
