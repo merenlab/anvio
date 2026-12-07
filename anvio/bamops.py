@@ -107,8 +107,133 @@ class ReadIdentityBins:
         return [self.min_identity + i * self.bin_width for i in range(self.num_bins)]
 
 
+    def get_bin_midpoints(self):
+        """Returns the midpoints of all bins as floats (the final one is 100.0, since it only holds 100% identity)"""
+
+        return [lower + self.bin_width / 2 for lower in self.get_bin_lower_limits()[:-1]] + [100.0]
+
+
+    def get_histogram_peak(self, histogram, num_below_min, tie_tolerance=0.01):
+        """Returns the location of the peak of a read identity histogram, and the fraction of reads around it
+
+        The peak is the bin with the highest value after the histogram is smoothed (see
+        `smooth_identity_histogram`), which evens out bins that are systematically empty because short
+        reads can only have a few distinct percent identities. All bins whose smoothed value is within
+        `tie_tolerance` (i.e., 1%) of the highest one are considered tied, and the one with the highest
+        percent identity among them is the peak. Without this tolerance, histograms with a plateau of
+        nearly equal bins would get their peak from whichever bin happens to be slightly higher, so very
+        similar histograms (e.g., from two samples of the same population) could get very different peaks.
+
+        Since such systematically empty bins can also be the peak after smoothing, the fraction of reads
+        is calculated for the peak bin and the bins on either side of it (only the one below it if the
+        peak is the final bin), rather than for the peak bin alone.
+
+        Parameters
+        ==========
+        histogram : 1D numpy array
+            The number of reads in each bin.
+        num_below_min : int
+            The number of reads below the first bin.
+        tie_tolerance : float, 0.01
+            Bins with a smoothed value of at least (1 - tie_tolerance) times the highest one are tied.
+
+        Returns
+        =======
+        (peak_identity, peak_fraction) : tuple
+            The midpoint of the peak bin (100.0 for the final bin), and the fraction of all reads (including
+            those below the first bin) that are in the peak bin or its neighboring bins (before smoothing).
+            Both are None if there are no reads in any bin.
+        """
+
+        if len(histogram) != self.num_bins:
+            raise ConfigError(f"ReadIdentityBins class here. The histogram has {len(histogram)} bins, but there are "
+                              f"supposed to be {self.num_bins} bins.")
+
+        num_reads_in_bins = int(histogram.sum())
+        if not num_reads_in_bins:
+            return None, None
+
+        smoothed = smooth_identity_histogram(histogram)
+
+        # the last of the tied bins is the one with the highest percent identity
+        tied_bins = np.flatnonzero(smoothed >= smoothed.max() * (1 - tie_tolerance))
+        peak_index = int(tied_bins[-1])
+
+        num_reads_around_peak = int(histogram[max(0, peak_index - 1):peak_index + 2].sum())
+
+        return self.get_bin_midpoints()[peak_index], num_reads_around_peak / (num_reads_in_bins + int(num_below_min))
+
+
+    def get_histogram_peak_for_output(self, histogram, num_below_min):
+        """Returns the peak of a read identity histogram and the fraction of reads near it as text, for output files
+
+        Programs that report these values (anvi-profile-blitz and anvi-summarize) use this so they report them
+        the same way, in their `read_identity_peak` and `fraction_of_reads_near_peak` columns.
+
+        Parameters
+        ==========
+        histogram : 1D numpy array, or None
+            The number of reads in each bin, or None if there is no histogram (e.g., because the reads lack
+            the information needed to determine their percent identity).
+        num_below_min : int
+            The number of reads below the first bin.
+
+        Returns
+        =======
+        (read_identity_peak, fraction_of_reads_near_peak) : tuple of str
+            See `get_histogram_peak`. Both are 'NA' if there is no histogram, or no reads in any of its bins.
+        """
+
+        if histogram is None:
+            return 'NA', 'NA'
+
+        peak_identity, peak_fraction = self.get_histogram_peak(histogram, num_below_min)
+        if peak_identity is None:
+            return 'NA', 'NA'
+
+        return f"{peak_identity}", f"{peak_fraction:.4}"
+
+
 # the bins used by anvi'o profiling, created once (which also validates the constants at import time)
 READ_IDENTITY_BINS = ReadIdentityBins()
+
+
+def smooth_identity_histogram(histogram, sigma=1):
+    """Smooths the counts of a read identity histogram with a Gaussian kernel
+
+    Each bin becomes the weighted average of the bins within 3 * sigma bins of it. Weights are renormalized
+    at the edges, so bins near the ends are not pulled down by the missing bins beyond them.
+
+    Anvi'o uses this function to find the peaks of read identity histograms (see `ReadIdentityBins.get_histogram_peak`),
+    and to smooth the histograms it shows on the inspect page of the interactive interface (see
+    `get_identity_histograms_for_split` in bottleroutes.py) and in the HTML output of anvi-summarize, so
+    the peaks that anvi'o reports always match the ones users see.
+
+    Parameters
+    ==========
+    histogram : 1D numpy array
+        The number of reads in each bin.
+    sigma : float, 1
+        The standard deviation of the kernel, in bins.
+
+    Returns
+    =======
+    smoothed : 1D numpy array of floats
+    """
+
+    if sigma <= 0:
+        raise ConfigError(f"smooth_identity_histogram :: sigma must be positive, but it is {sigma}.")
+
+    radius = int(np.ceil(3 * sigma))
+    offsets = np.arange(-radius, radius + 1)
+    kernel = np.exp(-offsets ** 2 / (2 * sigma ** 2))
+
+    # the 'full' convolution is (radius) bins longer than the histogram on each side, and trimming those
+    # keeps the output aligned with the histogram, however short it is
+    totals = np.convolve(histogram, kernel, mode='full')[radius:radius + len(histogram)]
+    weights = np.convolve(np.ones(len(histogram)), kernel, mode='full')[radius:radius + len(histogram)]
+
+    return totals / weights
 
 
 class PairedEndTemplateDist:

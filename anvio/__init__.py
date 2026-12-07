@@ -4567,6 +4567,17 @@ D = {
                      "set to 0, so discov collapses to detection squared. Set this to 0 to always compute S and E. The "
                      "default is '%(default)s'."}
     ),
+    'discov-threshold': (
+            ['--discov-threshold'],
+            {'default': constants.discov_default_presence_threshold,
+             'type': float,
+             'metavar': 'FLOAT',
+             'help': "The minimum discov score for a genome (or bin) to be considered present in a sample. Anvi'o uses "
+                     "discov, together with the peak of the read identity histogram, to interpret what is in a sample "
+                     "(e.g., whether a population that is closely related to the reference is present). This interpretation "
+                     "is only reported for genomes and bins, not individual contigs. The threshold should be a value in the "
+                     "range [0,1]. The default is '%(default)s'."}
+    ),
     'gen-window-level-output': (
             ['--gen-window-level-output'],
             {'default': False,

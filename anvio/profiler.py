@@ -409,6 +409,7 @@ class BAMProfilerQuick:
         self.alpha = A('alpha')
         self.discov_formula = A('discov_formula')
         self.discov_min_reads = A('discov_min_reads') if A('discov_min_reads') is not None else constants.discov_default_min_reads
+        self.discov_threshold = A('discov_threshold') if A('discov_threshold') is not None else constants.discov_default_presence_threshold
         self.gen_window_level_output = A('gen_window_level_output')
         self.window_output_file_path = None
         if self.gen_window_level_output and self.output_file_path:
@@ -432,6 +433,8 @@ class BAMProfilerQuick:
             self.run.info('Discov alpha value', self.alpha)
             self.run.info('Discov formula', self.discov_formula)
             self.run.info('Minimum number of mapped reads for full discov calculation', self.discov_min_reads)
+            if self.collection_txt_path:
+                self.run.info('Discov threshold for presence', self.discov_threshold)
         if self.gen_window_level_output:
             self.run.info('Window-level output', self.window_output_file_path)
 
@@ -517,7 +520,7 @@ class BAMProfilerQuick:
         if not self.report_minimal and not self.gene_level_stats:
             utils.validate_discov_params(self.window_length, self.window_length_as_percentage,
                                          self.min_window_length, self.max_window_length, self.alpha, self.discov_formula,
-                                         self.discov_min_reads, require_window_param=True)
+                                         self.discov_min_reads, require_window_param=True, presence_threshold=self.discov_threshold)
 
         if self.gen_window_level_output:
             if self.gene_level_stats:
@@ -739,10 +742,13 @@ class BAMProfilerQuick:
         reporting_genes = self.gene_level_stats and not reporting_bins
 
         # read identity histograms are computed for each BAM file whose reads carry the information needed to
-        # determine their percent identity. we learn this before starting the progress bar, so warnings about
-        # BAM files without it can be displayed properly. histograms are not reported (yet), but they are
-        # available in the coverage objects of contigs (see `_get_contig_coverage`)
-        self.compute_identity_histograms_per_bam_file = self.get_identity_histogram_eligibility_of_bam_files()
+        # determine their percent identity, but only for full reports of contigs or bins, since those are the
+        # only outputs that include their peaks. we learn this before starting the progress bar, so warnings
+        # about BAM files without it can be displayed properly
+        if not self.report_minimal and not self.gene_level_stats:
+            self.compute_identity_histograms_per_bam_file = self.get_identity_histogram_eligibility_of_bam_files()
+        else:
+            self.compute_identity_histograms_per_bam_file = dict([(p, False) for p in self.bam_file_paths])
 
         self.progress.new("Bleep bloop", progress_total_items=total_num_items)
         self.progress.update('...')
@@ -801,9 +807,10 @@ class BAMProfilerQuick:
             self.run.warning(f"Anvi'o can't determine the percent identity of many of the reads in "
                              f"{pp(len(bam_files_without_identity))} of your {pp(len(self.bam_file_paths))} BAM files, "
                              f"since they lack MD or NM tags (and their CIGAR strings don't use the '=' and 'X' "
-                             f"operations instead of 'M'). This does not affect any of the numbers reported by this "
-                             f"program, but anvi'o will not compute histograms of read percent identities for these "
-                             f"BAM files: {', '.join(bam_files_without_identity)}.", header="NO READ IDENTITY HISTOGRAMS")
+                             f"operations instead of 'M'). This does not affect any of the other numbers reported by "
+                             f"this program, but anvi'o will not compute histograms of read percent identities for these "
+                             f"BAM files, so their `read_identity_peak` and `fraction_of_reads_near_peak` values will be "
+                             f"NA: {', '.join(bam_files_without_identity)}.", header="NO READ IDENTITY HISTOGRAMS")
 
         return eligibility
 
@@ -813,7 +820,7 @@ class BAMProfilerQuick:
             if self.report_minimal:
                 return ['bin', 'sample', 'length', 'gc_content', 'num_mapped_reads', 'detection', 'mean_cov']
             else:
-                return ['bin', 'sample', 'length', 'gc_content', 'num_mapped_reads', 'detection', 'mean_cov', 'q2q3_cov', 'median_cov', 'min_cov', 'max_cov', 'std_cov', 'num_windows', 'actual_prop_windows_covered', 'expected_prop_windows_covered', 'normalized_spread', 'window_depth_evenness', 'spread_evenness_score', 'discov']
+                return ['bin', 'sample', 'length', 'gc_content', 'num_mapped_reads', 'detection', 'mean_cov', 'q2q3_cov', 'median_cov', 'min_cov', 'max_cov', 'std_cov', 'num_windows', 'actual_prop_windows_covered', 'expected_prop_windows_covered', 'normalized_spread', 'window_depth_evenness', 'spread_evenness_score', 'discov', 'read_identity_peak', 'fraction_of_reads_near_peak', 'discov_interpretation']
 
         elif reporting_genes:
             if self.report_minimal:
@@ -825,7 +832,7 @@ class BAMProfilerQuick:
             if self.report_minimal:
                 return ['contig', 'sample', 'length', 'gc_content', 'num_mapped_reads', 'detection', 'mean_cov']
             else:
-                return ['contig', 'sample', 'length', 'gc_content', 'num_mapped_reads', 'detection', 'mean_cov', 'q2q3_cov', 'median_cov', 'min_cov', 'max_cov', 'std_cov', 'num_windows', 'actual_prop_windows_covered', 'expected_prop_windows_covered', 'normalized_spread', 'window_depth_evenness', 'spread_evenness_score', 'discov']
+                return ['contig', 'sample', 'length', 'gc_content', 'num_mapped_reads', 'detection', 'mean_cov', 'q2q3_cov', 'median_cov', 'min_cov', 'max_cov', 'std_cov', 'num_windows', 'actual_prop_windows_covered', 'expected_prop_windows_covered', 'normalized_spread', 'window_depth_evenness', 'spread_evenness_score', 'discov', 'read_identity_peak', 'fraction_of_reads_near_peak']
 
         raise ConfigError("This function reached a point it should have never :(")
 
@@ -845,6 +852,10 @@ class BAMProfilerQuick:
             cursor = 0
             contig_boundaries = []  # list of (offset, contig_name) for window position translation
 
+            # read identity histograms of all contigs in the bin are added up
+            bin_identity_histogram = np.zeros(bamops.READ_IDENTITY_BINS.num_bins, dtype=np.int64) if self.compute_identity_histograms else None
+            bin_num_below_min_identity = 0
+
             for contig_name in bin_data['contigs']:
                 contigs_processed += 1
                 mem_usage, mem_diff = self._update_progress(mem_tracker, mem_usage, mem_diff, bam_index, contigs_processed, num_contigs, total_num_bam_files)
@@ -854,6 +865,10 @@ class BAMProfilerQuick:
                     continue
 
                 bin_num_reads += coverage_obj.num_reads
+
+                if self.compute_identity_histograms:
+                    bin_identity_histogram += coverage_obj.identity_histograms[0]
+                    bin_num_below_min_identity += int(coverage_obj.num_below_min_identity[0])
 
                 # this part of the code could be written in a much more easy-to-read fashion. but it is the
                 # way it is just to achieve maximum memory use efficiency .. especially in minimal mode.
@@ -890,7 +905,8 @@ class BAMProfilerQuick:
 
             combined_coverage = combined_coverage[:cursor]
 
-            self._write_bin_stats(output, bin_name, bam_file_name, bin_data, combined_coverage, bin_num_reads, window_output=window_output, contig_boundaries=contig_boundaries)
+            self._write_bin_stats(output, bin_name, bam_file_name, bin_data, combined_coverage, bin_num_reads, window_output=window_output,
+                                  contig_boundaries=contig_boundaries, identity_histogram=bin_identity_histogram, num_below_min_identity=bin_num_below_min_identity)
 
         return mem_usage, mem_diff
 
@@ -957,7 +973,7 @@ class BAMProfilerQuick:
         return coverage_obj
 
 
-    def _write_bin_stats(self, output, bin_name, bam_file_name, bin_data, coverage_array, num_reads, window_output=None, contig_boundaries=None):
+    def _write_bin_stats(self, output, bin_name, bam_file_name, bin_data, coverage_array, num_reads, window_output=None, contig_boundaries=None, identity_histogram=None, num_below_min_identity=0):
         if self.report_minimal:
             mean = np.mean(coverage_array)
             detection = np.sum(coverage_array > 0) / len(coverage_array)
@@ -967,6 +983,10 @@ class BAMProfilerQuick:
                         discov_window_percentage = self.window_length_as_percentage, discov_min_window_len = self.min_window_length,
                         discov_max_window_len = self.max_window_length, discov_alpha=self.alpha, discov_formula=self.discov_formula,
                         discov_min_reads=self.discov_min_reads, return_window_info=window_output is not None, num_reads=num_reads, report_discov=True)
+            discov = f"{C.discov:.4}"
+            read_identity_peak, fraction_of_reads_near_peak = bamops.READ_IDENTITY_BINS.get_histogram_peak_for_output(identity_histogram, num_below_min_identity)
+            # genome-level interpretation of the discov score and read identity peak (see utils.get_discov_interpretation)
+            _, discov_interpretation = utils.get_discov_interpretation(discov, self.discov_threshold, read_identity_peak, fraction_of_reads_near_peak)
             output.write(f"{bin_name}\t"
                          f"{bam_file_name}\t"
                          f"{bin_data['length']}\t"
@@ -985,7 +1005,10 @@ class BAMProfilerQuick:
                          f"{C.spread_norm:.4}\t"
                          f"{C.window_depth_evenness:.4}\t"
                          f"{C.spread_evenness_score:.4}\t"
-                         f"{C.discov:.4}\n")
+                         f"{discov}\t"
+                         f"{read_identity_peak}\t"
+                         f"{fraction_of_reads_near_peak}\t"
+                         f"{discov_interpretation}\n")
             if window_output:
                 self._write_window_rows(window_output, bam_file_name, C.windows, bin_name=bin_name, contig_boundaries=contig_boundaries)
 
@@ -1016,6 +1039,10 @@ class BAMProfilerQuick:
                         discov_window_percentage = self.window_length_as_percentage, discov_min_window_len = self.min_window_length,
                         discov_max_window_len = self.max_window_length, discov_alpha=self.alpha, discov_formula=self.discov_formula,
                         discov_min_reads=self.discov_min_reads, return_window_info=window_output is not None, num_reads=coverage_obj.num_reads, report_discov=True)
+            if self.compute_identity_histograms:
+                read_identity_peak, fraction_of_reads_near_peak = bamops.READ_IDENTITY_BINS.get_histogram_peak_for_output(coverage_obj.identity_histograms[0], coverage_obj.num_below_min_identity[0])
+            else:
+                read_identity_peak, fraction_of_reads_near_peak = 'NA', 'NA'
             output.write(f"{contig_name}\t"
                          f"{bam_file_name}\t"
                          f"{self.contigs_basic_info[contig_name]['length']}\t"
@@ -1034,7 +1061,9 @@ class BAMProfilerQuick:
                          f"{C.spread_norm:.4}\t"
                          f"{C.window_depth_evenness:.4}\t"
                          f"{C.spread_evenness_score:.4}\t"
-                         f"{C.discov:.4}\n")
+                         f"{C.discov:.4}\t"
+                         f"{read_identity_peak}\t"
+                         f"{fraction_of_reads_near_peak}\n")
             if window_output:
                 self._write_window_rows(window_output, bam_file_name, C.windows, contig_name=contig_name)
 

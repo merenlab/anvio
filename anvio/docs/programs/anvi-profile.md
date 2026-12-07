@@ -65,6 +65,8 @@ Only the reads that are used for profiling are counted in these histograms, so r
 
 When you merge single profiles with %(anvi-merge)s, the merged %(profile-db)s will include read identity histograms only if all of the single profiles have them.
 
+%(anvi-summarize)s uses these histograms to report the peak read identity of each bin alongside its discov score (with `--report-discov`), which can help you tell how closely related the population in a sample is to the bin (see %(discov-stats)s).
+
 ## Analysis Parameters
 
 Changing these will affect the way that your sequences are analyzed.

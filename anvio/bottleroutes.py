@@ -37,6 +37,7 @@ import multiprocess as multiprocessing
 import anvio
 import anvio.dbops as dbops
 import anvio.utils as utils
+import anvio.bamops as bamops
 import anvio.drivers as drivers
 import anvio.terminal as terminal
 import anvio.constants as constants
@@ -680,8 +681,9 @@ class BottleApplication(Bottle):
         (identity_histograms, unavailable_reason) : tuple
             If histograms are available, `identity_histograms` is a dict with the lower limits of the bins, the
             min percent identity used during profiling (if any), and for each layer (in the same order as
-            `layers`) the histogram counts and the number of reads below the first bin, and `unavailable_reason`
-            is None. Otherwise, `identity_histograms` is None, and `unavailable_reason` is a message for the user
+            `layers`) the histogram counts, the smoothed histogram counts (see `bamops.smooth_identity_histogram`,
+            which is also what anvi'o uses to find the peaks of these histograms), and the number of reads below
+            the first bin, and `unavailable_reason` is None. Otherwise, `identity_histograms` is None, and `unavailable_reason` is a message for the user
             that explains why the histograms are not available.
         """
 
@@ -713,6 +715,7 @@ class BottleApplication(Bottle):
                 'bin_width': bins.bin_width,
                 'min_percent_identity': min_percent_identity if isinstance(min_percent_identity, float) else None,
                 'histograms': [histograms[layer][1].tolist() for layer in layers],
+                'smoothed_histograms': [bamops.smooth_identity_histogram(histograms[layer][1]).tolist() for layer in layers],
                 'num_below_min': [int(histograms[layer][0]) for layer in layers]}, None
 
 

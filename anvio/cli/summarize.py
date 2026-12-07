@@ -138,6 +138,7 @@ def get_args():
     groupG.add_argument(*anvio.A('alpha'), **anvio.K('alpha'))
     groupG.add_argument(*anvio.A('discov-formula'), **anvio.K('discov-formula'))
     groupG.add_argument(*anvio.A('discov-min-reads'), **anvio.K('discov-min-reads'))
+    groupG.add_argument(*anvio.A('discov-threshold'), **anvio.K('discov-threshold'))
 
     groupD.add_argument(
         *anvio.A('report-DNA-sequences'),

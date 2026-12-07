@@ -876,25 +876,6 @@ function showIdentityHistograms() {
   return Boolean(state['show_identity_histograms'] && identity_histograms);
 }
 
-function smoothIdentityHistogram(values, sigma) {
-  /* Smooths histogram counts with a Gaussian kernel (sigma is in bins). Weights are renormalized at the
-     edges, so bins near the ends are not pulled down by the missing bins beyond them. With short reads,
-     percent identities can only take a few discrete values (e.g., 99%, 98%, ... for 100 bp reads), which
-     leaves some bins systematically empty and makes bars look jittery, which this evens out. */
-  var radius = Math.ceil(3 * sigma);
-  var smoothed = [];
-  for (var i = 0; i < values.length; i++) {
-    var total = 0, weights = 0;
-    for (var j = Math.max(0, i - radius); j <= Math.min(values.length - 1, i + radius); j++) {
-      var w = Math.exp(-((i - j) * (i - j)) / (2 * sigma * sigma));
-      total += w * values[j];
-      weights += w;
-    }
-    smoothed.push(total / weights);
-  }
-  return smoothed;
-}
-
 function getIdentityHistogramPanelWidth() {
   // the width of the bars area of each histogram, scaled with the screen but kept readable
   return Math.round(Math.max(110, Math.min(180, VIEWER_WIDTH * 0.1)));
@@ -1891,6 +1872,7 @@ function createCharts(state){
                         competing_nucleotides: competing_nucleotides[layer_index],
                         indels: indels[layer_index],
                         identity_histogram: showIdentityHistograms() ? {'counts': identity_histograms['histograms'][layer_index],
+                                                                        'smoothed_counts': identity_histograms['smoothed_histograms'][layer_index],
                                                                         'num_below_min': identity_histograms['num_below_min'][layer_index]} : null,
                         identity_histogram_width: histogram_panel_width,
                         gc_content: gc_content_array,
@@ -2534,9 +2516,13 @@ Chart.prototype.drawIdentityHistogram = function() {
             data.push({'slot': 2 + i, 'count': counts[i], 'label': label, 'below_min': false});
         }
 
-        // when smoothing, bins (but not the '<min' bar) are shown as an area of smoothed fractions
+        // when smoothing, bins (but not the '<min' bar) are shown as an area of smoothed fractions. with short
+        // reads, percent identities can only take a few discrete values, which leaves some bins systematically
+        // empty and makes bars look jittery, which smoothing evens out. the smoothed counts come from the server,
+        // which smooths them with `smooth_identity_histogram` in anvio/bamops.py, the same function anvi'o uses
+        // to find the peaks of these histograms (e.g., for anvi-profile-blitz and anvi-summarize)
         var smooth = Boolean(state['smooth_identity_histograms']);
-        var smoothed_fractions = smooth ? smoothIdentityHistogram(counts, 1).map(function(c) { return c / total_reads; }) : null;
+        var smoothed_fractions = smooth ? this.identity_histogram['smoothed_counts'].map(function(c) { return c / total_reads; }) : null;
 
         var max_fraction = smooth ? Math.max(num_below_min / total_reads, d3.max(smoothed_fractions))
                                   : d3.max(data, function(d) { return d.count / total_reads; });

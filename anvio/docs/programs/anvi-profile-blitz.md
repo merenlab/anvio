@@ -152,6 +152,22 @@ In genome mode, the contigs of a bin are concatenated before being divided into 
 
 Note that computing discov is not compatible with `--gene-mode` or `--report-minimal`.
 
+## Read identity peaks and discov interpretation
+
+Along with discov, %(anvi-profile-blitz)s reports the peak of the histogram of the percent identity of reads mapped to each contig or genome (`read_identity_peak`), and the fraction of reads near that peak (`fraction_of_reads_near_peak`). In genome mode (i.e., with `--collection-txt`), it also reports a `discov_interpretation`, which explains what the discov score and the peak together suggest about the sample, such as whether a population that is closely related to the genome is present. See %(discov-stats)s for how these values are computed and how to interpret them.
+
+You can set the minimum discov score for a genome to be considered present in a sample for the interpretation with `--discov-threshold` (default: 0.6):
+
+{{ codestart }}
+anvi-profile-blitz %(bam-file)s \
+                   -c %(contigs-db)s \
+                   -C %(collection-txt)s \
+                   -o OUTPUT.txt \
+                   --discov-threshold 0.7
+{{ codestop }}
+
+Computing the percent identity of reads requires reads with `MD` or `NM` tags (or CIGAR strings that use `=` and `X` instead of `M`), which most read aligners add by default. %(anvi-profile-blitz)s checks a sample of reads from each %(bam-file)s, and if too many of them lack this information, it will warn you and report NA for the read identity values of that sample. Just like discov, these values are not reported with `--gene-mode` or `--report-minimal`.
+
 ## Performance
 
 The memory use will be correlated linaerly with the size of the %(contigs-db)s, but once everything is loaded, the memory usage will not increase substantially over time.
