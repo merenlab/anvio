@@ -88,6 +88,10 @@ This requires access to the auxiliary data file (`AUXILIARY-DATA.db`) in the sam
 
 Both files report the length of each sequence, the number of reads mapping to it (`num_reads`), the number of windows, the observed and expected proportion of covered windows, the normalized spread (_S_), the window depth evenness (_E_), the spread-evenness score (_C_), and the discov score (`discov`).
 
+They also report the peak of the histogram of the percent identity of reads mapped to each bin or contig (`read_identity_peak`) and the fraction of reads near that peak (`fraction_of_reads_near_peak`). `discov_bins.txt` additionally includes a `discov_interpretation` column, which explains what the discov score and the peak together suggest about each sample, such as whether a population that is closely related to the bin is present. These values are computed from the read identity histograms that %(anvi-profile)s stores in the auxiliary data file. If the auxiliary data file has no read identity histograms (e.g., because the reads in the BAM files lacked the necessary tags), the read identity values are NA, and anvi'o will warn you. See %(discov-stats)s for how these values are computed and how to interpret them.
+
+When read identity histograms are available, the HTML output of %(anvi-summarize)s also includes a 'Read identity' column in the bins table. Its buttons open a window with a plot of the smoothed read identity histogram of the bin in each sample, along with a short explanation of the discov interpretation for that sample.
+
 You can adjust how discov is computed using the following parameters. When neither `--window-length` nor `--window-length-as-percentage` is specified, anvi'o applies context-sensitive defaults: a fixed 10,000 bp window for bins, and a percentage-based window (1%% of contig length, minimum 300 bp, maximum 10,000 bp) for individual contigs. If you specify window length parameters, they apply to both bins and contigs.
 
 **Window sizing**
@@ -107,6 +111,10 @@ The final score is discov = min(1, C + D^2), where D is detection.
 **Sequences with few mapped reads**
 
 * `--discov-min-reads INT` — minimum number of reads mapping to a bin or contig for S and E to be computed. Below this threshold, normalized S and E are set to 0, so discov = D^2 (default: 20). This default was set using genome-level scores, and may be too high for contig-level scores (see %(discov-stats)s)
+
+**Interpreting discov**
+
+* `--discov-threshold FLOAT` — minimum discov score for a bin to be considered present in a sample, which is used for the `discov_interpretation` column and in the HTML output (default: 0.6)
 
 {:.notice}
 Discov values computed by %(anvi-summarize)s and %(anvi-profile-blitz)s on the same data should be identical, with one exception: the auxiliary data file caps per-nucleotide coverage at 65,535X, so the values can differ slightly for sequences with extremely high coverage. See %(discov-stats)s for details.
