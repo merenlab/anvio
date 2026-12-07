@@ -1617,13 +1617,13 @@ class ProfileSummarizer(DatabasesMetaclass, SummarizerSuperClass):
             split_coverages = {}
             split_identity_histograms = {}
             failed_contigs = set()
+            # we keep track of contigs for which read identity histograms could not be retrieved. unlike failed_contigs, these
+            # still get discov values, but their read identity values (and those of their bin) are NA
+            contigs_without_identity_histograms = set()
             for contig_name in sorted_contigs:
                 for split_name in splits_by_contig[contig_name]:
                     try:
                         split_coverages[split_name] = self.split_coverage_values.get(split_name)
-                        if identity_histogram_bins:
-                            # {sample_name: (num_below_min, histogram)}
-                            split_identity_histograms[split_name] = self.split_coverage_values.get_identity_histograms(split_name)
                     except Exception as e:
                         self.progress.reset()
                         self.run.warning(f"Anvi'o failed to retrieve the coverage arrays for split '{split_name}' "
@@ -1635,6 +1635,20 @@ class ProfileSummarizer(DatabasesMetaclass, SummarizerSuperClass):
                                          f"be symptomatic of a more serious issue affecting your data.")
                         failed_contigs.add(contig_name)
                         break  # no need to fetch remaining splits for this contig
+
+                    if identity_histogram_bins and contig_name not in contigs_without_identity_histograms:
+                        try:
+                            # {sample_name: (num_below_min, histogram)}
+                            split_identity_histograms[split_name] = self.split_coverage_values.get_identity_histograms(split_name)
+                        except Exception as e:
+                            self.progress.reset()
+                            self.run.warning(f"Anvi'o failed to retrieve the read identity histograms for split '{split_name}' "
+                                             f"in contig '{contig_name}' (bin '{bin_id}') from the auxiliary DB. Here is the "
+                                             f"error, in case it means anything to you: {e}.\n"
+                                             f"Discov values are not affected, but the `read_identity_peak` and "
+                                             f"`fraction_of_reads_near_peak` values of this contig and of the bin it belongs "
+                                             f"to will be NA, and the bin will not have read identity histograms in the HTML output.")
+                            contigs_without_identity_histograms.add(contig_name)
 
             for sample_name in self.p_meta['samples']:
                 # assemble per-contig arrays from the cached per-split coverage dicts, and per-contig number of reads
@@ -1650,7 +1664,7 @@ class ProfileSummarizer(DatabasesMetaclass, SummarizerSuperClass):
                     contig_arrays[contig_name] = numpy.concatenate(arrays)
                     contig_num_reads[contig_name] = sum([self.num_reads_per_split[split_name][sample_name] for split_name in splits_by_contig[contig_name]])
 
-                    if identity_histogram_bins:
+                    if identity_histogram_bins and contig_name not in contigs_without_identity_histograms:
                         histogram = numpy.zeros(identity_histogram_bins.num_bins, dtype=numpy.int64)
                         num_below_min = 0
                         for split_name in splits_by_contig[contig_name]:
@@ -1676,7 +1690,7 @@ class ProfileSummarizer(DatabasesMetaclass, SummarizerSuperClass):
                                                   num_reads=contig_num_reads[contig_name],
                                                   report_discov=True)
 
-                    if identity_histogram_bins:
+                    if contig_name in contig_identity_histograms:
                         read_identity_peak, fraction_of_reads_near_peak = identity_histogram_bins.get_histogram_peak_for_output(*contig_identity_histograms[contig_name])
                     else:
                         read_identity_peak, fraction_of_reads_near_peak = 'NA', 'NA'
@@ -1713,7 +1727,9 @@ class ProfileSummarizer(DatabasesMetaclass, SummarizerSuperClass):
                                               num_reads=sum(contig_num_reads.values()),
                                               report_discov=True)
 
-                if identity_histogram_bins:
+                # the bin only gets read identity values if the histograms of all of its contigs are available
+                bin_has_identity_histograms = identity_histogram_bins is not None and not contigs_without_identity_histograms
+                if bin_has_identity_histograms:
                     bin_histogram = sum(contig_identity_histograms[c][0] for c in contig_identity_histograms)
                     bin_num_below_min = sum(contig_identity_histograms[c][1] for c in contig_identity_histograms)
                     read_identity_peak, fraction_of_reads_near_peak = identity_histogram_bins.get_histogram_peak_for_output(bin_histogram, bin_num_below_min)
@@ -1725,7 +1741,7 @@ class ProfileSummarizer(DatabasesMetaclass, SummarizerSuperClass):
                 present, discov_interpretation = utils.get_discov_interpretation(discov, self.discov_threshold, read_identity_peak, fraction_of_reads_near_peak)
 
                 # we keep these for the HTML output
-                if identity_histogram_bins:
+                if bin_has_identity_histograms:
                     if bin_id not in self.bin_identity_histograms:
                         self.bin_identity_histograms[bin_id] = {}
                     self.bin_identity_histograms[bin_id][sample_name] = {'histogram': bin_histogram,
