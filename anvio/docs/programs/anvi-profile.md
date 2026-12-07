@@ -4,10 +4,9 @@ Once you have a %(single-profile-db)s, you can run programs like %(anvi-cluster-
 
 In short, this program runs various analyses on the contigs in your %(contigs-db)s and how they relate to the sample information stored in the %(bam-file)s you provided. It then stores this information into a %(single-profile-db)s. Specifically, this program calculates
 * coverage per nucleotide position (if you're unsure what coverage refers to, check out [this page](http://merenlab.org/vocabulary/#coverage)), which gets stored in an accompanying auxiliary database (`AUXILIARY-DATA.db`)
-)
 * single-nucleotide, single-codon, and single-amino acid variants (You can find all of those terms on the vocab page linked above, as well as a more detailed explaination [here](http://merenlab.org/2015/07/20/analyzing-variability/#an-intro-to-single-nucleotidecodonamino-acid-variation))
 * structural variants such as insertions or deletions
-* histograms of the percent identity of reads to the reference, for each split (see [below](#read-identity-histograms)). These also gets stored in the auxiliary database.
+* histograms of the percent identity of reads to the reference, for each split (see [below](#read-identity-histograms)). These also get stored in the auxiliary database.
 
 ## Basic Usage
 
