@@ -2463,6 +2463,8 @@ def get_read_identity_counts(read):
                 return None, None
 
             num_mismatches = count_mismatches_in_MD_comparing_bases(md, read.cigartuples, read.query_sequence)
+            if num_mismatches is None:
+                return None, None
         else:
             num_mismatches = count_mismatches_in_MD(md)
     elif read.has_tag('NM'):
@@ -2518,6 +2520,9 @@ def count_mismatches_in_MD_comparing_bases(md, cigartuples, query_sequence):
     This is the slow version of `count_mismatches_in_MD`, needed only when the MD tag includes ambiguous
     reference bases (e.g., N or IUPAC codes) that may be identical to the read base. To find the read
     base for each MD mismatch, the n-th aligned position is located in the read via the CIGAR string.
+
+    Returns None if the MD tag is inconsistent with the CIGAR string or the read sequence (i.e., an MD
+    mismatch falls beyond the aligned positions of the CIGAR string, or beyond the end of the read).
     """
 
     # first we identify position indices where the read (query) aligns to the ref so that we can look them up later
@@ -2544,11 +2549,21 @@ def count_mismatches_in_MD_comparing_bases(md, cigartuples, query_sequence):
         elif deleted_bases:
             continue
         else:
-            while aligned_blocks[block_index][1] <= aligned_pos:
+            while block_index < len(aligned_blocks) and aligned_blocks[block_index][1] <= aligned_pos:
                 block_index += 1
 
+            # the MD tag describes more aligned positions than the CIGAR string has
+            if block_index == len(aligned_blocks):
+                return None
+
             block_start, _, block_read_pos = aligned_blocks[block_index]
-            if query_sequence[block_read_pos + aligned_pos - block_start] != reference_base:
+            read_index = block_read_pos + aligned_pos - block_start
+
+            # the CIGAR string describes more read bases than the read sequence has
+            if read_index >= len(query_sequence):
+                return None
+
+            if query_sequence[read_index] != reference_base:
                 num_mismatches += 1
 
             aligned_pos += 1
