@@ -19,6 +19,9 @@ from anvio.metabolism.context import KeggContext
 from anvio.metabolism.modulesdb import ModulesDatabase
 
 
+BITSCORE_LOG_HEADERS = ['gene_callers_id', 'ko', 'function', 'hmm_source', 'annotation_method', 'score_type',
+                        'threshold', 'bit_score', 'domain_bit_score', 'e_value', 'domain_e_value']
+
 
 class AnnotationWorker(multiprocessing.Process):
     """Worker process that annotates one FASTA partition end-to-end.
@@ -77,14 +80,16 @@ class AnnotationWorker(multiprocessing.Process):
         Workers close (but do not unlink) the segment — only the main process unlinks.
         """
         from multiprocessing.shared_memory import SharedMemory
-        from multiprocessing import resource_tracker, get_start_method
+        from multiprocessing import resource_tracker
 
         shm = SharedMemory(name=self.shared_data_shm_name, create=False)
         # With 'fork', all workers share the parent's resource tracker (RT) pipe; we don't unregister here because that
         # would remove the main process's entry and cause its unlink() to KeyError in the resource tracker.
         # With 'spawn', each worker has its own RT and must unregister to prevent it from calling
         # shm_unlink when the worker exits.
-        if get_start_method() != 'fork':
+        # The start method must come from `multiprocess` (which launches the workers), not the stdlib `multiprocessing`
+        # (which provides SharedMemory), because their defaults differ on macOS: fork vs spawn.
+        if multiprocessing.get_start_method() != 'fork':
             resource_tracker.unregister('/' + shm.name, 'shared_memory')
         bundle = pickle.loads(bytes(shm.buf[:self.shared_data_size]))
         shm._name = None  # prevent close() from calling unregister a second time
@@ -193,7 +198,8 @@ class AnnotationWorker(multiprocessing.Process):
 
     def _parse_hits(self, hits_dict, hits_label, next_key,
                     functions_dict, kegg_module_names_dict, kegg_module_classes_dict,
-                    kegg_brite_categorizations_dict, gcids_to_hits_dict, gcids_to_functions_dict):
+                    kegg_brite_categorizations_dict, gcids_to_hits_dict, gcids_to_functions_dict,
+                    annotated_hits_dict):
         """Apply bitscore threshold filtering to a set of HMM hits and populate annotation dicts.
 
         Each hit whose bitscore meets the KOfam-defined threshold is stored in
@@ -226,6 +232,9 @@ class AnnotationWorker(multiprocessing.Process):
         gcids_to_functions_dict : dict
             Maps gene_callers_id → [annotation key, ...] for genes that passed
             filtering; updated in-place.
+        annotated_hits_dict : dict
+            Maps (hits_label, hit_key) → annotation method ('threshold' or 'keep_all_hits')
+            for every hit that became an annotation; updated in-place for the bitscore log.
 
         Returns
         =======
@@ -282,7 +291,7 @@ class AnnotationWorker(multiprocessing.Process):
                     'source': 'KOfam',
                     'accession': knum,
                     'function': self._get_kofam_annotation(knum),
-                    'e_value': hmm_hit['e_value'],
+                    'e_value': hmm_hit['domain_e_value'] if score_type == 'domain' else hmm_hit['e_value'],
                 }
                 if gcid not in gcids_to_functions_dict:
                     gcids_to_functions_dict[gcid] = [counter]
@@ -293,6 +302,7 @@ class AnnotationWorker(multiprocessing.Process):
                     brite_entry = self._build_brite_entry(knum, gcid)
                     if brite_entry:
                         kegg_brite_categorizations_dict[counter] = brite_entry
+                annotated_hits_dict[(hits_label, hit_key)] = 'threshold' if keep else 'keep_all_hits'
                 counter += 1
             else:
                 num_removed += 1
@@ -302,7 +312,8 @@ class AnnotationWorker(multiprocessing.Process):
 
     def _apply_heuristic(self, gcids_list, super_hits_dict, next_key,
                          functions_dict, kegg_module_names_dict, kegg_module_classes_dict,
-                         kegg_brite_categorizations_dict, gcids_to_hits_dict, gcids_to_functions_dict):
+                         kegg_brite_categorizations_dict, gcids_to_hits_dict, gcids_to_functions_dict,
+                         annotated_hits_dict):
         """Annotate unannotated genes using a relaxed bitscore heuristic.
 
         For each gene that received no annotation from threshold filtering, considers
@@ -332,6 +343,9 @@ class AnnotationWorker(multiprocessing.Process):
         gcids_to_functions_dict : dict
             Maps gene_callers_id → [annotation key, ...]; genes already present
             here were annotated by threshold filtering and are skipped.
+        annotated_hits_dict : dict
+            Maps (hits_label, hit_key) → annotation method; each hit chosen by the
+            heuristic is added with the method 'heuristic'. Updated in-place.
 
         Returns
         =======
@@ -392,7 +406,7 @@ class AnnotationWorker(multiprocessing.Process):
                     'source': 'KOfam',
                     'accession': best_knum,
                     'function': self._get_kofam_annotation(best_knum),
-                    'e_value': super_hits_dict[best_hit_label][best_hit_key]['e_value'],
+                    'e_value': best_e_value,
                 }
                 gcids_to_functions_dict[gcid] = [next_key]
                 self._add_module_entries(best_knum, gcid, next_key, kegg_module_names_dict, kegg_module_classes_dict)
@@ -400,12 +414,50 @@ class AnnotationWorker(multiprocessing.Process):
                     brite_entry = self._build_brite_entry(best_knum, gcid)
                     if brite_entry:
                         kegg_brite_categorizations_dict[next_key] = brite_entry
+                annotated_hits_dict[(best_hit_label, best_hit_key)] = 'heuristic'
                 if best_hit_label == "No-threshold KO":
                     num_stray_added += 1
                 next_key += 1
                 num_added += 1
 
         return next_key, num_added, num_stray_added
+
+
+    def _build_bitscore_log_dict(self, super_hits_dict, annotated_hits_dict):
+        """Build the rows of the bitscore log, one for each HMM hit that became an annotation.
+
+        Parameters
+        ==========
+        super_hits_dict : dict
+            Maps label → raw hits dict as returned by the HMM parser.
+        annotated_hits_dict : dict
+            Maps (hits_label, hit_key) → annotation method, as filled by _parse_hits
+            and _apply_heuristic.
+
+        Returns
+        =======
+        bitscore_log_dict : dict
+            Rows of the bitscore log keyed by integer, with the columns in BITSCORE_LOG_HEADERS.
+        """
+
+        bitscore_log_dict = {}
+        for i, ((hits_label, hit_key), annotation_method) in enumerate(annotated_hits_dict.items()):
+            hit = super_hits_dict[hits_label][hit_key]
+            knum = hit['gene_name']
+            ko_info = self.ko_dict[knum] if knum in self.ko_dict else self.stray_ko_dict[knum]
+            bitscore_log_dict[i] = {'gene_callers_id': hit['gene_callers_id'],
+                                    'ko': knum,
+                                    'function': self._get_kofam_annotation(knum),
+                                    'hmm_source': 'KOfam' if hits_label == 'KOfam' else 'nt-KO',
+                                    'annotation_method': annotation_method,
+                                    'score_type': ko_info['score_type'],
+                                    'threshold': ko_info['threshold'],
+                                    'bit_score': hit['bit_score'],
+                                    'domain_bit_score': hit['domain_bit_score'],
+                                    'e_value': hit['e_value'],
+                                    'domain_e_value': hit['domain_e_value']}
+
+        return bitscore_log_dict
 
 
     def run(self):
@@ -463,6 +515,7 @@ class AnnotationWorker(multiprocessing.Process):
             gcids_to_hits_dict = {}
             gcids_to_functions_dict = {}
             super_hits_dict = {}
+            annotated_hits_dict = {}
             next_key = 0
             num_weak_removed = 0
 
@@ -475,7 +528,8 @@ class AnnotationWorker(multiprocessing.Process):
                 next_key, removed = self._parse_hits(
                     search_results_dict, 'KOfam', next_key,
                     functions_dict, kegg_module_names_dict, kegg_module_classes_dict,
-                    kegg_brite_categorizations_dict, gcids_to_hits_dict, gcids_to_functions_dict)
+                    kegg_brite_categorizations_dict, gcids_to_hits_dict, gcids_to_functions_dict,
+                    annotated_hits_dict)
                 num_weak_removed += removed
                 worker_run.log(f"Worker {self.partition_index}: KOfam hits parsed — {removed} weak hits removed, {next_key} annotations added")
 
@@ -489,7 +543,8 @@ class AnnotationWorker(multiprocessing.Process):
                 next_key, removed = self._parse_hits(
                     stray_results_dict, 'No-threshold KO', next_key,
                     functions_dict, kegg_module_names_dict, kegg_module_classes_dict,
-                    kegg_brite_categorizations_dict, gcids_to_hits_dict, gcids_to_functions_dict)
+                    kegg_brite_categorizations_dict, gcids_to_hits_dict, gcids_to_functions_dict,
+                    annotated_hits_dict)
                 num_weak_removed += removed
                 worker_run.log(f"Worker {self.partition_index}: nt-KO hits parsed — {removed} weak hits removed, {next_key - prev_key} annotations added")
 
@@ -500,18 +555,18 @@ class AnnotationWorker(multiprocessing.Process):
                 next_key, num_heuristic_added, num_stray_heuristic_added = self._apply_heuristic(
                     gcids_in_partition, super_hits_dict, next_key,
                     functions_dict, kegg_module_names_dict, kegg_module_classes_dict,
-                    kegg_brite_categorizations_dict, gcids_to_hits_dict, gcids_to_functions_dict)
+                    kegg_brite_categorizations_dict, gcids_to_hits_dict, gcids_to_functions_dict,
+                    annotated_hits_dict)
                 worker_run.log(f"Worker {self.partition_index}: bitscore heuristic complete — "
                                f"{num_heuristic_added} annotations added ({num_stray_heuristic_added} from nt-KOs)")
 
             bitscore_log_file = None
-            if self.log_bitscores and 'KOfam' in super_hits_dict:
+            if self.log_bitscores and annotated_hits_dict:
                 bitscore_log_file = self.log_file_path + '_bitscores.txt'
-                bitscore_data = super_hits_dict['KOfam']
-                for entry in bitscore_data.values():
-                    entry['gene_hmm_id'] = entry['gene_name']
-                    entry['gene_name'] = self._get_kofam_annotation(entry['gene_hmm_id'])
-                utils.store_dict_as_TAB_delimited_file(bitscore_data, bitscore_log_file, do_not_write_key_column=True)
+                bitscore_log_dict = self._build_bitscore_log_dict(super_hits_dict, annotated_hits_dict)
+                utils.store_dict_as_TAB_delimited_file(bitscore_log_dict, bitscore_log_file,
+                                                       headers=['key'] + BITSCORE_LOG_HEADERS,
+                                                       do_not_write_key_column=True)
 
             worker_run.log(f"Worker {self.partition_index} complete: {len(functions_dict)} total annotations, "
                            f"{num_weak_removed} weak hits removed, {num_heuristic_added} added by heuristic")
@@ -897,18 +952,17 @@ class RunKOfams(KeggContext):
         if self.log_bitscores:
             self.bitscore_log_file = os.path.splitext(os.path.basename(self.contigs_db_path))[0] + "_bitscores.txt"
             if bitscore_log_files:
+                log_lines = []
+                for log_path in bitscore_log_files:
+                    with open(log_path, 'r') as in_f:
+                        log_lines.extend(in_f.readlines()[1:])
+                log_lines.sort(key=lambda line: (int(line.split('\t', 1)[0]), line.split('\t', 2)[1]))
                 with open(self.bitscore_log_file, 'w') as out_f:
-                    for i, log_path in enumerate(bitscore_log_files):
-                        with open(log_path, 'r') as in_f:
-                            if i == 0:
-                                out_f.write(in_f.read())
-                            else:
-                                lines = in_f.readlines()
-                                if len(lines) > 1:
-                                    out_f.writelines(lines[1:])
+                    out_f.write('\t'.join(BITSCORE_LOG_HEADERS) + '\n')
+                    out_f.writelines(log_lines)
                 self.run.info("Bit score information file", self.bitscore_log_file)
             else:
-                self.run.info_single("No KOfam hits found; no bitscore log written.")
+                self.run.info_single("No KOfam annotations found; no bitscore log written.")
 
         # Mark contigs DB with hash of modules DB content for version tracking
         self.set_hash_in_contigs_db()

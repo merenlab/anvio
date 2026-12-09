@@ -3671,7 +3671,10 @@ D = {
             {'default': False,
              'action': 'store_true',
              'help': "Use this flag to generate a tab-delimited text file containing the bit scores "
-                     "of every KOfam hit that is put in the contigs database."}
+                     "of every KOfam hit that is put in the contigs database. For each hit, the file also "
+                     "reports the KO's bit score threshold and score type (i.e., whether the threshold applies "
+                     "to the full-sequence or domain bit score), and whether the hit was annotated because it "
+                     "passed the threshold or because of the bitscore heuristic."}
                 ),
     'skip-brite-hierarchies': (
             ['--skip-brite-hierarchies'],
