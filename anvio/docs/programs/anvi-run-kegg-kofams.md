@@ -81,13 +81,19 @@ anvi-run-kegg-kofams -c %(contigs-db)s \
 
 Here is an example of what the resulting bitscore file would look like:
 
-|**entry_id**|**bit_score**|**domain_bit_score**|**e_value**|**entry_id**|**gene_callers_id**|**gene_hmm_id**|**gene_name**|
-|:--|:--|:--|:--|:--|:--|:--|:--|
-|1|177.4|85.1|8e-54|0|1371|-|K10681|
-|2|34.1|33.7|9.1e-11|1|1141|-|K01954|
-|3|22.4|22.4|3.1e-07|2|1402|-|K01954|
-|4|12.8|11.8|0.00024|3|1099|-|K01954|
-|5|17.1|16.7|4.4e-05|4|1267|-|K20024|
+|**gene_callers_id**|**ko**|**function**|**hmm_source**|**annotation_method**|**score_type**|**threshold**|**bit_score**|**domain_bit_score**|**e_value**|**domain_e_value**|
+|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|
+|0|K02358|elongation factor Tu|KOfam|threshold|domain|368.57|566.0|565.8|3.3e-172|3.7e-172|
+|1|K02356|elongation factor P|KOfam|threshold|full|147.30|291.9|291.8|1.6e-89|1.8e-89|
+|2|K03625|transcription antitermination protein NusB|KOfam|threshold|domain|88.93|156.3|156.2|4.3e-48|4.6e-48|
+|11|K07025|putative hydrolase of the HAD superfamily|KOfam|heuristic|domain|111.47|91.1|90.9|2.6e-28|3e-28|
+|21|K03530|DNA-binding protein HU-beta|KOfam|heuristic|full|114.83|108.2|108.1|1.7e-33|1.8e-33|
+
+Each row is one annotation in your contigs database. Here is what some of the columns mean:
+
+- `hmm_source`: whether the hit is to a regular KOfam profile (`KOfam`) or to a KO without a predefined threshold (`nt-KO`, only appears if you used `--include-nt-KOs`)
+- `annotation_method`: why the hit became an annotation. `threshold` means it passed the KO's bitscore threshold, `heuristic` means it was added by the bitscore relaxation heuristic described below, and `keep_all_hits` means it was below the threshold but kept anyway because you used `--keep-all-hits`
+- `score_type`: whether the KO's `threshold` value applies to the full-sequence bitscore (`full` means the threshold is compared to `bit_score`) or to the best single-domain bitscore (`domain` means it is compared to `domain_bit_score`). Note that for regular KOfam profiles, KO score types and thresholds are sourced from the `ko_list.txt` file in your KEGG data directory. For nt-KOs, these columns come from the values that anvi'o estimated for the model when they were set up during `anvi-setup-kegg-data --include-nt-KOs` (a table of these values can also be found in the KEGG data directory at `orphan_data/estimated_thresholds_for_stray_kos.txt`)
 
 Combining this flag with the `--keep-all-hits` option is one way to get the bitscores of all matches to the KOfam profiles, even the ones that would usually not pass the bitscore threshold provided by KEGG.
 
