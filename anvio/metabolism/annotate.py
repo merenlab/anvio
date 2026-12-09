@@ -289,7 +289,7 @@ class AnnotationWorker(multiprocessing.Process):
                     'source': 'KOfam',
                     'accession': knum,
                     'function': self._get_kofam_annotation(knum),
-                    'e_value': hmm_hit['e_value'],
+                    'e_value': hmm_hit['domain_e_value'] if score_type == 'domain' else hmm_hit['e_value'],
                 }
                 if gcid not in gcids_to_functions_dict:
                     gcids_to_functions_dict[gcid] = [counter]
@@ -404,7 +404,7 @@ class AnnotationWorker(multiprocessing.Process):
                     'source': 'KOfam',
                     'accession': best_knum,
                     'function': self._get_kofam_annotation(best_knum),
-                    'e_value': super_hits_dict[best_hit_label][best_hit_key]['e_value'],
+                    'e_value': best_e_value,
                 }
                 gcids_to_functions_dict[gcid] = [next_key]
                 self._add_module_entries(best_knum, gcid, next_key, kegg_module_names_dict, kegg_module_classes_dict)
