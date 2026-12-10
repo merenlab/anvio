@@ -338,17 +338,21 @@
   email: ozcanesen@gmail.com
   git_records:
     - ozcanesen@gmail.com
-  twitter: ozcanesen
+  bluesky: ozcan.me
   avatar: ozcan.jpg
-  web: http://blog.ozcanesen.com/
   bio: "Computer engineer interested in developing tools for the visualization of complex data."
   intellectual-contributions:
     - contribution: "Spearheaded the development of interactive interfaces of anvi'o"
     - contribution: "Implemented the framework for seamless migration of anvi'o databases between versions"
   affiliations:
+    - title: Senior AI Engineer
+      inst: Galytix
+      inst_link: https://www.galytix.com/
+      current: true
     - title: Programmer
       inst: The Department of Medicine at the University of Chicago
       inst_link: http://medicine.uchicago.edu/
+      current: false
 
 - github: mahmoudyousef98
   name: Mahmoud Yousef
