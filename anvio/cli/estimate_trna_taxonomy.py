@@ -36,6 +36,12 @@ def main():
             if args.anticodon_for_metagenome_mode:
                 anticodon = args.anticodon_for_metagenome_mode
                 genomic_sequence = args.dna_sequence
+
+                if anticodon not in trnataxonomyops.ctx.anticodons:
+                    known_anticodons = ', '.join(trnataxonomyops.ctx.anticodons)
+                    raise ConfigError(f"You gave `--anticodon-for-metagenome-mode` the anticodon "
+                                      f"'{anticodon}', for which anvi'o has no tRNA taxonomy "
+                                      f"database. Please use one of these: {known_anticodons}.")
             else:
                 # learn about the anticodon
                 import anvio.trnaidentifier as trnaidentifier
