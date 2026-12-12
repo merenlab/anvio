@@ -56,8 +56,15 @@ def main():
                 genomic_sequence = args.dna_sequence[: -3] if sequence_profile.has_encoded_acceptor else args.dna_sequence
                 anticodon = sequence_profile.predicted_profile.anticodon_seq
 
-            if not anticodon:
-                raise ConfigError("Anvi'o couldn't identify the anticodon in this sequence. Perhaps it is not a proper tRNA sequence?")
+                if not anticodon:
+                    raise ConfigError("Anvi'o couldn't identify the anticodon in this sequence. "
+                                      "Perhaps it is not a proper tRNA sequence?")
+
+                if anticodon not in trnataxonomyops.ctx.anticodons:
+                    raise ConfigError(f"Anvi'o found the anticodon '{anticodon}' in this sequence "
+                                      f"but has no tRNA taxonomy database for it. You can choose "
+                                      f"the database to search by giving its anticodon with "
+                                      f"`--anticodon-for-metagenome-mode`.")
 
             # setup search
             fasta_formatted_sequence = f'>{anticodon}\n{genomic_sequence}'
