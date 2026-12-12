@@ -956,16 +956,6 @@ D = {
                      "can instruct anvi'o to do that and find information on taxonomy in the `layers` tab of your "
                      "interactive interface."}
                 ),
-    'taxonomy-database': (
-            ['-r', '--taxonomy-database'],
-            {'default': None,
-             'type': str,
-             'metavar': 'PATH',
-             'help': "Path to the directory that contains the BLAST databases for single-copy core "
-                     "genes. You will almost never need to use this parameter unless you are "
-                     "trying something very fancy. But when you do, you can tell anvi'o where "
-                     "to look for database files through this parameter."}
-                ),
     'scgs-taxonomy-data-dir': (
             ['--scgs-taxonomy-data-dir'],
             {'default': None,
