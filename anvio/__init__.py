@@ -156,7 +156,12 @@ def TABULATE(table, header, numalign="right", max_width=0):
 
     from tabulate import tabulate
 
-    tablefmt = "fancy_grid" if sys.stdout.encoding == "UTF-8" else "grid"
+    # `anvio.terminal` imports `anvio`, but we need something from terminal :/ so
+    # here is the sneaky import to avoid that circular dependency (we keep our
+    # fingers crossed that this doesn't explode soon):
+    import anvio.terminal as terminal
+
+    tablefmt = "fancy_grid" if terminal.stdout_supports_unicode() else "grid"
     table = tabulate(table, headers=header, tablefmt=tablefmt, numalign=numalign)
 
     if max_width:
@@ -1397,6 +1402,13 @@ D = {
                      "character (i.e., '--annotation-sources source_1,source_2,source_3'). The default "
                      "behavior is to return everything"}
                 ),
+    'accession-ids': (
+            ['--accession-ids'],
+            {'metavar': 'ACCESSION_IDS',
+             'help': "One or more accession ids from a functional annotation source to focus on. You can provide them "
+                     "as a comma-separated list (e.g., 'PF00117,PF02786'), or as a path to a file with one accession "
+                     "id per line. Accession ids are matched exactly and they are case-sensitive for science."}
+                ),
     'list-annotation-sources': (
             ['-l', '--list-annotation-sources'],
             {'default': False,
@@ -1443,18 +1455,40 @@ D = {
             ['--add-per-population-copy-number'],
             {'default': False,
              'action': 'store_true',
-             'help': "Request an additional output matrix that reports the per-population copy number (PPCN) of each "
-                     "function in every metagenomic assembly (or long-read metagenome). anvi'o divides the frequency of a "
-                     "function in a given assembly by the number of populations estimated to be present in that same "
-                     "assembly (estimated from single-copy core genes: the mode of the number of hits to the single-copy "
-                     "core genes of each domain, summed across Bacteria, Archaea, and Eukarya, just like "
-                     "`anvi-display-contigs-stats` does). This normalization is useful for metagenomic assemblies, where the "
-                     "raw frequency of a function scales with the number of populations in the assembly and is therefore "
-                     "not comparable across samples of vastly different community sizes. It follows the per-population copy "
-                     "number normalization introduced by Iva Veseli (Veseli et al. 2025). It requires that your "
-                     "contigs databases have been annotated with single-copy core genes via `anvi-run-hmms`, and it works "
-                     "only with an external-genomes file (`-e`), since population normalization is meaningful for whole "
-                     "metagenomic assemblies but not for individual genomes or a genomes storage database."}
+             # Please NOTE: The following help text describes only the normalization method that is common to every
+             # program that accepts this flag. But each program will have to prepend its own sentence(s) on WHAT is
+             # being normalized :) Please see the examples in `anvi-gen-function-matrix` and `anvi-estimate-metabolism`.
+             # This strategy enables the common description of the method to live in only one place.
+             'help': "anvi'o divides that number by the number of populations estimated to be present in the same "
+                     "assembly from single-copy core genes (SCGs). By default, anvi'o uses the 'mode' of the number "
+                     "of hits to the SCGs of each domain, but other statistics to work with the SCG hits are available "
+                     "(see `--num-population-estimator-statistic` and the online help for this program). For instance "
+                     "'median' may be more accurate when comparing normalized values across extremely complex "
+                     "metagenomic assemblies. This normalization logic follows the per-population copy number (PPCN) "
+                     "normalization introduced by Veseli et al. (2025), and it requires that your contigs-db files "
+                     "have been annotated with single-copy core genes via `anvi-run-hmms`."}
+                ),
+    'num-population-estimator-statistic': (
+            ['--num-population-estimator-statistic'],
+            {'default': None,
+             'metavar': 'ESTIMATOR',
+             'choices': ['mode', 'median'],
+             'help': "With this parameter you tell anvi'o 'how' to summarize the SCG frequencies into an estimated "
+                     "number of microbial populations when reporting per-population copy numbers (only relevant with "
+                     "`--add-per-population-copy-number`). The default statistic of doing that, which is 'mode', takes "
+                     "the most frequent hit count, which is what anvi'o has always done. Another option, 'median' "
+                     "takes the median SCG hit count instead. In complex metagenomes the hit counts can spread widely "
+                     "across single-copy core genes, and the most frequent value may be decided by a tie among a few "
+                     "genes that sits far from the center of the distribution, which CAN inflate or deflate PPCN of "
+                     "functions in a given sample by the same factor. The median is less sensitive to that, at the "
+                     "expense of being more responsive to systematic shifts across many genes. So what does this "
+                     "mean now? Well, if a large fraction of SCGs are missed or fragmented in the assembly, the median "
+                     "will drift with them, whereas the mode can still hold on to a clear peak if there is one. The "
+                     "salient point is the following (which often is the case with serious omics analyses): even how to "
+                     "normalize your SCG counts to estimate the number of populations in your samples will depend on "
+                     "your very specific dataset. Thus, it is a good idea to run your analysis with multiple "
+                     "normalization strategies (i.e., with mode and median in this case), and make sure that the signal "
+                     "you are focusing on does not depend on this choice (or you can explain the differences)."}
                 ),
 
     'include-gc-identity-as-function': (
@@ -1798,6 +1832,31 @@ D = {
                      "exceeds the length of the contig, then the output will include the sequence until the end "
                      "of the contig."}
               ),
+    'skip-computing-gene-level-normalized-coverages': (
+            ['--skip-computing-gene-level-normalized-coverages'],
+            {'default': False,
+             'action': 'store_true',
+             'help': "By default, when anvi'o generates gene-level coverage stats for a genes database, it "
+                     "also computes five normalizations of the non_outlier_mean_coverage values for each "
+                     "gene in each sample, stores them in the genes database, and makes them available "
+                     "as additional views in gene mode: (1) log1p: log(x + 1), which reduces dynamic range; "
+                     "(2) cov_per_million: mean coverage depth per million mapped reads, which accounts for differences "
+                     "in sequencing depth across samples; (3) zscore_raw: per-gene z-score of raw "
+                     "non_outlier_mean_coverage across samples; (4) zscore_log1p: per-gene z-score "
+                     "of log1p-transformed values; (5) zscore_cov_per_million: per-gene z-score of cov_per_million-normalized "
+                     "values. Z-scores show how many standard deviations a gene's coverage in a given "
+                     "sample deviates from that gene's mean coverage across all samples. They are not "
+                     "comparable between genes within the same sample. With transcriptomic data they "
+                     "reflect each gene's own expression pattern; with metagenomic data, genes of a "
+                     "single population tend to follow the population's abundance, so z-scores mostly "
+                     "help spot genes whose coverage deviates from the rest of their genome. Using this "
+                     "flag will prevent anvi'o from generating these data, and these views will not be "
+                     "available. If the genes database already contains them from an earlier run, they "
+                     "will still be shown. Since z-scores are not meaningful with a single sample, anvi'o "
+                     "will force you to include this flag when it creates a new genes database for a profile "
+                     "database that has only one sample (on behalf of anvi'o, we apologize for the "
+                     "inconvenience if/when that happens)."}
+                ),
     'gene-mode': (
             ['--gene-mode'],
             {'default': False,
@@ -3496,14 +3555,6 @@ D = {
              'type': str,
              'help': "Source repository to download releases, currently only Github is supported. Enter in 'merenlab/anvio' format."}
                 ),
-    'inseq-stats': (
-            ['--inseq-stats'],
-            {'required': False,
-             'action': 'store_true',
-             'default': False,
-             'help': "Provide if working with INSeq/Tn-Seq genomic data. With this, all gene level "
-                     "coverage stats will be calculated using INSeq/Tn-Seq statistical methods."}
-                ),
     'migrate-safely': (
             ['--migrate-safely'],
             {'required': False,
@@ -3610,7 +3661,10 @@ D = {
             {'default': False,
              'action': 'store_true',
              'help': "Use this flag to generate a tab-delimited text file containing the bit scores "
-                     "of every KOfam hit that is put in the contigs database."}
+                     "of every KOfam hit that is put in the contigs database. For each hit, the file also "
+                     "reports the KO's bit score threshold and score type (i.e., whether the threshold applies "
+                     "to the full-sequence or domain bit score), and whether the hit was annotated because it "
+                     "passed the threshold or because of the bitscore heuristic."}
                 ),
     'skip-brite-hierarchies': (
             ['--skip-brite-hierarchies'],
@@ -4469,6 +4523,14 @@ D = {
              'metavar': 'INTEGER',
              'help': "Use with --window-length-as-percentage to ensure that percentage-based window lengths never fall below this value."}
     ),
+    'max-window-length': (
+            ['--max-window-length'],
+            {'default': None,
+             'type': int,
+             'metavar': 'INTEGER',
+             'help': "Use with --window-length-as-percentage to ensure that percentage-based window lengths never exceed this value. "
+                     "Set it to 0 if you want percentage-based window lengths to be unbounded (i.e., no maximum)."}
+    ),
     'alpha': (
             ['--alpha'],
             {'default': 0.5,
@@ -4485,6 +4547,29 @@ D = {
              'help': "Which formula to use when combining S and E into the spread-evenness score (C) that underlies the "
                      "discov score. Options are 'linear' (C = αS + (1-α)E) and 'geometric' (C = S^α * E^(1-α)). The "
                      "default is '%(default)s'."}
+    ),
+    'discov-min-reads': (
+            ['--discov-min-reads'],
+            {'default': constants.discov_default_min_reads,
+             'type': int,
+             'metavar': 'INTEGER',
+             'help': "The minimum number of reads that must map to a sequence for anvi'o to compute the normalized spread (S) "
+                     "and evenness (E) components of discov. With very few reads, there is not enough information to estimate "
+                     "either of them reliably (for instance, a handful of reads landing randomly in separate windows can "
+                     "look perfectly spread and even). For sequences with fewer mapped reads than this value, S and E are "
+                     "set to 0, so discov collapses to detection squared. Set this to 0 to always compute S and E. The "
+                     "default is '%(default)s'."}
+    ),
+    'discov-threshold': (
+            ['--discov-threshold'],
+            {'default': constants.discov_default_presence_threshold,
+             'type': float,
+             'metavar': 'FLOAT',
+             'help': "The minimum discov score for a genome (or bin) to be considered present in a sample. Anvi'o uses "
+                     "discov, together with the peak of the read identity histogram, to interpret what is in a sample "
+                     "(e.g., whether a population that is closely related to the reference is present). This interpretation "
+                     "is only reported for genomes and bins, not individual contigs. The threshold should be a value in the "
+                     "range [0,1]. The default is '%(default)s'."}
     ),
     'gen-window-level-output': (
             ['--gen-window-level-output'],

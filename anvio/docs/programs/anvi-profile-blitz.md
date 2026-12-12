@@ -115,11 +115,12 @@ The default parameters are designed to work well across typical metagenomics dat
 
 **Window sizing**
 
-_S_ and _E_ are computed by dividing the input sequence into non-overlapping windows. By default, contig-level stats use a window length equal to 1%% of the contig length (minimum 300 bp). Genome/bin-level stats (when using `--collection-txt`) use a fixed 10,000 bp window. You can override these defaults with the following parameters:
+_S_ and _E_ are computed by dividing the input sequence into non-overlapping windows. By default, contig-level stats use a window length equal to 1%% of the contig length (minimum 300 bp, maximum 10,000 bp). Genome/bin-level stats (when using `--collection-txt`) use a fixed 10,000 bp window. You can override these defaults with the following parameters:
 
 * `--window-length INT` — use a fixed window size in bp for all sequences
 * `--window-length-as-percentage INT` — set window length as a percentage of each sequence's length
-* `--min-window-length INT` — set a minimum window length floor when using percentage mode
+* `--min-window-length INT` — set a minimum window length floor when using percentage mode (default: 300)
+* `--max-window-length INT` — set a maximum window length cap when using percentage mode (default: 10,000; set to 0 for no cap)
 
 **Combining _S_ and _E_**
 
@@ -129,6 +130,10 @@ You can adjust how _S_ and _E_ are combined into the spread-evenness score _C_ b
 * `--discov-formula STRING` — `geometric` (_C_ = _S_^_α_ × _E_^(1-_α_)) or `linear` (_C_ = _αS_ + (1-_α_)_E_) (default: `geometric`)
 
 The final score is discov = min(1, _C_ + _D_^2).
+
+**Sequences with few mapped reads**
+
+* `--discov-min-reads INT` — minimum number of reads mapping to a contig or bin for _S_ and _E_ to be computed. Below this threshold, normalized _S_ and _E_ are set to 0, so discov = _D_^2 (default: 20). This default was set using genome-level scores, and may be too high for contig-level scores (see %(discov-stats)s)
 
 **Window-level output**
 
@@ -146,6 +151,22 @@ This produces an additional file named `OUTPUT-WINDOWS.txt` with one row per win
 In genome mode, the contigs of a bin are concatenated before being divided into windows, so a window can span the boundary between two contigs. Such a window is reported under the contig in which it starts, and its stop position can therefore be larger than the length of that contig.
 
 Note that computing discov is not compatible with `--gene-mode` or `--report-minimal`.
+
+## Read identity peaks and discov interpretation
+
+Along with discov, %(anvi-profile-blitz)s reports the peak of the histogram of the percent identity of reads mapped to each contig or genome (`read_identity_peak`), and the fraction of reads near that peak (`fraction_of_reads_near_peak`). In genome mode (i.e., with `--collection-txt`), it also reports a `discov_interpretation`, which explains what the discov score and the peak together suggest about the sample, such as whether a population that is closely related to the genome is present. See %(discov-stats)s for how these values are computed and how to interpret them.
+
+You can set the minimum discov score for a genome to be considered present in a sample for the interpretation with `--discov-threshold` (default: 0.6):
+
+{{ codestart }}
+anvi-profile-blitz %(bam-file)s \
+                   -c %(contigs-db)s \
+                   -C %(collection-txt)s \
+                   -o OUTPUT.txt \
+                   --discov-threshold 0.7
+{{ codestop }}
+
+Computing the percent identity of reads requires reads with `MD` or `NM` tags (or CIGAR strings that use `=` and `X` instead of `M`), which most read aligners add by default. %(anvi-profile-blitz)s checks a sample of reads from each %(bam-file)s, and if too many of them lack this information, it will warn you and report NA for the read identity values of that sample. Just like discov, these values are not reported with `--gene-mode` or `--report-minimal`.
 
 ## Performance
 

@@ -19,10 +19,10 @@ minor_python_version_required = 10
 # ready to go along with that change!
 contigs_db_version = "25"
 profile_db_version = "43"
-genes_db_version = "6"
+genes_db_version = "8"
 pan_db_version = "21"
-pangraph_db_version = "7"
-auxiliary_data_version = "2"
+pangraph_db_version = "8"
+auxiliary_data_version = "3"
 structure_db_version = "4"
 genomes_storage_version = "8"
 trnaseq_db_version = "2"

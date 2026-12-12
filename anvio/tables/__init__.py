@@ -52,8 +52,8 @@ pan_graph_edges_table_structure      = ['edge_id', 'source', 'target', 'weight' 
 pan_graph_edges_table_types          = [  'str'  ,   'str' ,   'str' , 'numeric',     'str'      ]
 
 pan_graph_regions_table_name         = 'pan_graph_regions'
-pan_graph_regions_table_structure    = ['component_id', 'region_id', 'region_type', 'x_min'  , 'x_max'  , 'num_synteny_gene_clusters', 'num_gene_clusters', 'num_gene_calls', 'max_expansion', 'min_expansion', 'complexity', 'complexity_normalized', 'diversity', 'diversity_normalized', 'weight' , 'weight_normalized', 'composite_variability_score', 'complexity_mm_scaled', 'diversity_mm_scaled', 'expansion_mm_scaled', 'weight_mm_scaled']
-pan_graph_regions_table_types        = [    'str'     ,    'str'   ,     'str'    , 'numeric', 'numeric',          'numeric'         ,      'numeric'     ,     'numeric'   ,    'numeric'   ,    'numeric'   ,  'numeric'  ,        'numeric'       ,  'numeric' ,        'numeric'      , 'numeric',      'numeric'     ,            'numeric'         ,        'numeric'      ,        'numeric'     ,        'numeric'     ,      'numeric'    ]
+pan_graph_regions_table_structure    = ['component_id', 'region_id', 'region_type', 'x_min'  , 'x_max'  , 'num_synteny_gene_clusters', 'num_gene_clusters', 'num_gene_calls', 'num_genomes', 'max_expansion', 'min_expansion', 'expansion_log', 'num_covering_syngcs', 'complexity', 'diversity', 'num_genomes_present', 'weight' , 'composite_variability_score_geometric', 'composite_variability_score_arithmetic']
+pan_graph_regions_table_types        = [    'str'     ,    'str'   ,     'str'    , 'numeric', 'numeric',          'numeric'         ,      'numeric'     ,    'numeric'    ,   'numeric'  ,    'numeric'   ,    'numeric'   ,    'numeric'   ,       'numeric'      ,  'numeric'  ,  'numeric' ,       'numeric'      , 'numeric',               'numeric'                ,                'numeric']
 
 pan_graph_genome_distances_table_name      = 'pan_graph_genome_distances'
 pan_graph_genome_distances_table_structure = ['genome_a', 'genome_b', 'distance']
@@ -161,9 +161,9 @@ gene_level_coverage_stats_table_name      = 'gene_level_coverage_stats'
 gene_level_coverage_stats_table_structure = ['gene_callers_id', 'sample_name', 'mean_coverage', 'detection', 'non_outlier_mean_coverage', 'non_outlier_coverage_std', 'gene_coverage_values_per_nt', 'non_outlier_positions']
 gene_level_coverage_stats_table_types     = [    'numeric'    ,     'text'   ,    'numeric'   ,  'numeric' ,         'numeric'          ,          'numeric'        ,             'blob'           ,          'blob'        ]
 
-gene_level_inseq_stats_table_name      = 'gene_level_inseq_stats'
-gene_level_inseq_stats_table_structure = ['gene_callers_id', 'sample_name', 'mean_coverage', 'insertions', 'insertions_normalized', 'mean_disruption', 'below_disruption', 'gene_coverage_values_per_nt']
-gene_level_inseq_stats_table_types     = [    'numeric'    ,     'text'   ,    'numeric'   ,  'numeric'  ,        'numeric'       ,      'numeric'   ,      'numeric'    ,              'blob'          ]
+gene_level_normalized_coverages_table_name      = 'gene_level_normalized_coverages'
+gene_level_normalized_coverages_table_structure = ['gene_callers_id', 'sample_name', 'log1p', 'cov_per_million', 'zscore_raw', 'zscore_log1p', 'zscore_cov_per_million']
+gene_level_normalized_coverages_table_types     = [    'numeric'    ,    'text'    , 'numeric',     'numeric'    ,   'numeric' ,    'numeric'  ,          'numeric'      ]
 
 ####################################################################################################
 #
@@ -288,6 +288,12 @@ collections_splits_table_types        = [      'text'     , 'text' ,   'text'  ]
 split_coverages_table_name       = 'split_coverages'
 split_coverages_table_structure  = ['split_name', 'sample_name', 'coverages']
 split_coverages_table_types      = [    'str'   ,     'str'    ,   'blob'   ]
+
+# histograms of the percent identity of reads to the reference (see bamops.ReadIdentityBins), and the
+# number of reads below the first bin. bin parameters are stored in the self table of the database
+split_identity_histograms_table_name      = 'split_identity_histograms'
+split_identity_histograms_table_structure = ['split_name', 'sample_name', 'num_below_min', 'histogram']
+split_identity_histograms_table_types     = [    'str'   ,     'str'    ,    'integer'   ,   'blob'   ]
 
 
 ####################################################################################################
@@ -480,7 +486,8 @@ table_requires_unique_entry_id = {'self': False,
                                   nucleotide_additional_data_table_name: True,
                                   amino_acid_additional_data_table_name: True,
                                   gene_level_coverage_stats_table_name: True,
-                                  gene_level_inseq_stats_table_name: True,
+                                  'gene_level_inseq_stats': True,
+                                  gene_level_normalized_coverages_table_name: True,
                                   trna_seed_feature_table_name: False,
                                   trna_gene_hits_table_name: False,
                                   item_additional_data_table_name: True,
@@ -514,6 +521,7 @@ table_requires_unique_entry_id = {'self': False,
                                   metabolite_abundances_table_name: False,
                                   collections_info_table_name: False,
                                   split_coverages_table_name: False,
+                                  split_identity_histograms_table_name: False,
                                   genome_info_table_name: False,
                                   gene_info_table_name: False,
                                   genome_gene_function_calls_table_name: True,

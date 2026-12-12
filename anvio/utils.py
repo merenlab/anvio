@@ -523,7 +523,7 @@ def tar_extract_file(input_file_path, output_file_path=None, keep_original=True)
         os.remove(input_file_path)
 
 
-def validate_discov_params(window_length, window_length_as_percentage, min_window_length, alpha, discov_formula, require_window_param=True):
+def validate_discov_params(window_length, window_length_as_percentage, min_window_length, max_window_length, alpha, discov_formula, min_reads, require_window_param=True, presence_threshold=None):
     """Validate distribution of coverage (discov) parameters and raise ConfigError for any invalid combination.
 
     Parameters
@@ -534,14 +534,23 @@ def validate_discov_params(window_length, window_length_as_percentage, min_windo
         Window length as a percentage of the sequence length.
     min_window_length : int or None
         Minimum window length when using window_length_as_percentage.
+    max_window_length : int or None
+        Maximum window length when using window_length_as_percentage. 0 means no maximum. When either the minimum or the maximum
+        is None, the default from constants.py is used in its place to check that the minimum is not larger than
+        the maximum, since callers apply those defaults to percentage-based windows.
     alpha : float
         Weight of S in the discov score. Must be in [0, 1].
     discov_formula : str
         Combination formula. Must be 'linear' or 'geometric'.
+    min_reads : int
+        Minimum number of mapped reads required to compute S and E. Must be a non-negative integer.
     require_window_param : bool
         When True, raise an error if neither window_length nor window_length_as_percentage
         is set. Set to False for callers (e.g. anvi-summarize) that supply context-sensitive
         defaults when the user omits both flags.
+    presence_threshold : float or None
+        The minimum discov score for a genome to be considered present (see `get_discov_interpretation`). Must be
+        in [0, 1]. Not checked if None.
     """
     if require_window_param and not window_length and not window_length_as_percentage:
         raise ConfigError("In order to compute distribution of coverage (discov), we need you to specify a scheme "
@@ -564,6 +573,25 @@ def validate_discov_params(window_length, window_length_as_percentage, min_windo
     if min_window_length and min_window_length < 0:
         raise ConfigError("The --min-window-length parameter has to be a positive integer.")
 
+    if window_length and max_window_length:
+        raise ConfigError("The --max-window-length is only relevant when using the --window-length-as-percentage option.")
+
+    if max_window_length and max_window_length < 0:
+        raise ConfigError("The --max-window-length parameter has to be a positive integer (or 0, if you want "
+                          "percentage-based window lengths to be unbounded).")
+
+    if not window_length:
+        default_min = constants.discov_default_contig_min_window_length
+        default_max = constants.discov_default_contig_max_window_length
+        effective_min_window_length = min_window_length if min_window_length is not None else default_min
+        effective_max_window_length = max_window_length if max_window_length is not None else default_max
+        if effective_max_window_length and effective_min_window_length > effective_max_window_length:
+            raise ConfigError(f"The minimum window length for discov ({effective_min_window_length}) cannot be larger than "
+                              f"the maximum window length ({effective_max_window_length}). Please note that whenever "
+                              f"percentage-based windows are used, anvi'o sets a default minimum of {default_min} and a "
+                              f"default maximum of {default_max} unless you provide --min-window-length or "
+                              f"--max-window-length yourself, so please adjust whichever one is relevant.")
+
     if alpha is None:
         raise ConfigError("You'd better be a programmer messing with stuff, because it is not supposed to be possible "
                           "to pass a None value for the discov alpha parameter. Nor is it advisable (because it will "
@@ -577,6 +605,89 @@ def validate_discov_params(window_length, window_length_as_percentage, min_windo
     if discov_formula not in ('linear', 'geometric'):
         raise ConfigError(f"The --discov-formula parameter must be either 'linear' or 'geometric', but you provided "
                           f"'{discov_formula}'. Please fix that and try again.")
+
+    if min_reads is None or min_reads < 0:
+        raise ConfigError(f"The --discov-min-reads parameter must be a non-negative integer, but you provided "
+                          f"'{min_reads}'. Please use 0 if you want S and E to be computed regardless of how many reads "
+                          f"map to a given sequence.")
+
+    if presence_threshold is not None and not 0 <= presence_threshold <= 1:
+        raise ConfigError(f"The --discov-threshold parameter must be a value between 0 and 1 (inclusive), since that is "
+                          f"the range of discov scores, but you provided '{presence_threshold}'.")
+
+
+# interpretations of discov and read identity peaks (see `get_discov_interpretation`)
+DISCOV_INTERPRETATION_ABSENT = 'no environmental population with similarity to the reference'
+DISCOV_INTERPRETATION_HIGHLY_SIMILAR = 'a highly similar population (likely >= 99% ANI) is present'
+DISCOV_INTERPRETATION_CLOSELY_RELATED = 'a closely-related population (likely >= 95% ANI) is present'
+DISCOV_INTERPRETATION_SOMEWHAT_CLOSELY_RELATED = 'a somewhat closely-related population (likely >= 90% ANI) is present'
+DISCOV_INTERPRETATION_DISTANTLY_RELATED_80 = 'a distantly-related population (likely >= 80% ANI) is present'
+DISCOV_INTERPRETATION_DISTANTLY_RELATED = 'a distantly-related population is present'
+DISCOV_INTERPRETATION_NO_READ_IDENTITIES = ('a population with similarity to the reference is present (read identities are not '
+                                            'available to tell how closely related it is)')
+
+
+def get_discov_interpretation(discov, discov_threshold, read_identity_peak, fraction_of_reads_near_peak):
+    """Interprets what is in a sample, based on the discov score of a genome and the peak of its read identity histogram
+
+    Discov determines whether an environmental population with similarity to the reference genome is present in a
+    sample. If it is, the peak of the read identity histogram (see `bamops.ReadIdentityBins.get_histogram_peak`)
+    indicates how closely related that population is to the reference, since for populations with ANI of about 80%
+    or higher to the reference, the peak increases linearly with ANI. Below that, reads that map to the reference
+    either have identities that look random, or all have very high identities because they come from genomic
+    regions that are shared between the reference and the environmental population. So when discov is below the
+    threshold, the peak is not used. The interpretation is the first of these that applies:
+
+        - discov < discov_threshold: DISCOV_INTERPRETATION_ABSENT
+        - the peak is NA: DISCOV_INTERPRETATION_NO_READ_IDENTITIES (e.g., because the reads lack MD tags)
+        - the peak is 100 and fraction_of_reads_near_peak > 0.5: DISCOV_INTERPRETATION_HIGHLY_SIMILAR
+        - the peak is > 97: DISCOV_INTERPRETATION_CLOSELY_RELATED
+        - the peak is > 93: DISCOV_INTERPRETATION_SOMEWHAT_CLOSELY_RELATED
+        - the peak is > 87: DISCOV_INTERPRETATION_DISTANTLY_RELATED_80
+        - otherwise: DISCOV_INTERPRETATION_DISTANTLY_RELATED
+
+    These thresholds were determined with genomes, so they should not be used to interpret individual contigs.
+
+    Parameters
+    ==========
+    discov : float or str
+        The discov score.
+    discov_threshold : float
+        The minimum discov score for the genome to be considered present.
+    read_identity_peak : float, str, or None
+        The peak of the read identity histogram, or 'NA' (or None) if there is none.
+    fraction_of_reads_near_peak : float, str, or None
+        The fraction of reads near that peak, or 'NA' (or None) if there is none.
+
+    The values can also be given as they are reported in output files (i.e., as strings), and it is best to do so,
+    so that the interpretation is consistent with the values users see (e.g., a discov of 0.59996 that is reported
+    as 0.6 is not considered to be below a threshold of 0.6).
+
+    Returns
+    =======
+    (present, interpretation) : tuple
+        Whether the genome is considered present (a bool), and the interpretation (a str).
+    """
+
+    if float(discov) < discov_threshold:
+        return False, DISCOV_INTERPRETATION_ABSENT
+
+    if read_identity_peak in [None, 'NA'] or fraction_of_reads_near_peak in [None, 'NA']:
+        return True, DISCOV_INTERPRETATION_NO_READ_IDENTITIES
+
+    read_identity_peak = float(read_identity_peak)
+    fraction_of_reads_near_peak = float(fraction_of_reads_near_peak)
+
+    if read_identity_peak == 100 and fraction_of_reads_near_peak > 0.5:
+        return True, DISCOV_INTERPRETATION_HIGHLY_SIMILAR
+    elif read_identity_peak > 97:
+        return True, DISCOV_INTERPRETATION_CLOSELY_RELATED
+    elif read_identity_peak > 93:
+        return True, DISCOV_INTERPRETATION_SOMEWHAT_CLOSELY_RELATED
+    elif read_identity_peak > 87:
+        return True, DISCOV_INTERPRETATION_DISTANTLY_RELATED_80
+    else:
+        return True, DISCOV_INTERPRETATION_DISTANTLY_RELATED
 
 
 class CoverageStats:
@@ -602,6 +713,11 @@ class CoverageStats:
     coverage (which can happen on short or poorly covered sequences), we do not compute CV and E is set to 0
     (maximum unevenness).
 
+    If fewer than `discov_min_reads` reads map to the sequence, there is not enough information to estimate
+    either S or E (a handful of reads landing randomly in separate windows can look perfectly spread and even),
+    so both normalized S and E are set to 0. The observed and expected proportions of covered windows are
+    still reported. Discov then collapses to detection squared.
+
     We combine (normalized) S and E into a 'spread-evenness score'. They can be combined linearly
     with a weight α following the formula: C = αS_norm + (1-α)E. Or, they can be combined by
     taking a weighted geometric mean following the formula: C = S_norm^α * E^(1-α).
@@ -624,10 +740,16 @@ class CoverageStats:
     discov_min_window_len : int, None
         Specifies the minimum window length when discov_window_percentage is used. If None is passed, it will
         be converted to 0
+    discov_max_window_len : int, None
+        Specifies the maximum window length when discov_window_percentage is used. If None or 0 is passed, the
+        percentage-based window length is not capped
     discov_alpha : float
         A value in [0,1] that indicates how much to weight S over E in the discov score
     discov_formula : string
         Can be 'linear' or 'geometric', to choose which formula to use.
+    discov_min_reads : int
+        Minimum number of reads mapping to the sequence for normalized S and E to be computed. Below this
+        threshold, both are set to 0
     num_reads : int, None
         Number of reads mapping to the sequence, needed to compute the normalized spread
     report_discov : boolean
@@ -635,8 +757,9 @@ class CoverageStats:
     """
 
     def __init__(self, coverage, skip_outliers=False, discov_window_length=10000, discov_window_percentage=None,
-                discov_min_window_len=500, discov_alpha=0.5,
-                return_window_info=False, discov_formula='geometric', num_reads=None, report_discov=False):
+                discov_min_window_len=500, discov_max_window_len=None, discov_alpha=0.5,
+                return_window_info=False, discov_formula='geometric', discov_min_reads=constants.discov_default_min_reads,
+                num_reads=None, report_discov=False):
         self.num_reads = num_reads
 
         self.min: float = np.amin(coverage)
@@ -669,11 +792,11 @@ class CoverageStats:
         self.windows = None
 
         if report_discov:
-            self.compute_discov_stats(coverage, discov_window_length, discov_window_percentage, discov_min_window_len, discov_alpha, discov_formula,
-                                      return_window_info)
+            self.compute_discov_stats(coverage, discov_window_length, discov_window_percentage, discov_min_window_len, discov_max_window_len,
+                                      discov_alpha, discov_formula, discov_min_reads, return_window_info)
 
 
-    def compute_discov_stats(self, coverage, discov_window_length, discov_window_percentage, discov_min_window_len, discov_alpha, discov_formula, return_window_info):
+    def compute_discov_stats(self, coverage, discov_window_length, discov_window_percentage, discov_min_window_len, discov_max_window_len, discov_alpha, discov_formula, discov_min_reads, return_window_info):
         """Computes discov and its sub-metrics (see the class docstring), and sets them as attributes of this object."""
 
         if discov_min_window_len is None:
@@ -682,6 +805,8 @@ class CoverageStats:
         # divide reference sequence into non-overlapping windows
         if discov_window_percentage:
             discov_window_length = int(len(coverage) * discov_window_percentage / 100)
+            if discov_max_window_len and discov_window_length > discov_max_window_len:
+                discov_window_length = discov_max_window_len
             if discov_window_length < discov_min_window_len:
                 discov_window_length = discov_min_window_len
         windows = self.get_window_regions(coverage, window_length=discov_window_length)
@@ -705,6 +830,12 @@ class CoverageStats:
         actual_window_length = windows[0][1] - windows[0][0]
         self.spread_expected = self.expected_spread(B=np.sum(coverage), N=self.num_reads, w=actual_window_length, G=len(coverage))
         self.spread_norm = self.normalized_spread(self.prop_win_covered, self.spread_expected)
+
+        # too few reads to estimate S or E, so discov collapses to D^2
+        if self.num_reads < discov_min_reads:
+            self.spread_norm = 0.0
+            self.window_depth_evenness = 0.0
+
         self.spread_evenness_score = self.compute_spread_evenness_score(S=self.spread_norm, E=self.window_depth_evenness, alpha=discov_alpha, formula=discov_formula)
         self.discov = self.compute_discov(C=self.spread_evenness_score, D=self.detection)
 

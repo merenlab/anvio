@@ -31,21 +31,29 @@ These files can also contain distribution of coverage (discov) scores and relate
 * `spread_evenness_score`: The geometric or linear combination of _S_ and _E_ (_C_).
 * `discov`: The overall distribution of coverage score for the contig (or genome), computed as min(1, _C_ + detection^2).
 
+Along with discov, these files report the peak of the histogram of the percent identity of reads mapped to each contig (or genome), and in genome mode, an interpretation of what the discov score and this peak suggest about the sample. You can find details about these in %(discov-stats)s as well:
+
+* `read_identity_peak`: The percent identity at the peak of the smoothed histogram of read percent identities (reported as the midpoint of the peak bin, or 100.0 for reads with 100%% identity).
+* `fraction_of_reads_near_peak`: The fraction of all mapped reads that are in the peak bin or the bins right next to it.
+* `discov_interpretation` (genome-level stats only): Whether a population with similarity to the genome is present in the sample (based on `--discov-threshold`) and, if so, how closely related to the genome it likely is (based on the peak).
+
+The read identity values are NA if the reads in a %(bam-file)s lack the information that is needed to compute their percent identity (typically, the `MD` tag), or if no reads map to the sequence.
+
 ### Contig mode, default output
 
-19-column TAB delimited file, where each row represents a single contig x sample pair (so the values in the first column are not unique):
+21-column TAB delimited file, where each row represents a single contig x sample pair (so the values in the first column are not unique):
 
-|**`contig`**|**`sample`**|**`length`**|**`gc_content`**|**`num_mapped_reads`**|**`detection`**|**`mean_cov`**|**`q2q3_cov`**|**`median_cov`**|**`min_cov`**|**`max_cov`**|**`std_cov`**|**`num_windows`**|**`actual_prop_windows_covered`**|**`expected_prop_windows_covered`**|**`normalized_spread`**|**`window_depth_evenness`**|**`spread_evenness_score`**|**`discov`**|
-|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|
-|contig_878|SAMPLE-01|27538|0.608|11877|0.9995|63.61|65.2|65.0|0|107|15.21|92|1.0|1.0|1.0|0.8684|0.9319|1.0|
-|contig_6515|SAMPLE-01|12315|0.446|7669|0.9985|91.51|92.5|92.0|0|195|23.98|41|1.0|1.0|1.0|0.8321|0.9122|1.0|
-|contig_1720|SAMPLE-01|16856|0.312|4237|0.9993|37.85|38.25|38.0|0|56|7.961|57|1.0|1.0|1.0|0.8481|0.9209|1.0|
-|contig_878|SAMPLE-02|27538|0.608|1594|0.9999|9.262|9.161|9.0|0|21|3.42|92|1.0|1.0|1.0|0.7851|0.8861|1.0|
-|contig_6515|SAMPLE-02|12315|0.446|2562|0.9918|33.05|33.47|33.0|0|56|8.503|41|1.0|1.0|1.0|0.8324|0.9124|1.0|
-|contig_1720|SAMPLE-02|16856|0.312|926|0.9986|8.93|8.751|9.0|0|19|3.306|57|1.0|1.0|1.0|0.7848|0.8859|1.0|
-|contig_878|SAMPLE-03|27538|0.608|6395|1.0|37.32|37.21|37.0|0|75|11.46|92|1.0|1.0|1.0|0.8119|0.901|1.0|
-|contig_6515|SAMPLE-03|12315|0.446|300|0.9276|3.953|3.682|4.0|0|15|2.644|41|1.0|1.0|1.0|0.6796|0.8244|1.0|
-|contig_1720|SAMPLE-03|16856|0.312|18175|1.0|178.1|178.1|178.0|1|269|29.13|57|1.0|1.0|1.0|0.8659|0.9305|1.0|
+|**`contig`**|**`sample`**|**`length`**|**`gc_content`**|**`num_mapped_reads`**|**`detection`**|**`mean_cov`**|**`q2q3_cov`**|**`median_cov`**|**`min_cov`**|**`max_cov`**|**`std_cov`**|**`num_windows`**|**`actual_prop_windows_covered`**|**`expected_prop_windows_covered`**|**`normalized_spread`**|**`window_depth_evenness`**|**`spread_evenness_score`**|**`discov`**|**`read_identity_peak`**|**`fraction_of_reads_near_peak`**|
+|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|
+|contig_878|SAMPLE-01|27538|0.608|11877|0.9995|63.61|65.2|65.0|0|107|15.21|92|1.0|1.0|1.0|0.8684|0.9319|1.0|100.0|0.8186|
+|contig_6515|SAMPLE-01|12315|0.446|7669|0.9985|91.51|92.5|92.0|0|195|23.98|41|1.0|1.0|1.0|0.8321|0.9122|1.0|100.0|0.7967|
+|contig_1720|SAMPLE-01|16856|0.312|4237|0.9993|37.85|38.25|38.0|0|56|7.961|57|1.0|1.0|1.0|0.8481|0.9209|1.0|100.0|0.7635|
+|contig_878|SAMPLE-02|27538|0.608|1594|0.9999|9.262|9.161|9.0|0|21|3.42|92|1.0|1.0|1.0|0.7851|0.8861|1.0|100.0|0.5483|
+|contig_6515|SAMPLE-02|12315|0.446|2562|0.9918|33.05|33.47|33.0|0|56|8.503|41|1.0|1.0|1.0|0.8324|0.9124|1.0|100.0|0.8173|
+|contig_1720|SAMPLE-02|16856|0.312|926|0.9986|8.93|8.751|9.0|0|19|3.306|57|1.0|1.0|1.0|0.7848|0.8859|1.0|100.0|0.6879|
+|contig_878|SAMPLE-03|27538|0.608|6395|1.0|37.32|37.21|37.0|0|75|11.46|92|1.0|1.0|1.0|0.8119|0.901|1.0|100.0|0.4042|
+|contig_6515|SAMPLE-03|12315|0.446|300|0.9276|3.953|3.682|4.0|0|15|2.644|41|1.0|1.0|1.0|0.6796|0.8244|1.0|100.0|0.4267|
+|contig_1720|SAMPLE-03|16856|0.312|18175|1.0|178.1|178.1|178.0|1|269|29.13|57|1.0|1.0|1.0|0.8659|0.9305|1.0|100.0|0.5802|
 
 ### Contig mode, minimal output:
 
@@ -65,19 +73,19 @@ These files can also contain distribution of coverage (discov) scores and relate
 
 ### Genome mode, default output
 
-19-column TAB delimited file, where each row represents a single bin/genome x sample pair:
+22-column TAB delimited file, where each row represents a single bin/genome x sample pair:
 
-|**`bin`**|**`sample`**|**`length`**|**`gc_content`**|**`num_mapped_reads`**|**`detection`**|**`mean_cov`**|**`q2q3_cov`**|**`median_cov`**|**`min_cov`**|**`max_cov`**|**`std_cov`**|**`num_windows`**|**`actual_prop_windows_covered`**|**`expected_prop_windows_covered`**|**`normalized_spread`**|**`window_depth_evenness`**|**`spread_evenness_score`**|**`discov`**|
-|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|
-|Bin_1|SAMPLE-01|27538|0.608|11877|0.9995|63.61|65.2|65.0|0|107|15.21|3|1.0|1.0|1.0|0.9701|0.9849|1.0|
-|Bin_2|SAMPLE-01|16856|0.312|4237|0.9993|37.85|38.25|38.0|0|56|7.961|2|1.0|1.0|1.0|0.0|0.0|0.9987|
-|Bin_3|SAMPLE-01|12315|0.446|7669|0.9985|91.51|92.5|92.0|0|195|23.98|2|1.0|1.0|1.0|0.0|0.0|0.9971|
-|Bin_1|SAMPLE-02|27538|0.608|1594|0.9999|9.262|9.161|9.0|0|21|3.42|3|1.0|1.0|1.0|0.9281|0.9634|1.0|
-|Bin_2|SAMPLE-02|16856|0.312|926|0.9986|8.93|8.751|9.0|0|19|3.306|2|1.0|1.0|1.0|0.0|0.0|0.9973|
-|Bin_3|SAMPLE-02|12315|0.446|2562|0.9918|33.05|33.47|33.0|0|56|8.503|2|1.0|1.0|1.0|0.0|0.0|0.9837|
-|Bin_1|SAMPLE-03|27538|0.608|6395|1.0|37.32|37.21|37.0|0|75|11.46|3|1.0|1.0|1.0|0.9435|0.9713|1.0|
-|Bin_2|SAMPLE-03|16856|0.312|18175|1.0|178.1|178.1|178.0|1|269|29.13|2|1.0|1.0|1.0|0.0|0.0|1.0|
-|Bin_3|SAMPLE-03|12315|0.446|300|0.9276|3.953|3.682|4.0|0|15|2.644|2|1.0|1.0|1.0|0.0|0.0|0.8605|
+|**`bin`**|**`sample`**|**`length`**|**`gc_content`**|**`num_mapped_reads`**|**`detection`**|**`mean_cov`**|**`q2q3_cov`**|**`median_cov`**|**`min_cov`**|**`max_cov`**|**`std_cov`**|**`num_windows`**|**`actual_prop_windows_covered`**|**`expected_prop_windows_covered`**|**`normalized_spread`**|**`window_depth_evenness`**|**`spread_evenness_score`**|**`discov`**|**`read_identity_peak`**|**`fraction_of_reads_near_peak`**|**`discov_interpretation`**|
+|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|
+|Bin_1|SAMPLE-01|27538|0.608|11877|0.9995|63.61|65.2|65.0|0|107|15.21|3|1.0|1.0|1.0|0.9701|0.9849|1.0|100.0|0.8186|a highly similar population (likely >= 99%% ANI) is present|
+|Bin_2|SAMPLE-01|16856|0.312|4237|0.9993|37.85|38.25|38.0|0|56|7.961|2|1.0|1.0|1.0|0.0|0.0|0.9987|100.0|0.7635|a highly similar population (likely >= 99%% ANI) is present|
+|Bin_3|SAMPLE-01|12315|0.446|7669|0.9985|91.51|92.5|92.0|0|195|23.98|2|1.0|1.0|1.0|0.0|0.0|0.9971|100.0|0.7967|a highly similar population (likely >= 99%% ANI) is present|
+|Bin_1|SAMPLE-02|27538|0.608|1594|0.9999|9.262|9.161|9.0|0|21|3.42|3|1.0|1.0|1.0|0.9281|0.9634|1.0|100.0|0.5483|a highly similar population (likely >= 99%% ANI) is present|
+|Bin_2|SAMPLE-02|16856|0.312|926|0.9986|8.93|8.751|9.0|0|19|3.306|2|1.0|1.0|1.0|0.0|0.0|0.9973|100.0|0.6879|a highly similar population (likely >= 99%% ANI) is present|
+|Bin_3|SAMPLE-02|12315|0.446|2562|0.9918|33.05|33.47|33.0|0|56|8.503|2|1.0|1.0|1.0|0.0|0.0|0.9837|100.0|0.8173|a highly similar population (likely >= 99%% ANI) is present|
+|Bin_1|SAMPLE-03|27538|0.608|6395|1.0|37.32|37.21|37.0|0|75|11.46|3|1.0|1.0|1.0|0.9435|0.9713|1.0|100.0|0.4042|a closely-related population (likely >= 95%% ANI) is present|
+|Bin_2|SAMPLE-03|16856|0.312|18175|1.0|178.1|178.1|178.0|1|269|29.13|2|1.0|1.0|1.0|0.0|0.0|1.0|100.0|0.5802|a highly similar population (likely >= 99%% ANI) is present|
+|Bin_3|SAMPLE-03|12315|0.446|300|0.9276|3.953|3.682|4.0|0|15|2.644|2|1.0|1.0|1.0|0.0|0.0|0.8605|100.0|0.4267|a closely-related population (likely >= 95%% ANI) is present|
 
 ### Genome mode, minimal output
 
@@ -212,3 +220,6 @@ cd TEST
 ```
 
 and run %(anvi-profile-blitz)s in corresponding modes.
+
+{:.notice}
+The BAM files in the mini test lack `MD` tags, so with them, the read identity columns will be NA. The values in the examples above come from the same BAM files after adding `MD` tags with `samtools calmd`.

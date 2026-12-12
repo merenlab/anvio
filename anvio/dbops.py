@@ -15,8 +15,8 @@ import datetime
 import textwrap
 import threading
 import itertools
-import scipy.signal
 import pandas as pd
+import networkx as nx
 
 # multiprocess is a fork of multiprocessing that uses the dill serializer instead of pickle
 # using the multiprocessing module directly results in a pickling error in Python 3.10 which
@@ -56,6 +56,7 @@ from anvio.tables.miscdata import TableForLayerAdditionalData
 from anvio.tables.miscdata import TableForLayerOrders
 from anvio.tables.kmers import KMerTablesForContigsAndSplits
 from anvio.tables.genelevelcoverages import TableForGeneLevelCoverages
+from anvio.tables.genelevelcoverages import TableForGeneLevelNormalizedCoverages
 from anvio.tables.contigsplitinfo import TableForContigsInfo, TableForSplitsInfo
 
 from anvio.pangenomegraphmanager import PangenomeGraphManager
@@ -3784,10 +3785,29 @@ class PanGraphSuperclass(PanSuperclass):
             gene_cluster_grouping_threshold, groupcompress)
         self.pangenome_graph.cut_edges(max_edge_length_filter)
 
-        region_sides_df, _ = self.pangenome_graph.summarize_all_components(
-            scope=self.p_meta.get('region_scope', 'global'))
-        self._refresh_region_caches(region_sides_df)
+        self._summarize_regions()
         self.p_meta['component'] = str(component)
+
+
+    def _summarize_regions(self):
+        """Summarize the regions of the graph in memory and refresh the region caches.
+
+        For the full genome set, the backbone flags stored in the db are honoured (they
+        keep the backbone of dbs migrated from older versions as it was). For a genome
+        subset they describe the wrong genome set, so core-ness follows the genomes in the
+        graph, and the fresh flags replace the stored ones in the node layers, which is
+        what the interface draws the backbone track from.
+        """
+        subset = len(self.genomes_of_interest) < len(self.genome_names)
+
+        region_sides_df, backbone_by_node = self.pangenome_graph.summarize_all_components(
+            scope=self.p_meta.get('region_scope', 'global'), use_stored_backbone=not subset)
+
+        if subset:
+            for node, data in self.pangenome_graph.graph.nodes(data=True):
+                data['layer'] = {**data['layer'], 'backbone': backbone_by_node.get(node, 0)}
+
+        self._refresh_region_caches(region_sides_df)
 
 
     def rerun_state(self, gene_cluster_grouping_threshold, groupcompress, max_edge_length_filter, component='CP_0001', genomes=None):
@@ -3836,9 +3856,7 @@ class PanGraphSuperclass(PanSuperclass):
             gene_cluster_grouping_threshold, groupcompress)
         self.pangenome_graph.cut_edges(max_edge_length_filter)
 
-        region_sides_df, _ = self.pangenome_graph.summarize_all_components(
-            scope=self.p_meta.get('region_scope', 'global'))
-        self._refresh_region_caches(region_sides_df)
+        self._summarize_regions()
 
         # dropping genomes can dissolve a component entirely, so the one the
         # interface last asked for may no longer be there to show
@@ -4015,8 +4033,11 @@ class PanGraphSuperclass(PanSuperclass):
         identical across subsets, which is precisely what makes successive subsets
         comparable to one another.
 
-        Node types ARE recomputed, since 'core' has to mean "in every genome the user
-        is currently looking at" or the colors on the screen tell a lie.
+        Node types ARE recomputed, in the region scope the db was built with (see
+        `recompute_node_types`): under 'component', genomes switched off do not count,
+        so 'core' means "in every active genome of the component"; under 'global',
+        rearrangement and duplication types stay as built and only the remaining nodes
+        are re-typed against the active genomes.
         """
         if genomes_of_interest:
             missing = sorted(set(genomes_of_interest) - set(self.genome_names))
@@ -4054,7 +4075,9 @@ class PanGraphSuperclass(PanSuperclass):
                 'gene_calls': gene_calls,
                 'synteny': synteny,
                 'type': data['node_type'],
-                'layer': self.items_additional_data_dict[node],
+                # a copy, since a subset writes its own backbone flags into it (see
+                # `_summarize_regions`) and the full set must find the stored ones again
+                'layer': dict(self.items_additional_data_dict[node]),
                 'position': (0, 0),
                 'group': '',
                 'alignment': json.loads(data['alignment_summary']),
@@ -4087,28 +4110,66 @@ class PanGraphSuperclass(PanSuperclass):
             self.pangenome_graph.graph.add_edge(data['source'], data['target'], **graph_data)
 
         if subsetting:
+            self.split_disconnected_components()
             self.recompute_node_types()
 
         self.pangenome_graph_initialized = True
 
 
+    def split_disconnected_components(self):
+        """Give every piece of a component that a genome subset cut apart a component id of its own.
+
+        Dropping genomes drops the nodes and edges only they had, which can leave a stored
+        component in several disconnected pieces. Those pieces would share one id, while the
+        layout puts every weakly connected piece into its own coordinate frame, so the
+        interface would draw them on top of each other, and their regions would be summarized
+        as one. The largest piece keeps the stored id, so the component the user is looking at
+        keeps its name; the others get new ids after the largest id in the db, so they can't
+        be mistaken for a stored component that is merely absent from this subset.
+        """
+        G = self.pangenome_graph.graph
+
+        nodes_by_component = {}
+        for node, data in G.nodes(data=True):
+            nodes_by_component.setdefault(data['component_id'], []).append(node)
+
+        next_id = max(int(str(data['component_id']).split('_')[1]) for data in self.nodes.values()) + 1
+
+        for component_id in sorted(nodes_by_component, key=lambda cid: int(cid.split('_')[1])):
+            pieces = list(nx.weakly_connected_components(G.subgraph(nodes_by_component[component_id])))
+            if len(pieces) < 2:
+                continue
+
+            pieces.sort(key=lambda piece: (-len(piece), min(piece)))
+            for piece in pieces[1:]:
+                new_component_id = f"CP_{next_id:04d}"
+                next_id += 1
+                for node in piece:
+                    G.nodes[node]['component_id'] = new_component_id
+
+
     def recompute_node_types(self):
-        """Re-type the nodes of the current (subset) graph so that 'core' means "in
-        every genome currently in the graph" rather than "in every genome in the db".
+        """Re-type the nodes of the current (subset) graph in the scope the db was built
+        with (`region_scope`), so that inactive genomes don't count towards core.
 
-        The engine's `compute_node_types` does the actual work, in its 'global' scope,
-        with both of its inputs synthesized from the graph in memory:
+        The engine's `compute_node_types` does the work, with `line_to_genome` as a
+        self-map over the active genomes (it only provides the genome denominator, and
+        node membership is read from the mirrored `gene_calls` dicts):
 
-          * `line_to_genome` only matters here for the genome denominator, and the
-            function reads node membership from the mirrored `gene_calls` dicts, so a
-            self-map over the active genomes is all it needs.
+          * 'component': the nodes are typed per component exactly as during the build,
+            with the active genomes in each component as the denominator. A node that is
+            core in its component stays core when some of the component's genomes are
+            switched off, and a node that only lacked the switched-off genomes becomes
+            core. Split status and multi-copy are counted from the surviving SynGCs of
+            the component, just as the build counts them from the component's SynGCs.
 
-          * `gene_clusters` only feeds `parent_multi_copy`. Deriving it from the
-            surviving nodes means a genome counts as multi-copy for a parent GC when it
-            appears in two or more surviving super-nodes of that GC -- the same rule the
-            'component' scope uses. It differs from the pan-db-backed version, which
-            also counts genes that never made it into the graph, but this way the answer
-            follows from what the user is actually looking at.
+          * 'global': a parent GC with SynGCs in several places (typically in several
+            components) is a rearrangement or duplication, and a genome subset must not
+            change that, even when the subset removes every other SynGC of the GC. So
+            those nodes keep the type they were built with, and only the unsplit nodes
+            are re-typed as core / accessory / singleton against the active genomes.
+            (A subset only removes SynGCs, so no unsplit node can become split, and the
+            multi-copy input is never read for the nodes that are re-typed.)
 
         `rna` is a call-type override the engine applied from the CONTIGS.dbs, which is
         not something a genome subset can change, so those nodes keep their type.
@@ -4116,15 +4177,22 @@ class PanGraphSuperclass(PanSuperclass):
         from anvio.pangenomegraphengine import compute_node_types
 
         G = self.pangenome_graph.graph
+        scope = self.p_meta.get('region_scope', 'global')
 
         rna_nodes = {n for n, d in G.nodes(data=True) if d.get('type') == 'rna'}
 
         line_to_genome = {g: g for g in self.genomes_of_interest}
-        gene_clusters = {(genome, gene_call): n.rsplit('_', 1)[0]
-                         for n, d in G.nodes(data=True)
-                         for genome, gene_call in d['gene_calls'].items()}
 
-        compute_node_types(G, line_to_genome, gene_clusters, scope='global')
+        if scope == 'component':
+            # the 'component' scope counts multi-copy from the graph itself and never reads `gene_clusters`
+            compute_node_types(G, line_to_genome, gene_clusters={}, scope='component')
+        else:
+            compute_node_types(G, line_to_genome, gene_clusters={}, scope='global')
+
+            for n, d in G.nodes(data=True):
+                built_type = self.nodes[n]['node_type']
+                if built_type in ('rearrangement', 'duplication'):
+                    d['type'] = built_type
 
         for n in rna_nodes:
             G.nodes[n]['type'] = 'rna'
@@ -4166,27 +4234,29 @@ class PanGraphSuperclass(PanSuperclass):
         return self.gene_callers_id_to_synteny_gene_cluster
 
     def init_synteny_gene_clusters(self):
+        # every node is a synteny gene cluster here, including the `GC_UNKNOWN` ones (genes the
+        # pan-db has no gene cluster for, such as tRNAs and rRNAs), so they show up in summaries,
+        # collections, and exports like any other node
         for node, data in self.nodes.items():
-            if data['gene_cluster_id'] != 'GC_00000000':
-                self.synteny_gene_clusters[node] = {}
-                node_gene_calls = json.loads(data['gene_calls_json'])
-                alignment_summary = json.loads(data['alignment_summary'])
-                for genome_name in self.genome_names:
-                    self.synteny_gene_clusters[node][genome_name] = []
-                    if genome_name in node_gene_calls:
-                        gene_callers_id = node_gene_calls[genome_name]
-                        self.synteny_gene_clusters[node][genome_name] += [gene_callers_id]
+            self.synteny_gene_clusters[node] = {}
+            node_gene_calls = json.loads(data['gene_calls_json'])
+            alignment_summary = json.loads(data['alignment_summary'])
+            for genome_name in self.genome_names:
+                self.synteny_gene_clusters[node][genome_name] = []
+                if genome_name in node_gene_calls:
+                    gene_callers_id = node_gene_calls[genome_name]
+                    self.synteny_gene_clusters[node][genome_name] += [gene_callers_id]
 
-                        if genome_name not in self.gene_callers_id_to_synteny_gene_cluster:
-                            self.gene_callers_id_to_synteny_gene_cluster[genome_name] = {}
+                    if genome_name not in self.gene_callers_id_to_synteny_gene_cluster:
+                        self.gene_callers_id_to_synteny_gene_cluster[genome_name] = {}
 
-                        self.gene_callers_id_to_synteny_gene_cluster[genome_name][gene_callers_id] = node
+                    self.gene_callers_id_to_synteny_gene_cluster[genome_name][gene_callers_id] = node
 
-                        if self.synteny_gene_clusters_gene_alignments_available:
-                            if genome_name not in self.synteny_gene_clusters_gene_alignments:
-                                self.synteny_gene_clusters_gene_alignments[genome_name] = {}
+                    if self.synteny_gene_clusters_gene_alignments_available:
+                        if genome_name not in self.synteny_gene_clusters_gene_alignments:
+                            self.synteny_gene_clusters_gene_alignments[genome_name] = {}
 
-                            self.synteny_gene_clusters_gene_alignments[genome_name][gene_callers_id] = alignment_summary[genome_name]
+                        self.synteny_gene_clusters_gene_alignments[genome_name][gene_callers_id] = alignment_summary[genome_name]
 
         self.synteny_gene_clusters_initialized = True
 
@@ -4263,6 +4333,7 @@ class ProfileSuperclass(object):
         # these are initialized by the member function `init_gene_level_coverage_stats_dicts`. but you knew
         # that already because you are a smart ass.
         self.gene_level_coverage_stats_dict = {}
+        self.gene_level_normalized_coverage_stats_dict = {}
         self.split_coverage_values_per_nt_dict = {}
 
         # this one becomes the object that gives access to the auxiliary data ops for split coverages
@@ -4304,7 +4375,6 @@ class ProfileSuperclass(object):
         init_split_coverage_values_per_nt = A('init_split_coverage_values_per_nt')
         outliers_threshold = A('outliers_threshold')
         zeros_are_outliers = A('zeros_are_outliers')
-        self.inseq_stats = A('inseq_stats')
 
         # early on let's check some ground truth
         if not self.profile_db_path:
@@ -4425,33 +4495,6 @@ class ProfileSuperclass(object):
 
         self.progress.end()
 
-        # learn the number of mapped reads and set it in a nice variable VERY CAREFULLY (blank profiles don't have it,
-        # and some ancient anvi'o databases may be lacking it).
-        if self.p_meta['blank']:
-            self.num_mapped_reads_per_sample = None
-        else:
-            if self.p_meta['merged']:
-                if 'total_reads_mapped' not in self.p_meta:
-                    self.num_mapped_reads_per_sample = None
-                else:
-                    total_reads_mapped = [int(num_reads) for num_reads in self.p_meta['total_reads_mapped'].split(',')]
-                    self.num_mapped_reads_per_sample = {self.p_meta['samples'][i]: total_reads_mapped[i] for i in range(0, len(self.p_meta['samples']))}
-            else:
-                sample_name = self.p_meta['samples'][0]
-
-                # create a copy of the args to avoid some misunderstanding downstream when THIS class is initiated with
-                # a gene_mode = True statement. Here we are trying to learn the layer additional data from a profile
-                # database. But if genes_mod = True, TableForLayerAdditionalData class will try to initialize for a genes
-                # database rather than a profile database. this workaround addresses that issue:
-                args = copy.deepcopy(self.args)
-                args.gene_mode = False
-                keys, data = TableForLayerAdditionalData(args, p=self.progress).get()
-
-                if 'total_reads_mapped' not in data[sample_name]:
-                    self.num_mapped_reads_per_sample = None
-                else:
-                    self.num_mapped_reads_per_sample = {sample_name: int(data[sample_name]['total_reads_mapped'])}
-
         profile_db.disconnect()
 
         self.p_meta['available_item_orders'], self.item_orders = get_item_orders_from_db(self.profile_db_path)
@@ -4536,7 +4579,6 @@ class ProfileSuperclass(object):
         table_for_gene_level_coverages = TableForGeneLevelCoverages(self.genes_db_path,
                                                                     parameters,
                                                                     split_names=self.split_names_of_interest,
-                                                                    mode="INSEQ" if self.inseq_stats else "STANDARD",
                                                                     run=self.run)
 
         if gene_caller_ids_to_exclude:
@@ -4555,13 +4597,174 @@ class ProfileSuperclass(object):
         table_for_gene_level_coverages = TableForGeneLevelCoverages(self.genes_db_path,
                                                                     parameters,
                                                                     split_names=self.split_names_of_interest,
-                                                                    mode="INSEQ" if self.inseq_stats else "STANDARD",
                                                                     run=self.run)
 
         self.gene_level_coverage_stats_dict = table_for_gene_level_coverages.read()
 
 
-    def init_gene_level_coverage_stats_dicts(self, min_cov_for_detection=0, outliers_threshold=1.5, zeros_are_outliers=False, callback=None, callback_interval=100, init_split_coverage_values_per_nt=False, gene_caller_ids_of_interest=set([])):
+    def init_gene_level_normalized_coverage_stats_dicts(self, compute_if_missing=False):
+        """Populate `self.gene_level_normalized_coverage_stats_dict`.
+
+        If the genes database already has normalized coverage stats stored, reads them from
+        there regardless of `compute_if_missing`. Otherwise, if `compute_if_missing` is True,
+        computes all five normalizations from `non_outlier_mean_coverage` values in
+        `self.gene_level_coverage_stats_dict` and stores them in the genes database. If it
+        is False, leaves the dictionary empty.
+
+        Parameters
+        ==========
+        compute_if_missing : bool
+            Whether to compute and store normalized coverage stats when the genes database
+            does not have them yet.
+        """
+
+        if not self.genes_db_path or not self.genes_db_available:
+            if compute_if_missing:
+                raise ConfigError("Normalized gene-level coverage stats can only be computed when a genes "
+                                  "database is available, but anvi'o could not find one for this run :/")
+
+            return
+
+        genes_db_obj = db.DB(self.genes_db_path, None, ignore_version=True)
+        normalized_coverages_stored = genes_db_obj.get_meta_value('gene_level_normalized_coverages_stored', return_none_if_not_in_table=True)
+        genes_db_obj.disconnect()
+
+        if normalized_coverages_stored:
+            table = TableForGeneLevelNormalizedCoverages(self.genes_db_path, run=self.run, progress=self.progress)
+            self.gene_level_normalized_coverage_stats_dict = table.read()
+            return
+
+        if not compute_if_missing:
+            return
+
+        # z-scores are meaningless with a single sample. for new genes databases the user is asked to opt out explicitly
+        # (see `init_gene_level_coverage_stats_dicts`), but existing ones are not, so we quietly skip them here
+        if self.p_meta['num_samples'] == 1:
+            return
+
+        if not len(self.gene_level_coverage_stats_dict):
+            raise ConfigError("Normalized gene-level coverage stats cannot be computed because the raw "
+                              "gene-level coverage stats dictionary is empty. Please make sure "
+                              "`init_gene_level_coverage_stats_dicts` ran successfully before calling "
+                              "this function.")
+
+        self.compute_and_store_gene_level_normalized_coverage_stats()
+
+
+    def compute_and_store_gene_level_normalized_coverage_stats(self):
+        """Compute all five normalizations of `non_outlier_mean_coverage` and store them.
+
+        Normalizations computed
+        =======================
+        log1p                  : log(non_outlier_mean_coverage + 1), reduces dynamic range
+        cov_per_million        : non_outlier_mean_coverage / mapped_reads_in_sample * 1e6, mean
+                                 coverage depth per million mapped reads (note that this is not
+                                 CPM, i.e., counts per million); accounts for differences in
+                                 sequencing depth across samples
+        zscore_raw             : per-gene z-score of raw non_outlier_mean_coverage across samples;
+                                 captures how many standard deviations a gene's coverage in a
+                                 given sample deviates from that gene's mean coverage across all
+                                 samples
+        zscore_log1p           : same as zscore_raw but applied to log1p-transformed values
+        zscore_cov_per_million : same as zscore_raw but applied to cov_per_million values
+
+        For any gene where the standard deviation across samples is 0 (including genes with
+        0 coverage in all samples), z-scores are set to 0.0. Profile databases with a single
+        sample are not accepted, since all z-scores would be 0.0.
+
+        Notes
+        =====
+        - cov_per_million and zscore_cov_per_million require the number of reads mapped to each sample, which is read
+          from the 'total_reads_mapped' key in the layer additional data of the profile
+          database. If it is not available for every sample (e.g., very old databases),
+          nothing is computed or stored, and a warning is emitted.
+        """
+
+        sample_names = self.p_meta['samples']
+
+        # learn the number of reads mapped to each sample from the layer additional data of the profile
+        # database. we read it by sample name, rather than from the comma-separated 'total_reads_mapped'
+        # value in the self table of merged profiles, since the order of that list follows the order of
+        # input profiles, which is not necessarily the order of `self.p_meta['samples']`. we explicitly set
+        # `gene_mode` to False, otherwise TableForLayerAdditionalData would read from the genes database.
+        layer_data_args = argparse.Namespace(profile_db=self.profile_db_path, gene_mode=False)
+        _, layer_additional_data = TableForLayerAdditionalData(layer_data_args, r=terminal.Run(verbose=False), p=terminal.Progress(verbose=False)).get()
+
+        if all(s in layer_additional_data and 'total_reads_mapped' in layer_additional_data[s] for s in sample_names):
+            num_mapped_reads_per_sample = {s: int(layer_additional_data[s]['total_reads_mapped']) for s in sample_names}
+        else:
+            num_mapped_reads_per_sample = None
+
+        if not num_mapped_reads_per_sample or not all(num_mapped_reads_per_sample.values()):
+            self.run.warning("Anvi'o was going to compute normalized gene-level coverage stats (log1p, cov_per_million, and "
+                             "z-scores), but it needs the number of reads mapped per sample to compute coverage-per-million-based "
+                             "normalizations, and this information is not available for your profile database. "
+                             "This can happen with very old anvi'o profile databases that pre-date storage of "
+                             "this value. Anvi'o will skip this step, and normalized views will not be available. "
+                             "Everything else will work as usual.", header="NO NORMALIZED GENE COVERAGES FOR YOU")
+            return
+
+        gene_callers_ids = sorted(self.gene_level_coverage_stats_dict.keys())
+
+        if len(sample_names) == 1:
+            raise ConfigError("compute_and_store_gene_level_normalized_coverage_stats :: normalized gene-level coverage "
+                              "stats cannot be computed for a profile database with a single sample.")
+
+        self.progress.new("Computing gene-level normalized coverage stats")
+        self.progress.update("Building coverage matrix from non_outlier_mean_coverage values...")
+
+        # build genes x samples matrix of non_outlier_mean_coverage values
+        raw_matrix = numpy.zeros((len(gene_callers_ids), len(sample_names)), dtype=float)
+        for i, gene_callers_id in enumerate(gene_callers_ids):
+            for j, sample_name in enumerate(sample_names):
+                entry = self.gene_level_coverage_stats_dict[gene_callers_id].get(sample_name)
+                raw_matrix[i, j] = entry['non_outlier_mean_coverage'] if entry else 0.0
+
+        self.progress.update("Computing log1p...")
+        log1p_matrix = numpy.log1p(raw_matrix)
+
+        self.progress.update("Computing coverage per million mapped reads...")
+        mapped_reads = numpy.array([num_mapped_reads_per_sample[s] for s in sample_names], dtype=float)
+        cov_per_million_matrix = raw_matrix / mapped_reads * 1e6
+
+        self.progress.update("Computing z-scores...")
+
+        def zscore_matrix(matrix):
+            """Per-gene z-score across samples. Genes with std=0 get z-score of 0.0."""
+            means = matrix.mean(axis=1, keepdims=True)
+            stds = matrix.std(axis=1, keepdims=True)
+            with numpy.errstate(invalid='ignore'):
+                return numpy.where(stds == 0, 0.0, (matrix - means) / stds)
+
+        zscore_raw_matrix = zscore_matrix(raw_matrix)
+        zscore_log1p_matrix = zscore_matrix(log1p_matrix)
+        zscore_cov_per_million_matrix = zscore_matrix(cov_per_million_matrix)
+
+        self.progress.update("Assembling result dict...")
+        data = {}
+        for i, gene_callers_id in enumerate(gene_callers_ids):
+            data[gene_callers_id] = {}
+            for j, sample_name in enumerate(sample_names):
+                data[gene_callers_id][sample_name] = {'log1p': float(log1p_matrix[i, j]),
+                                                      'cov_per_million': float(cov_per_million_matrix[i, j]),
+                                                      'zscore_raw': float(zscore_raw_matrix[i, j]),
+                                                      'zscore_log1p': float(zscore_log1p_matrix[i, j]),
+                                                      'zscore_cov_per_million': float(zscore_cov_per_million_matrix[i, j])}
+
+        self.progress.end()
+
+        self.gene_level_normalized_coverage_stats_dict = data
+
+        table = TableForGeneLevelNormalizedCoverages(self.genes_db_path, run=self.run, progress=self.progress)
+        table.store(data)
+
+        self.run.warning(None, header="GENE LEVEL NORMALIZED COVERAGE STATS COMPUTED", lc="green")
+        self.run.info("Num genes", len(data))
+        self.run.info("Num samples", len(sample_names))
+        self.run.info("Normalizations", "log1p, cov_per_million, zscore_raw, zscore_log1p, zscore_cov_per_million")
+
+
+    def init_gene_level_coverage_stats_dicts(self, min_cov_for_detection=0, outliers_threshold=1.5, zeros_are_outliers=False, callback=None, callback_interval=100, init_split_coverage_values_per_nt=False, gene_caller_ids_of_interest=set([]), compute_gene_level_normalized_coverages=False):
         """This function will populate both `self.split_coverage_values_per_nt_dict` and
            `self.gene_level_coverage_stats_dict`.
 
@@ -4577,7 +4780,7 @@ class ProfileSuperclass(object):
             'min_cov_for_detection': min_cov_for_detection,
             'outliers_threshold': outliers_threshold,
             'zeros_are_outliers': zeros_are_outliers,
-            'mode': 'INSEQ' if self.inseq_stats else 'STANDARD'
+            'mode': 'STANDARD'
         }
 
         if self.p_meta['blank']:
@@ -4585,6 +4788,20 @@ class ProfileSuperclass(object):
                              "Anvi'o will pretend nothing happened, and will return nothing. If you don't know what this "
                              "is warning you about, just carry on.")
             return
+
+        # normalized gene-level coverages include per-gene z-scores across samples, which are meaningless with a single
+        # sample. so when a genes database is about to be created for a single-sample profile, we want the user to
+        # explicitly opt out of them. we check this here, before anything is computed or a genes database is created,
+        # so the user can simply re-run the same command with the skip flag. if the genes database already exists, the
+        # user has made this decision before, and we don't ask again (normalized coverages will simply not be computed,
+        # see `init_gene_level_normalized_coverage_stats_dicts`)
+        if compute_gene_level_normalized_coverages and self.genes_db_path and not self.genes_db_available and self.p_meta['num_samples'] == 1:
+            raise ConfigError(f"Your profile database has only one sample ('{self.p_meta['samples'][0]}'). By default, anvi'o "
+                              f"computes normalized gene-level coverage stats when it generates gene-level coverage stats for "
+                              f"a genes database, but these include per-gene z-scores across samples, which are not meaningful "
+                              f"with a single sample. Please run the same command again with the flag "
+                              f"`--skip-computing-gene-level-normalized-coverages`, so it is clear to everyone that normalized "
+                              f"coverage values will not be computed, and normalized views will not be available.")
 
         if not self.auxiliary_profile_data_available:
             raise ConfigError("Someone is asking gene-level coverage stats to be computed, but then there is no AUXILIARY-DATA.db "
@@ -4620,25 +4837,7 @@ class ProfileSuperclass(object):
         if self.genes_db_path and self.genes_db_available:
             # THIS IS A SPECIAL CASE, where someone is initializing the gene-level coverage
             # stats for a single bin. In this case anvi'o will want to work with a genes
-            # database to read from, or to populate one for later uses. But the proplem is,
-            # we may be called from a part of the code that doesn't know what KIND of genes
-            # database is being called. Therefore, the `parameters` dict we are about to send
-            # to `init_gene_level_coverage_stats_from_genes_db` may contain the default
-            # `mode` value set before. BUT WE DON'T WANT THAT.
-            mode_set_in_db = db.DB(self.genes_db_path, client_version=None, ignore_version=True).get_meta_value('mode')
-
-            self.run.warning("A gene stats database of type '%s' is found (anvi'o hopes that this is the type of stats you "
-                             "were expecting to find)." % mode_set_in_db.upper())
-
-            parameters['mode'] = mode_set_in_db
-
-            # since we are here and learned the mode, we can also set the self.inseq_stats variable IF the table
-            # is actually inseq stats table. if we don't do this, the interactive interface will never load the inseq
-            # data because this variable is not set anywhere :/ the best practice would have been using a mode variable
-            # rather than an operation specific boolean flag, but well .. apologies to future generations of developers:
-            if mode_set_in_db == "INSEQ":
-                self.inseq_stats = True
-
+            # database to read from, or to populate one for later uses.
             self.init_gene_level_coverage_stats_from_genes_db(parameters)
         elif self.genes_db_path and not self.genes_db_available:
             self.run.warning("You don't seem to have a genes database associated with your profile database. "
@@ -4657,13 +4856,17 @@ class ProfileSuperclass(object):
             if init_split_coverage_values_per_nt:
                 self.init_split_coverage_values_per_nt_dict(split_names)
 
+            # normalized coverage stats are read from the genes database whenever they are stored there,
+            # and computed only if the caller asked for it
+            self.init_gene_level_normalized_coverage_stats_dicts(compute_if_missing=compute_gene_level_normalized_coverages)
+
             # we have nothing to do here anymore. and can return.
             return
 
         # if we have not 'returned' yet it means we gotta go through this
         self.init_split_coverage_values_per_nt_dict(split_names)
 
-        self.progress.new('Computing gene-level coverage stats in %s mode...' % ('INSEQ' if self.inseq_stats else 'STANDARD'))
+        self.progress.new('Computing gene-level coverage stats ...')
         self.progress.update('...')
 
         num_splits, counter = len(split_names), 1
@@ -4707,6 +4910,8 @@ class ProfileSuperclass(object):
                 # we computed all the stuff, and we can as well store them into the genes db.
                 self.store_gene_level_coverage_stats_into_genes_db(parameters, gene_caller_ids_to_exclude=failed_gene_caller_ids_set)
 
+        self.init_gene_level_normalized_coverage_stats_dicts(compute_if_missing=compute_gene_level_normalized_coverages)
+
 
     def init_split_coverage_values_per_nt_dict(self, split_names=None):
         if not self.auxiliary_profile_data_available:
@@ -4730,11 +4935,7 @@ class ProfileSuperclass(object):
 
 
     def get_gene_level_coverage_stats_entry_for_default(self, gene_callers_id, split_coverage, sample_name, gene_start, gene_stop, gene_length, outliers_threshold=1.5):
-        """Returns coverage stats for a single gene in default mode.
-
-        The alternative to this mode is the INSEQ/Tn-SEQ mode that is handled in `get_gene_level_coverage_stats_entry_for_inseq`,
-        where coverage statistics are computed differently.
-        """
+        """Returns coverage stats for a single gene."""
         # and recover the gene coverage array per position for a given sample:
         gene_coverage_values_per_nt = split_coverage[sample_name][gene_start:gene_stop]
 
@@ -4768,108 +4969,6 @@ class ProfileSuperclass(object):
                 'non_outlier_coverage_std': non_outlier_coverage_std,
                 'gene_coverage_values_per_nt': gene_coverage_values_per_nt,
                 'non_outlier_positions': non_outlier_positions}
-
-
-    def get_gene_level_coverage_stats_entry_for_inseq(self, gene_callers_id, split_coverage, sample_name, gene_start, gene_stop, gene_length, outliers_threshold=0.9):
-        """Returns coverage stats for a single gene in INSEQ/Tn-SEQ mode.
-
-           The alternative to this mode is the default mode that is handled in `get_gene_level_coverage_stats_entry_for_default`,
-           where coverage statistics are computed in most conventional ways.
-        """
-
-        # Lets ignore those pesky warnings...
-        numpy.seterr(divide='ignore', over='ignore')
-
-        if not len(self.num_mapped_reads_per_sample):
-            raise ConfigError("Total read counts were not set for this database, without which INSEQ/Tn-SEQ coverage stats "
-                              "can't be recovered :/ This number is automatically set by anvi'o during profiling given the "
-                              "short read information in BAM files that match to contigs of interest. If you are working with "
-                              "a 'blank' anvi'o profile database, there is no hope for you (since there is no BAM files involved "
-                              "in that workflow), but if you are working with a legacy database there are other ways to set this "
-                              "number (for instance, by using `anvi-db-info` program to set a `total_reads_mapped` variable). "
-                              "If you want to do this but have no idea how this would work, please get in touch with the anvi'o "
-                              "community and someone will help you :)")
-
-        total_read_counts_in_sample = self.num_mapped_reads_per_sample[sample_name]
-        gene_coverage_values_per_nt = split_coverage[sample_name][gene_start:gene_stop]
-
-        # if we fail the following, there is something absolutely very very wrong with
-        # this gene call as it does not seem to be in the split in which it is supposed
-        # to be.
-        if not len(gene_coverage_values_per_nt):
-            return None
-
-        # variables for INSEQ/Tn-SEQ views
-        mean_coverage = 0
-        total_counts_of_sites_in_gene = 0
-        total_counts_of_sites_in_gene_normalized = 0
-        mean_three_prime = 0
-        below_threshold = 0
-
-        # Split gene coverage values into splits that are nonzero
-        insertion_splits_nonzero = [numpy.array(list(g)) for k, g in itertools.groupby(gene_coverage_values_per_nt, lambda x: x != 0) if k]
-        if insertion_splits_nonzero:
-            for split in insertion_splits_nonzero:
-                ta_sites = scipy.signal.find_peaks(split)[0]
-
-                gene_sites_stats = list()
-                if ta_sites.any():
-                    # If we found high peaks, then we check if they are TA sites.
-                    for ta_index in ta_sites:
-                        index_highest_peak = numpy.where(gene_coverage_values_per_nt == split[ta_index])[0][0]
-                        value_highest_peak = gene_coverage_values_per_nt[index_highest_peak]
-
-                        # Need to check left and right indexes to see it part of TA site
-                        check_sites_dict = {gene_coverage_values_per_nt[index_highest_peak + 1]: index_highest_peak + 1,
-                                            gene_coverage_values_per_nt[index_highest_peak - 1]: index_highest_peak - 1}
-
-                        # Need to check left and right indexes to see it part of TA site
-                        value_second_highest_possible_peak = min(check_sites_dict.keys(), key=lambda x: abs(x - value_highest_peak))
-                        index_second_highest_possible_peak = check_sites_dict[value_second_highest_possible_peak]
-
-                        # Decide which one is left and right.
-                        if index_highest_peak > index_second_highest_possible_peak:
-                            index_left_ta, index_right_ta = index_second_highest_possible_peak, index_highest_peak
-                        elif index_highest_peak < index_second_highest_possible_peak:
-                            index_left_ta, index_right_ta = index_highest_peak, index_second_highest_possible_peak
-
-                        value_left_ta, value_right_ta = gene_coverage_values_per_nt[index_left_ta], gene_coverage_values_per_nt[index_right_ta]
-
-                        # Now, average left and right counts, and get three prime value.
-                        count_site_in_gene = (value_left_ta + value_right_ta) / 2
-                        three_prime = (index_right_ta + 1) / gene_length
-
-                        gene_sites_stats.append(
-                            {"l": index_left_ta, "r": index_right_ta, "l_value": value_left_ta, "r_value": value_right_ta, '3-primeness': three_prime,
-                             'count': count_site_in_gene})
-
-                        total_counts_of_sites_in_gene += count_site_in_gene
-
-                    # CPM math
-                    total_counts_of_sites_in_gene_normalized = (total_counts_of_sites_in_gene * 10e6) / total_read_counts_in_sample
-                    # Disruption in gene math
-                    mean_three_prime = numpy.mean(numpy.array([i['3-primeness'] for i in gene_sites_stats]))
-                    # Calculate the proportion of insertions that fell below the outlier threshold, important for knowing if insertions are effective
-                    below_threshold = round(sum([i["count"] for i in gene_sites_stats if i['3-primeness'] <= outliers_threshold])/total_counts_of_sites_in_gene * 100, 2)
-
-                # Didnt find any TA site :( life is sad
-                # Lets be sad and take the mean of whole split, whatever
-                else:
-                    pass
-                mean_coverage += numpy.mean(split)
-
-            # Check that counts are not too small... Think about dead bacteria that dont actually contribute to fitness.
-            if mean_coverage < 3:
-                mean_coverage = 0
-
-        return {'gene_callers_id': gene_callers_id,
-                'sample_name': sample_name,
-                'gene_coverage_values_per_nt': gene_coverage_values_per_nt,
-                'mean_coverage': float(mean_coverage),
-                'insertions': total_counts_of_sites_in_gene,
-                'insertions_normalized': total_counts_of_sites_in_gene_normalized,
-                'mean_disruption': mean_three_prime,
-                'below_disruption': below_threshold}
 
 
     def get_gene_level_coverage_stats(self, split_name, contigs_db, min_cov_for_detection=0, outliers_threshold=1.5,
@@ -4945,22 +5044,13 @@ class ProfileSuperclass(object):
 
             # the magic happens here:
             for sample_name in self.p_meta['samples']:
-                if self.inseq_stats:
-                    gene_coverage_stats = self.get_gene_level_coverage_stats_entry_for_inseq(gene_callers_id=gene_callers_id,
-                                                                                             split_coverage=split_coverage,
-                                                                                             sample_name=sample_name,
-                                                                                             gene_start=gene_start,
-                                                                                             gene_stop=gene_stop,
-                                                                                             gene_length=gene_length,
-                                                                                             outliers_threshold=outliers_threshold)
-                else:
-                    gene_coverage_stats = self.get_gene_level_coverage_stats_entry_for_default(gene_callers_id=gene_callers_id,
-                                                                                               split_coverage=split_coverage,
-                                                                                               sample_name=sample_name,
-                                                                                               gene_start=gene_start,
-                                                                                               gene_stop=gene_stop,
-                                                                                               gene_length=gene_length,
-                                                                                               outliers_threshold=outliers_threshold)
+                gene_coverage_stats = self.get_gene_level_coverage_stats_entry_for_default(gene_callers_id=gene_callers_id,
+                                                                                           split_coverage=split_coverage,
+                                                                                           sample_name=sample_name,
+                                                                                           gene_start=gene_start,
+                                                                                           gene_stop=gene_stop,
+                                                                                           gene_length=gene_length,
+                                                                                           outliers_threshold=outliers_threshold)
 
                 if not gene_coverage_stats:
                     # if we got a None here, it means there was something wrong with this gene caller.
@@ -5448,7 +5538,7 @@ class GenesDatabase:
         self.db.create_table(t.layer_additional_data_table_name, t.layer_additional_data_table_structure, t.layer_additional_data_table_types)
         self.db.create_table(t.layer_orders_table_name, t.layer_orders_table_structure, t.layer_orders_table_types)
         self.db.create_table(t.gene_level_coverage_stats_table_name, t.gene_level_coverage_stats_table_structure, t.gene_level_coverage_stats_table_types)
-        self.db.create_table(t.gene_level_inseq_stats_table_name, t.gene_level_inseq_stats_table_structure, t.gene_level_inseq_stats_table_types)
+        self.db.create_table(t.gene_level_normalized_coverages_table_name, t.gene_level_normalized_coverages_table_structure, t.gene_level_normalized_coverages_table_types)
         self.db.create_table(t.collections_info_table_name, t.collections_info_table_structure, t.collections_info_table_types)
         self.db.create_table(t.collections_bins_info_table_name, t.collections_bins_info_table_structure, t.collections_bins_info_table_types)
         self.db.create_table(t.collections_splits_table_name, t.collections_splits_table_structure, t.collections_splits_table_types)
@@ -5468,6 +5558,7 @@ class GenesDatabase:
 
         self.db.set_meta_value('creation_date', time.time())
         self.db.set_meta_value('gene_level_coverages_stored', False)
+        self.db.set_meta_value('gene_level_normalized_coverages_stored', False)
         self.db.set_meta_value('items_ordered', False)
 
         self.disconnect()
