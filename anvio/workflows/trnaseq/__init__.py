@@ -67,7 +67,7 @@ class TRNASeqWorkflow(WorkflowSuperClass):
         # Load table of sample info from samples_txt.
         self.samples_txt_file = self.get_param_value_from_config(['samples_txt'])
         if self.run_iu_merge_pairs:
-            self.samples_txt = SamplesTxt(self.samples_txt_file)
+            self.samples_txt = SamplesTxt(self.samples_txt_file, expected_format='paired_end')
         else:
             # Without iu_merge_pairs, each sample is a FASTA file of merged reads in the 'fasta'
             # column. SamplesTxt expects FASTQ files of unmerged reads, and it refuses any row
