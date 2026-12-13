@@ -510,8 +510,29 @@ class WorkflowSuperClass:
             args.extend(['--dag'])
 
         log_file_path = filesnpaths.get_temp_file_path()
-        u.run_command(args, log_file_path)
+        exit_code = u.run_command(args, log_file_path)
         self.progress.end()
+
+        # Whether a failed dry run is an error depends on what the user asked for.
+        # With --dry-run or --save-workflow-graph, nothing runs after this dry run, so its result is
+        # the answer the user gets. If snakemake failed here and an error were NOT raised, anvi'o
+        # would exit with status 0 and report success for a workflow that cannot run.
+        # In every other case, go() starts snakemake again right after this function, and that run
+        # prints its own errors and exits with a non-zero status, so raising here adds nothing. It
+        # would also be wrong: unlike this dry run, that run includes the user's
+        # --additional-params, and those can make it succeed where this dry run fails. For example,
+        # after a workflow is interrupted, snakemake marks its unfinished output files as
+        # incomplete. This dry run then fails on those files, while the next run with
+        # '--additional-params --rerun-incomplete' recreates them and continues.
+        if exit_code and self.dry_run_only:
+            with open(log_file_path) as log_file:
+                # skip the date and command lines that `run_command` writes first
+                snakemake_lines = log_file.readlines()[2:]
+            snakemake_output = ' '.join(''.join(snakemake_lines).split())
+
+            raise ConfigError(f"Snakemake could not complete a dry run of this workflow. It said "
+                              f"\"{snakemake_output}\". The same text, with its line breaks, is in "
+                              f"'{log_file_path}'.")
 
         # here we're getting the graph info from the log file like a dirty hacker
         # we are (it still may be better to do it elsewhere more appropriate .. so
