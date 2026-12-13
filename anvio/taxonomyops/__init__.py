@@ -1895,9 +1895,10 @@ class PopulateContigsDatabaseWithTaxonomy(TerminologyHelper):
                 break
 
         # take one of the hits from `df_max_identity`, and assign None to all taxonomic levels
-        # beyond `taxonomic_level`, which, after the loop above shows the proper level of
-        # assignment for this set
-        final_hit = df_max_identity.head(1)
+        # beyond `taxonomic_level`, which, after the loop above, shows the proper level of
+        # assignment for this set. Without the index reset, `.at[0, ...]` would add a new row
+        # instead of changing this hit whenever the hit is not the first of `raw_hits`.
+        final_hit = df_max_identity.head(1).reset_index(drop=True)
         for taxonomic_level_to_nullify in self.ctx.levels_of_taxonomy[self.ctx.levels_of_taxonomy.index(taxonomic_level) + 1:]:
             final_hit.at[0, taxonomic_level_to_nullify] = None
 
