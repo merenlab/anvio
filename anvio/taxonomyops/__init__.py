@@ -1512,6 +1512,8 @@ class PopulateContigsDatabaseWithTaxonomy(TerminologyHelper):
         self.run.info('Max number of target sequences', self.max_target_seqs)
         self.run.info('Max e-value to report alignments', self.evalue)
         self.run.info('Min percent identity to report alignments', self.min_pct_id)
+        if self.trna_focus:
+            self.run.info('Min alignment fraction of hits', self.min_alignment_fraction)
         self.run.info('Num aligment tasks running in parallel', self.num_parallel_processes)
         self.run.info('Num CPUs per aligment task', self.num_threads)
         self.run.info('Log file path', log_file_path)
@@ -1633,6 +1635,13 @@ class PopulateContigsDatabaseWithTaxonomy(TerminologyHelper):
 
         table.sort(key=lambda x: x[0])
 
+        alignment_fraction_note = ""
+        if self.trna_focus:
+            alignment_fraction_note = (f" Sequences also go unannotated when none of their "
+                                       f"alignments covers at least the fraction of their length "
+                                       f"set by `--min-alignment-fraction` (which is set to "
+                                       f"{self.min_alignment_fraction} in the current run).")
+
         i34_note = ""
         if self.search_a34_genes:
             a34_anticodon_dict = self.ctx.a34_anticodon_dict
@@ -1656,7 +1665,8 @@ class PopulateContigsDatabaseWithTaxonomy(TerminologyHelper):
                          f"data that are way too novel to hit anything in the GTDB above the percent identity cutoff set by the parameter "
                          f"`--min-percent-identity` to report alignments (which is set to {self.min_pct_id} in the current run). Or, "
                          f"you may have a lot of eukaryotic organisms, {self._SOURCE_DATA} sequences of which may have no representation "
-                         f"in the GTDB, in which case decreasing `--min-percent-identity` will only give you erroneous results.{i34_note}")
+                         f"in the GTDB, in which case decreasing `--min-percent-identity` will only give you erroneous results."
+                         f"{alignment_fraction_note}{i34_note}")
 
         anvio.TABULATE(table, header, numalign="center")
 
@@ -1712,7 +1722,12 @@ class PopulateContigsDatabaseWithTaxonomy(TerminologyHelper):
 
             anvio.TABULATE(table, header)
         else:
-            self.run.info_single(f"No hits to anything in {self.ctx.target_database_name} {self.ctx.target_database_release} at minimum percent identity of {self.min_pct_id} :/", nl_after=1, mc="red")
+            cutoffs_text = f"minimum percent identity of {self.min_pct_id}"
+            if self.trna_focus:
+                cutoffs_text += f" and minimum alignment fraction of {self.min_alignment_fraction}"
+            self.run.info_single(f"No hits to anything in {self.ctx.target_database_name} "
+                                 f"{self.ctx.target_database_release} at {cutoffs_text} :/",
+                                 nl_after=1, mc="red")
 
 
     def update_dict_with_taxonomy(self, d, mode=None):
@@ -1761,6 +1776,11 @@ class PopulateContigsDatabaseWithTaxonomy(TerminologyHelper):
             raw_search_output = diamond.blastp_stdin_multi(fasta_formatted_sequence)
             raw_search_outputs = [(item_name, raw_search_output)]
         elif self.trna_focus:
+            query_lengths = {}
+            for fasta_entry in fasta_formatted_sequence.split('>')[1:]:
+                query_id, query_sequence = fasta_entry.split('\n', 1)
+                query_lengths[query_id] = len(query_sequence.replace('\n', ''))
+
             searched_anticodons = [item_name, a34_anticodon] if a34_anticodon else [item_name]
 
             raw_search_outputs = []
@@ -1786,6 +1806,14 @@ class PopulateContigsDatabaseWithTaxonomy(TerminologyHelper):
                 if len(blastp_hit) and not blastp_hit.startswith('Query'):
                     fields = blastp_hit.split('\t')
 
+                    # A short alignment of a tRNA sequence can reach a higher percent identity than
+                    # a full-length one, which would let it decide the consensus.
+                    if self.trna_focus:
+                        aligned_query_length = int(fields[7]) - int(fields[6]) + 1
+                        alignment_fraction = aligned_query_length / query_lengths[fields[0]]
+                        if alignment_fraction < self.min_alignment_fraction:
+                            continue
+
                     try:
                         gene_callers_id = int(fields[0])
                     except:
@@ -1807,7 +1835,8 @@ class PopulateContigsDatabaseWithTaxonomy(TerminologyHelper):
                     hits_per_gene[gene_callers_id][searched_item_name].append(hit)
 
         # logging and reporting block
-        if (anvio.DEBUG or self.all_hits_output_file_path) and not len(hits_per_gene):
+        if ((anvio.DEBUG or show_all_hits or self.all_hits_output_file_path) and
+            not len(hits_per_gene)):
             with self.mutex:
                 if anvio.DEBUG or show_all_hits:
                     self.progress.reset()
