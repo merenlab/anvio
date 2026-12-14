@@ -348,6 +348,18 @@ class ColabFold:
         return out_dir
 
 
+    @staticmethod
+    def get_jobname(protein_id):
+        """Return the ColabFold jobname (FASTA header, and so the prefix of every output file) of a protein.
+
+        The jobname must not be a bare integer: after unpacking its MSAs as `0.a3m`, `1.a3m`, ... (one
+        per query, in FASTA order), colabfold_search renames each one to `<jobname>.a3m` while the later
+        ones are still waiting to be read. An integer jobname can therefore overwrite another query's
+        MSA, which silently loses MSAs and attaches the survivors to the wrong proteins.
+        """
+
+        return 'protein_%d' % protein_id
+
     def get_output_paths(self, out_dir, jobname):
         """Locate the best-model PDB and its scores JSON for a given jobname in a results directory.
 

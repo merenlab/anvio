@@ -1586,14 +1586,14 @@ class StructureSuperclass(object):
                     continue
                 if self.skip_gene_if_not_clean(gene, sequence=sequence):
                     continue
-                fasta.write('>%d\n%s\n' % (gene, sequence))
-                clean_genes.append(gene)
+                fasta.write('>%s\n%s\n' % (self.colabfold.get_jobname(gene), sequence))
+                clean_sequences[gene] = sequence
 
-        if not clean_genes:
+        if not clean_sequences:
             raise ConfigError("None of your genes of interest passed anvi'o's 'clean gene' checks, so there is nothing "
                               "for ColabFold to predict. Bye :'(")
 
-        return clean_genes
+        return clean_sequences
 
 
     def write_colabfold_checkpoint_manifest(self, out_dir, clean_genes, fasta_path):
@@ -1670,6 +1670,14 @@ class StructureSuperclass(object):
 
     def process_colabfold_gene(self, protein_id, out_dir):
         """Locate and parse a single gene's ColabFold output into a structure_info dict"""
+
+    def process_colabfold_gene(self, protein_id, out_dir, sequence):
+        """Locate and parse a single gene's ColabFold output into a structure_info dict.
+
+        The structure is only accepted if its residues spell `sequence`, the gene's amino acid sequence;
+        otherwise `wrong_sequence` is set and the gene is treated as having no structure. Missing genes
+        are reported together after all genes are processed (see report_colabfold_missing_genes).
+        """
 
         structure_info = {
             'protein_id': protein_id,
