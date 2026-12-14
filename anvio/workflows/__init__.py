@@ -405,7 +405,15 @@ class WorkflowSuperClass:
         workflow_manifest_path = None
         original_manifest_env_var = os.environ.get('ANVIO_WORKFLOW_MANIFEST_PATH')
         workflow_name = getattr(self.args, 'workflow', self.name)
-        if not self.list_dependencies:
+        params_hiding_finished_jobs = [param for param in self.additional_params or []
+                                       if param in ('--quiet', '-q', '--immediate-submit', '--is')]
+        if not self.list_dependencies and params_hiding_finished_jobs:
+            found_params = ', '.join(f"`{param}`" for param in params_hiding_finished_jobs)
+            self.run.warning(f"anvi'o found {found_params} among your `--additional-params`. "
+                             "Snakemake does not report finished jobs when it is quiet or submits "
+                             "all jobs at once, so anvi'o will not write a workflow manifest for "
+                             "this run.")
+        elif not self.list_dependencies:
             from anvio.workflows.scripts.manifest import initialize_manifest
 
             workflow_manifest_path = os.path.join(self.dirs_dict["LOGS_DIR"], f"{workflow_name}-workflow-manifest.tsv")
