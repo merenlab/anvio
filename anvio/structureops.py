@@ -1766,10 +1766,12 @@ class StructureSuperclass(object):
         to_retry = [gene for gene in genes_missing if gene not in set_aside]
 
         prefix = os.path.splitext(self.structure_db_path)[0]
+        genes_reached_by_retry = set([])
 
         if to_retry:
             retry_path = prefix + '-COLABFOLD-RETRY.txt'
-            num_to_rerun = self.write_colabfold_selection_file(to_retry, retry_path)
+            genes_reached_by_retry = self.write_colabfold_selection_file(to_retry, retry_path)
+            num_to_rerun = len(genes_reached_by_retry & self.structure_db.genes_with_structure)
 
             notes = ''
             if self.input_source.input_type == 'pangenome':
@@ -1793,22 +1795,24 @@ class StructureSuperclass(object):
                              "--only-msa or --only-predict to it as before." % (P('gene', len(to_retry)), retry_path, notes),
                              header="HOW TO PREDICT THE MISSING GENES", lc='green')
             # written as is, so the command is not wrapped and can be copied as a single line
-            self.run.write(self.get_colabfold_update_command(retry_path, num_to_rerun > 0) + '\n\n')
+            self.run.write(self.get_colabfold_update_command(retry_path, num_to_rerun > 0, '-RETRY') + '\n\n')
 
         if set_aside:
             memory_path = prefix + '-COLABFOLD-OUT-OF-MEMORY.txt'
-            num_to_rerun = self.write_colabfold_selection_file(set_aside, memory_path)
+            genes_reached = self.write_colabfold_selection_file(set_aside, memory_path)
+            # the command above gives a structure to the genes it reaches, so this one must be able to
+            # predict them again whichever of the two runs first
+            rerun_needed = len(genes_reached & (self.structure_db.genes_with_structure | genes_reached_by_retry)) > 0
             self.run.warning("%s ran out of memory (the longest is %d aa), so %s would fail again on the same machine%s. "
                              "Predicting a protein takes memory that grows with the square of its length, and ColabFold "
                              "uses the main memory of the machine once the GPU memory is full. Anvi'o wrote %s to '%s'. "
-                             "To try again on a machine with more memory, %s" %
+                             "To try again on a machine with more memory, run the command below there%s." %
                              (P('gene', len(set_aside)), longest(set_aside), 'it' if len(set_aside) == 1 else 'they',
                               (" and anvi'o left %s out of the command above" % ('it' if len(set_aside) == 1 else 'them')) if to_retry else '',
                               'it' if len(set_aside) == 1 else 'them', memory_path,
-                              'give this file to the same command instead.' if to_retry else 'run the command below there.'),
+                              ' (it includes --rerun-genes, since it reaches genes that have a structure or that the command above will predict)' if rerun_needed else ''),
                              header="GENES THAT RAN OUT OF MEMORY")
-            if not to_retry:
-                self.run.write(self.get_colabfold_update_command(memory_path, num_to_rerun > 0) + '\n\n')
+            self.run.write(self.get_colabfold_update_command(memory_path, rerun_needed, '-OUT-OF-MEMORY') + '\n\n')
 
 
     def write_colabfold_selection_file(self, genes, output_path):
@@ -1816,10 +1820,10 @@ class StructureSuperclass(object):
 
         For a contigs database this is one gene caller id per line (--genes-of-interest). A pangenome is
         updated by gene cluster (--gene-clusters-of-interest), so it is the gene clusters of these genes.
-        Returns how many of the genes the update would reach already have a structure in the database,
-        which it refuses to predict without --rerun-genes. These are genes that kept their structure from
-        an earlier run when a --rerun-genes update failed to predict them again, and, when every member of
-        a gene cluster is modelled, the other members of these gene clusters.
+        Returns the genes the update would reach: `genes`, and, when every member of a gene cluster is
+        modelled, the other members of these gene clusters. The update refuses to predict those that already
+        have a structure without --rerun-genes, such as genes that kept their structure from an earlier run
+        when a --rerun-genes update failed to predict them again.
         """
 
         genes_reached = set(genes)
@@ -1837,11 +1841,14 @@ class StructureSuperclass(object):
         with open(output_path, 'w') as output:
             output.write('\n'.join(selection) + '\n')
 
-        return len(genes_reached & self.structure_db.genes_with_structure)
+        return genes_reached
 
 
-    def get_colabfold_update_command(self, selection_path, rerun_needed):
-        """Return the anvi-update-structure-database command that predicts the selection in selection_path"""
+    def get_colabfold_update_command(self, selection_path, rerun_needed, dump_dir_suffix):
+        """Return the anvi-update-structure-database command that predicts the selection in selection_path.
+
+        dump_dir_suffix is added to the --dump-dir of this run, so commands printed together each get their own.
+        """
 
         A = lambda x: self.args.__dict__.get(x)
         placeholder = '<COLABFOLD_DB_DIR>'
@@ -1871,10 +1878,10 @@ class StructureSuperclass(object):
 
         if self.dump_dir:
             # the update writes fresh ColabFold output, so it needs a --dump-dir that does not exist yet
-            dump_dir = self.dump_dir.rstrip('/') + '-RETRY'
+            dump_dir = self.dump_dir.rstrip('/') + dump_dir_suffix
             suffix = 2
             while os.path.exists(dump_dir):
-                dump_dir = self.dump_dir.rstrip('/') + '-RETRY-%d' % suffix
+                dump_dir = self.dump_dir.rstrip('/') + '%s-%d' % (dump_dir_suffix, suffix)
                 suffix += 1
             cmd += ['--dump-dir', dump_dir]
 
