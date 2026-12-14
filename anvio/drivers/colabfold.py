@@ -20,6 +20,7 @@ a single batched run over all genes of interest.
 """
 
 import os
+import re
 import glob
 import shlex
 
@@ -89,6 +90,10 @@ class ColabFold:
 
         self.search_program = 'colabfold_search'
         self.batch_program = 'colabfold_batch'
+
+        # set by process() to the exit code of colabfold_batch (None when it did not run, as with
+        # --only-msa). A negative value means it was terminated by a signal.
+        self.batch_exit_code = None
 
         if not skip_sanity_check:
             self.sanity_check()
@@ -299,21 +304,30 @@ class ColabFold:
         self.progress.new('ColabFold')
         self.progress.update('Predicting structures with %s (this is GPU-heavy) ...' % self.batch_program)
         # append so we don't clobber the MSA step's log (both steps share one log; see process())
-        ret_val = utils.run_command(cmd_line, log_file_path, remove_log_file_if_exists=False)
+        try:
+            ret_val = utils.run_command(cmd_line, log_file_path, remove_log_file_if_exists=False)
+        except ConfigError:
+            # run_command raises when the process was terminated by a signal, e.g. a SIGKILL from an
+            # out-of-memory killer
+            ret_val = -1
         self.progress.end()
 
-        if ret_val != 0:
-            raise ConfigError("Something went wrong while ColabFold was predicting structures with '%s'. Please take a "
-                              "look at the log file to find out what happened: %s" % (self.batch_program, log_file_path))
-
-        return out_dir
+        # a failure here is not raised: the predictions ColabFold finished before failing are still on
+        # disk, so the caller stores them and reports what is missing (see diagnose_batch_run)
+        return ret_val
 
 
     def process(self, fasta_path, out_dir):
-        """Run ColabFold end-to-end over a (multi-sequence) FASTA and return the results directory.
+        """Run ColabFold end-to-end over a (multi-sequence) FASTA, writing the results into out_dir.
 
-        Per-gene output parsing is done by the caller (anvio.structureops) via get_output_paths.
+        Locally generated MSAs are checked against the query FASTA (see check_msas) before anything is
+        predicted from them; a bad MSA step raises. A failed prediction step does not raise: its exit
+        code is kept in self.batch_exit_code, and the caller stores whatever was predicted and reports
+        the rest (see diagnose_batch_run). Per-gene output parsing is done by the caller
+        (anvio.structureops) via get_output_paths.
         """
+
+        self.batch_exit_code = None
 
         filesnpaths.gen_output_directory(out_dir, delete_if_exists=False, dont_warn=True)
         log_file_path = os.path.join(out_dir, '00_log.txt')
@@ -450,6 +464,75 @@ class ColabFold:
                           "ones. Please generate the MSAs again (if you ran --only-msa, run it again with a new "
                           "--dump-dir). If this happens again, please let the anvi'o developers know, along with the "
                           "version of ColabFold you are using." % (msa_dir, '; '.join(problems)))
+
+
+    def diagnose_batch_run(self, out_dir):
+        """Learn from ColabFold's own log why colabfold_batch did not predict some queries.
+
+        ColabFold logs each query as it starts it, and logs (then skips) a query whose MSA, input
+        features, or prediction failed; a prediction that fails this way is most often one that did not
+        fit in the GPU memory. When colabfold_batch itself dies (killed by the system, often for using
+        too much memory, or crashed), the query it was working on when it stopped is the last one it
+        started without finishing. Returns a dict with:
+
+            - `killed`: whether colabfold_batch was killed (SIGKILL), which is usually an out-of-memory kill
+            - `crashed`: whether colabfold_batch ended with a non-zero exit code (including being killed)
+            - `in_progress`: the jobname of the query being processed when colabfold_batch stopped, or None
+            - `gpu_memory`, `msa_failed`, `features_failed`: sets of jobnames ColabFold reported failing
+
+        This is best-effort and never raises: a missing or unreadable log gives empty answers.
+        """
+
+        diagnosis = {'killed': False,
+                     'crashed': self.batch_exit_code not in [None, 0],
+                     'in_progress': None,
+                     'gpu_memory': set([]),
+                     'msa_failed': set([]),
+                     'features_failed': set([])}
+
+        query_pattern = re.compile(r'Query \d+/\d+: (\S+) \(length \d+\)')
+        failure_patterns = {'gpu_memory': re.compile(r'Could not predict (\S+)\. Not Enough GPU memory'),
+                            'msa_failed': re.compile(r'Could not get MSA/templates for (\S+?):'),
+                            'features_failed': re.compile(r'Could not generate input features (\S+?):')}
+
+        last_query = None
+        colabfold_log_path = os.path.join(out_dir, 'log.txt')
+        try:
+            with open(colabfold_log_path) as colabfold_log:
+                for line in colabfold_log:
+                    match = query_pattern.search(line)
+                    if match:
+                        last_query = match.group(1)
+                        continue
+                    for failure, pattern in failure_patterns.items():
+                        match = pattern.search(line)
+                        if match:
+                            diagnosis[failure].add(match.group(1))
+        except Exception:
+            pass
+
+        if diagnosis['crashed']:
+            # bash reports a SIGKILLed child as 'Killed' (and exits with 128 + 9), which is what reaches
+            # us when colabfold_batch runs through `conda run`; when it runs directly, a signal shows up
+            # as a negative exit code instead
+            killed_in_log = False
+            try:
+                with open(os.path.join(out_dir, '00_log.txt'), 'rb') as anvio_log:
+                    anvio_log.seek(0, os.SEEK_END)
+                    anvio_log.seek(max(0, anvio_log.tell() - 10000))
+                    killed_in_log = re.search(rb'\bKilled\b', anvio_log.read()) is not None
+            except Exception:
+                pass
+
+            diagnosis['killed'] = self.batch_exit_code in [-1, -9, 137] or killed_in_log
+
+            # the last query started is the one in progress, unless ColabFold finished it (it writes a
+            # `<jobname>.done.txt` marker when it does)
+            if last_query and not os.path.exists(os.path.join(out_dir, last_query + '.done.txt')):
+                diagnosis['in_progress'] = last_query
+
+        return diagnosis
+
 
     def get_output_paths(self, out_dir, jobname):
         """Locate the best-model PDB and its scores JSON for a given jobname in a results directory.
