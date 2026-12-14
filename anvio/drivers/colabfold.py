@@ -239,7 +239,7 @@ class ColabFold:
     def run_search(self, fasta_path, msa_dir, log_file_path):
         """Generate MSAs locally with colabfold_search. Produces .a3m files in msa_dir.
 
-        Kept as a distinct step so a future PR can expose an --only-msa / --only-predict checkpoint.
+        Kept as a distinct step so --only-msa can stop after it.
         """
 
         cmd_line = self.command_prefix + [self.search_program, fasta_path, self.local_db, msa_dir]
@@ -331,16 +331,19 @@ class ColabFold:
         if self.only_msa:
             # generate the MSAs locally and stop; --only-predict will resume from this directory
             self.run_search(fasta_path, msa_dir, log_file_path)
+            self.check_msas(msa_dir, fasta_path)
             return out_dir
 
         if self.only_predict:
-            # the MSAs were produced by an earlier --only-msa run; skip straight to prediction
-            self.run_batch(msa_dir, out_dir, log_file_path)
+            # the MSAs were produced by an earlier --only-msa run, and the caller has already checked
+            # them against the query FASTA; skip straight to prediction
+            self.batch_exit_code = self.run_batch(msa_dir, out_dir, log_file_path)
         elif self.msa_source == 'local':
             self.run_search(fasta_path, msa_dir, log_file_path)
-            self.run_batch(msa_dir, out_dir, log_file_path)
+            self.check_msas(msa_dir, fasta_path)
+            self.batch_exit_code = self.run_batch(msa_dir, out_dir, log_file_path)
         else:
-            self.run_batch(fasta_path, out_dir, log_file_path)
+            self.batch_exit_code = self.run_batch(fasta_path, out_dir, log_file_path)
 
         # report from ColabFold's own log whether it used the GPU or fell back to the CPU
         self.report_gpu_usage_from_log(log_file_path)
@@ -359,6 +362,94 @@ class ColabFold:
         """
 
         return 'protein_%d' % protein_id
+
+
+    @staticmethod
+    def read_query_fasta(fasta_path):
+        """Return {jobname: sequence} for the query FASTA anvi'o writes for ColabFold (one-line sequences)"""
+
+        queries = {}
+        jobname = None
+        with open(fasta_path) as fasta:
+            for line in fasta:
+                line = line.strip()
+                if not line:
+                    continue
+                if line.startswith('>'):
+                    jobname = line[1:].split()[0]
+                    queries[jobname] = ''
+                else:
+                    queries[jobname] += line
+
+        return queries
+
+
+    @staticmethod
+    def get_a3m_query_sequence(a3m_path):
+        """Return the query sequence of a ColabFold .a3m file: its first record, after the `#` header lines.
+
+        Only the first record is read, so this stays cheap even for very large MSAs.
+        """
+
+        sequence = []
+        in_query = False
+        with open(a3m_path) as a3m:
+            for line in a3m:
+                line = line.strip()
+                if not line or line.startswith('#'):
+                    continue
+                if line.startswith('>'):
+                    if in_query:
+                        break
+                    in_query = True
+                    continue
+                if in_query:
+                    sequence.append(line)
+
+        return ''.join(sequence).upper()
+
+
+    def check_msas(self, msa_dir, fasta_path):
+        """Make sure msa_dir holds exactly one MSA per query in fasta_path, each built for that query.
+
+        Every query must have a `<jobname>.a3m` whose query sequence is the sequence in the FASTA, and
+        there must be no other .a3m file. Predicting from anything else would waste the GPU time on
+        missing or foreign MSAs, or attach structures to the wrong proteins, so any problem raises.
+        """
+
+        queries = self.read_query_fasta(fasta_path)
+
+        self.progress.new('ColabFold')
+        self.progress.update('Checking the MSAs against the query sequences ...')
+
+        a3m_paths = glob.glob(os.path.join(msa_dir, '*.a3m')) if os.path.isdir(msa_dir) else []
+        msa_jobnames = set([os.path.basename(p)[:-len('.a3m')] for p in a3m_paths])
+
+        missing = [jobname for jobname in queries if jobname not in msa_jobnames]
+        unexpected = sorted(msa_jobnames - set(queries.keys()))
+        mismatched = [jobname for jobname in queries if jobname in msa_jobnames and \
+                      self.get_a3m_query_sequence(os.path.join(msa_dir, jobname + '.a3m')) != queries[jobname].upper()]
+
+        self.progress.end()
+
+        if not (missing or unexpected or mismatched):
+            self.run.info('MSAs checked', '%d of %d queries have an MSA built for their own sequence' % (len(queries), len(queries)))
+            return
+
+        examples = lambda x: ', '.join(x[:5]) + (' (...)' if len(x) > 5 else '')
+        problems = []
+        if missing:
+            problems.append("%d of the %d queries have no MSA (%s)" % (len(missing), len(queries), examples(missing)))
+        if mismatched:
+            problems.append("%d MSAs were not built for the sequence of the query they are named after (%s)" % (len(mismatched), examples(mismatched)))
+        if unexpected:
+            problems.append("%d MSAs do not belong to any query (%s)" % (len(unexpected), examples(unexpected)))
+
+        raise ConfigError("The MSAs in '%s' do not match the genes anvi'o is predicting structures for: %s. Anvi'o will not predict structures "
+                          "from these MSAs, as it would lose some proteins and could attach structures to the wrong "
+                          "ones. Please generate the MSAs again (if you ran --only-msa, run it again with a new "
+                          "--dump-dir). If this happens again, please let the anvi'o developers know, along with the "
+                          "version of ColabFold you are using." % (msa_dir, '; '.join(problems)))
 
     def get_output_paths(self, out_dir, jobname):
         """Locate the best-model PDB and its scores JSON for a given jobname in a results directory.

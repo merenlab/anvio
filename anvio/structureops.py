@@ -1656,9 +1656,14 @@ class StructureSuperclass(object):
             raise ConfigError("The genes and sequences --only-predict is about to work on do not match the ones the MSA "
                               "checkpoint in '%s' was built from. This usually means the genes of interest changed, the "
                               "genes were re-called, or the contigs database was edited between the --only-msa and "
-                              "--only-predict steps. Because ColabFold's MSAs are tied to the exact sequences they were "
-                              "generated from, anvi'o will not predict structures against a mismatched checkpoint. If "
-                              "your input really has changed, re-run --only-msa to regenerate the MSAs." % out_dir)
+                              "--only-predict steps, or that the checkpoint was written by a different version of anvi'o. "
+                              "Because ColabFold's MSAs are tied to the exact sequences they were generated from, anvi'o "
+                              "will not predict structures against a mismatched checkpoint. Please re-run --only-msa "
+                              "(with a new --dump-dir) to regenerate the MSAs." % out_dir)
+
+        # finally, make sure there is exactly one MSA per gene, each built for that gene's sequence
+        self.colabfold.check_msas(os.path.join(out_dir, 'msas'), fasta_path)
+
 
         # finally, make sure the MSAs are actually present
         msa_dir = os.path.join(out_dir, 'msas')
