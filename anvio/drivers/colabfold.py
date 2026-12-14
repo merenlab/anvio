@@ -564,16 +564,15 @@ class ColabFold:
     def get_output_paths(self, out_dir, jobname):
         """Locate the best-model PDB and its scores JSON for a given jobname in a results directory.
 
-        ColabFold names the best model `rank_001` and writes a relaxed variant when --amber is used.
-        Returns a (pdb_path, scores_path) tuple, or (None, None) if the prediction is not found.
+        ColabFold names the best model `rank_001` and, with --amber, also writes its relaxed variant.
+        Returns a (pdb_path, scores_path) tuple, with None for a file that is not found. With --amber only
+        the relaxed model is accepted: ColabFold relaxes the best model of every query it finishes, so an
+        unrelaxed model alone is that of a query whose relaxation did not finish.
         """
 
         tag = 'relaxed' if self.amber else 'unrelaxed'
 
         pdb_hits = sorted(glob.glob(os.path.join(out_dir, '%s_%s_rank_001_*.pdb' % (jobname, tag))))
-        if not pdb_hits:
-            # fall back to the unrelaxed model in case relaxation was skipped for this query
-            pdb_hits = sorted(glob.glob(os.path.join(out_dir, '%s_unrelaxed_rank_001_*.pdb' % jobname)))
 
         scores_hits = sorted(glob.glob(os.path.join(out_dir, '%s_scores_rank_001_*.json' % jobname)))
 
