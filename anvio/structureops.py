@@ -1836,8 +1836,8 @@ class StructureSuperclass(object):
                           (P('gene', num_to_rerun), 'has' if num_to_rerun == 1 else 'have', 'it' if num_to_rerun == 1 else 'them'))
 
             self.run.warning("Anvi'o wrote the %s that can be predicted again to '%s'. The command below will predict "
-                             "them and add them to your structure database. %sIf you split ColabFold's steps, add "
-                             "--only-msa or --only-predict to it as before." % (P('gene', len(to_retry)), retry_path, notes),
+                             "them and add them to your structure database. %s%s" %
+                             (P('gene', len(to_retry)), retry_path, notes, self.get_colabfold_update_command_notes()),
                              header="HOW TO PREDICT THE MISSING GENES", lc='green')
             # written as is, so the command is not wrapped and can be copied as a single line
             self.run.write(self.get_colabfold_update_command(retry_path, num_to_rerun > 0, '-RETRY') + '\n\n')
@@ -1851,11 +1851,14 @@ class StructureSuperclass(object):
             self.run.warning("%s ran out of memory (the longest is %d aa), so %s would fail again on the same machine%s. "
                              "Predicting a protein takes memory that grows with the square of its length, and ColabFold "
                              "uses the main memory of the machine once the GPU memory is full. Anvi'o wrote %s to '%s'. "
-                             "To try again on a machine with more memory, run the command below there%s." %
+                             "To try again on a machine with more memory, run the command below there%s. %s" %
                              (P('gene', len(set_aside)), longest(set_aside), 'it' if len(set_aside) == 1 else 'they',
                               (" and anvi'o left %s out of the command above" % ('it' if len(set_aside) == 1 else 'them')) if to_retry else '',
                               'it' if len(set_aside) == 1 else 'them', memory_path,
-                              ' (it includes --rerun-genes, since it reaches genes that have a structure or that the command above will predict)' if rerun_needed else ''),
+                              ' (it includes --rerun-genes, since it reaches genes that have a structure or that the command above will predict)' if rerun_needed else '',
+                              # the notes are only given once, with the first command
+                              ('What anvi\'o said about the command above applies to this one too.' if self.get_colabfold_update_command_notes() else '')
+                               if to_retry else self.get_colabfold_update_command_notes()),
                              header="GENES THAT RAN OUT OF MEMORY")
             self.run.write(self.get_colabfold_update_command(memory_path, rerun_needed, '-OUT-OF-MEMORY') + '\n\n')
 
@@ -1906,6 +1909,10 @@ class StructureSuperclass(object):
         return genes_reached
 
 
+    # stands for the path to the ColabFold database in the commands anvi'o prints, when it does not know it. It has
+    # no characters the shell would act on, so a command pasted without replacing it fails with a missing path
+    colabfold_db_placeholder = 'PATH/TO/COLABFOLD_DB'
+
     def get_colabfold_update_command(self, selection_path, rerun_needed, dump_dir_suffix):
         """Return the anvi-update-structure-database command that predicts the selection in selection_path.
 
@@ -1913,7 +1920,6 @@ class StructureSuperclass(object):
         """
 
         A = lambda x: self.args.__dict__.get(x)
-        placeholder = '<COLABFOLD_DB_DIR>'
 
         cmd = ['anvi-update-structure-database', '-s', self.structure_db_path]
 
@@ -1931,7 +1937,7 @@ class StructureSuperclass(object):
         # the MSA source is fixed by the database; a local database path is machine-specific and is only
         # known here if it was given to this run (--only-predict does not need one)
         if self.colabfold_params['colabfold_msa_source'] == 'local':
-            cmd += ['--colabfold-db', A('colabfold_db') or placeholder]
+            cmd += ['--colabfold-db', A('colabfold_db') or self.colabfold_db_placeholder]
         else:
             cmd += ['--colabfold-msa-server']
 
@@ -1945,7 +1951,24 @@ class StructureSuperclass(object):
         if rerun_needed:
             cmd += ['--rerun-genes']
 
-        return ' '.join([x if x == placeholder else shlex.quote(str(x)) for x in cmd])
+        return ' '.join([shlex.quote(str(x)) for x in cmd])
+
+
+    def get_colabfold_update_command_notes(self):
+        """Return what the user needs to know to run the commands of get_colabfold_update_command, if anything"""
+
+        notes = ''
+
+        if self.only_predict:
+            notes += ("This run predicted structures from the MSAs of an earlier --only-msa run. Run the command as it is "
+                      "to make the MSAs and predict structures in one go, or, to split the two steps the same way, run it "
+                      "first with --only-msa, then again with --only-predict. ")
+
+        if self.colabfold_params['colabfold_msa_source'] == 'local' and not self.args.__dict__.get('colabfold_db'):
+            notes += ("Replace %s with the path to your ColabFold database, which this run did not need and so does not "
+                      "know. " % self.colabfold_db_placeholder)
+
+        return notes.strip()
 
 
     def process_colabfold_gene(self, protein_id, out_dir, sequence):
