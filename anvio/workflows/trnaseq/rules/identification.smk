@@ -9,7 +9,7 @@ rule anvi_reformat_fasta:
             )
         ),
     log:
-        rule_log("anvi_reformat_fasta", "reformat_fasta"),
+        rule_log("anvi_reformat_fasta", "{sample_name}"),
     threads: M.T("anvi_reformat_fasta")
     resources:
         nodes=M.T("anvi_reformat_fasta"),
@@ -93,7 +93,7 @@ rule anvi_trnaseq:
             )
         ),
     log:
-        rule_log("anvi_trnaseq", "anvi_trnaseq"),
+        rule_log("anvi_trnaseq", "{sample_name}"),
     threads: M.T("anvi_trnaseq")
     resources:
         nodes=M.T("anvi_trnaseq"),

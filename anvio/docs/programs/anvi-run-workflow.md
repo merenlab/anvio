@@ -48,4 +48,4 @@ Each workflow run also creates a tab-delimited manifest in the same workflow-spe
 00_LOGS/<workflow-or-run-name>/<workflow-name>-workflow-manifest.tsv
 {{ codestop }}
 
-This file lists the status of each Snakemake job, the rule name, the `group` and `read` wildcards when they exist, the rule log path, and the Snakemake log path when Snakemake reports one. If a workflow stops because a rule failed, this manifest is often the quickest way to find the relevant rule log.
+This file lists the status of each Snakemake job, the rule name, the `group` and `read` wildcards when they exist, the rule log path, and the Snakemake log path when Snakemake reports one. If a workflow stops because a rule failed, this manifest is often the quickest way to find the relevant rule log. A run with `--quiet`, `-q`, `--immediate-submit` or `--is` among its `-A` parameters writes no manifest, since Snakemake then does not report finished jobs.

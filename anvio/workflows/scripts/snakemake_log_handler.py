@@ -132,7 +132,7 @@ def _record_job(message, status):
         return
 
     job_id = _job_id(message)
-    entry = JOBS.get(job_id, {}) if job_id else {}
+    entry = JOBS.pop(job_id, {}) if job_id else {}
     current_entry = _entry_from_message(message)
 
     for key, value in current_entry.items():
@@ -148,6 +148,11 @@ def _record_job(message, status):
                         snakemake_log_path=SNAKEMAKE_LOG_PATH)
 
 
+def _record_unfinished_jobs_as_failed():
+    for job_id in list(JOBS):
+        _record_job({'jobid': job_id}, 'failed')
+
+
 def log_handler(message):
     message = _as_dict(message)
     level = message.get('level')
@@ -160,3 +165,8 @@ def log_handler(message):
         _record_job(message, 'succeeded')
     elif level == 'job_error' or (level == 'error' and (_job_id(message) or _rule_name(message))):
         _record_job(message, 'failed')
+    elif _snakemake_log_path(message):
+        # Snakemake logs the path of its log only when the run ends. A job that started and still
+        # has no outcome at that point either failed or was interrupted. Snakemake logs no job error
+        # for a failed `run:` job, which runs in a subprocess, or for a job whose output is missing.
+        _record_unfinished_jobs_as_failed()

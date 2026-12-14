@@ -66,7 +66,14 @@ class TRNASeqWorkflow(WorkflowSuperClass):
 
         # Load table of sample info from samples_txt.
         self.samples_txt_file = self.get_param_value_from_config(['samples_txt'])
-        self.samples_txt = SamplesTxt(self.samples_txt_file)
+        if self.run_iu_merge_pairs:
+            self.samples_txt = SamplesTxt(self.samples_txt_file, expected_format='paired_end')
+        else:
+            # Without iu_merge_pairs, each sample is a FASTA file of merged reads in the 'fasta'
+            # column. SamplesTxt expects FASTQ files of unmerged reads, and it refuses any row
+            # without a file in the 'r1' or 'lr' column. Its checks are skipped here, and
+            # `check_samples_txt` checks the 'fasta' column instead.
+            self.samples_txt = SamplesTxt(self.samples_txt_file, skip_check_sanity=True)
         self.samples_info = self.samples_txt.as_df()
         # SamplesTxt already perfoms some checks, but we perform additional checks here, like the optional
         # treatment column and the project name if running anvi-merge-trnaseq.
@@ -92,13 +99,6 @@ class TRNASeqWorkflow(WorkflowSuperClass):
             self.fasta_paths = self.samples_info['fasta'].tolist()
 
         self.target_files = self.get_target_files()
-
-        # The `anvi-run-workflow --cluster` option, which submits each rule as a separate job,
-        # requires that the rule's log directory exist before running the rule. This workflow
-        # differs from others by writing log files for each sample to log directories for each
-        # sample.
-        for sample_name in self.sample_names:
-            filesnpaths.gen_output_directory(os.path.join(self.dirs_dict['LOGS_DIR'], sample_name))
 
 
     def check_samples_txt(self):
