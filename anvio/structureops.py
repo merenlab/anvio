@@ -2002,8 +2002,9 @@ class StructureSuperclass(object):
         """Locate and parse a single gene's ColabFold output into a structure_info dict.
 
         The structure is only accepted if its residues spell `sequence`, the gene's amino acid sequence;
-        otherwise `wrong_sequence` is set and the gene is treated as having no structure. Missing genes
-        are reported together after all genes are processed (see report_colabfold_missing_genes).
+        otherwise `wrong_sequence` is set and the gene is treated as having no structure. A structure
+        without its scores file raises, since ColabFold writes both for every query it finishes. Missing
+        genes are reported together after all genes are processed (see report_colabfold_missing_genes).
         """
 
         structure_info = {
@@ -2020,6 +2021,10 @@ class StructureSuperclass(object):
         if Structure(pdb_path).get_sequence().upper() != sequence.upper():
             structure_info['wrong_sequence'] = True
             return structure_info
+
+        if not scores_path:
+            raise ConfigError("ColabFold wrote a structure for this gene, but not its scores file. This happens when "
+                              "colabfold_batch stops while it is saving the results of a gene.")
 
         # parse the scores JSON once here and pass the dict to both consumers below
         scores = self.read_colabfold_scores(scores_path)
@@ -2080,10 +2085,7 @@ class StructureSuperclass(object):
 
 
     def read_colabfold_scores(self, scores_path):
-        """Load a ColabFold scores JSON file, or return None if it is missing"""
-
-        if not scores_path or not filesnpaths.is_file_exists(scores_path, dont_raise=True):
-            return None
+        """Load a ColabFold scores JSON file"""
 
         with open(scores_path) as f:
             return json.load(f)
