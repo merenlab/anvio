@@ -1553,7 +1553,16 @@ class StructureSuperclass(object):
         if genes_missing:
             self.report_colabfold_missing_genes(genes_missing, genes_with_wrong_sequence, clean_sequences, out_dir)
 
-        if self.colabfold.batch_exit_code not in [None, 0]:
+        colabfold_failed = self.colabfold.batch_exit_code not in [None, 0]
+
+        if colabfold_failed and not genes_missing:
+            # every gene has its structure, so the database is complete whatever happened after the last one
+            self.run.warning("ColabFold's '%s' ended with %s, but only after it predicted every gene, so anvi'o "
+                             "stored them all and your structure database is complete. ColabFold's own log is "
+                             "in '%s' if you want to know what happened." %
+                             (self.colabfold.batch_program, self.colabfold.describe_batch_exit(), os.path.join(out_dir, 'log.txt')))
+
+        if colabfold_failed and genes_missing:
             self.structure_db.disconnect()
             raise ConfigError("ColabFold's '%s' stopped before predicting all your genes (%s). Anvi'o stored "
                               "the %s it did predict in '%s', and the messages above say which genes are "
@@ -1571,8 +1580,8 @@ class StructureSuperclass(object):
         # asked to keep the raw output), but for --only-predict the query FASTA we regenerated lives in
         # its own temp directory that we should still tidy up.
         if not anvio.DEBUG:
-            # a temporary out_dir is kept when genes are missing, since its logs explain why
-            if not self.dump_dir and not genes_missing and filesnpaths.is_file_exists(out_dir, dont_raise=True):
+            # a temporary out_dir is kept when genes are missing or ColabFold failed, since its logs explain why
+            if not self.dump_dir and not genes_missing and not colabfold_failed and filesnpaths.is_file_exists(out_dir, dont_raise=True):
                 shutil.rmtree(out_dir, ignore_errors=True)
             elif self.only_predict and filesnpaths.is_file_exists(os.path.dirname(fasta_path), dont_raise=True):
                 shutil.rmtree(os.path.dirname(fasta_path), ignore_errors=True)
@@ -1583,8 +1592,8 @@ class StructureSuperclass(object):
         # we never delete a --dump-dir ourselves (the user asked to keep the raw output, and for the
         # checkpoint flow they may still want the MSAs), but once the database is built its contents are
         # no longer needed, so let the user know they can remove it if they like (unless genes are
-        # missing, as its logs explain why)
-        if self.dump_dir and not genes_missing:
+        # missing or ColabFold failed, as its logs explain why)
+        if self.dump_dir and not genes_missing and not colabfold_failed:
             self.run.info_single("Anvi'o kept the raw ColabFold output%s in '%s'. It is not needed now that the "
                                  "structure database is built, so feel free to delete it if you want the space back "
                                  "(anvi'o will not remove it for you)."
