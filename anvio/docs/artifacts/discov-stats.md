@@ -25,7 +25,7 @@ Here you'll find a description on how discov is computed. You can modify several
 
 ### Programs that produce these stats
 
-%(anvi-profile-blitz)s computes discov scores as part of its default output (but not with `--report-minimal` or `--gene-mode`). %(anvi-summarize)s computes discov scores for each bin and each contig within each bin when the `--report-discov` flag is provided.
+%(anvi-profile-blitz)s computes discov scores as part of its default output (but not with `--report-minimal` or `--gene-mode`). %(anvi-summarize)s computes discov scores for each bin and each contig within each bin when the `--report-discov` flag is provided. Both programs also report the peak of the histogram of read percent identities alongside discov, and an interpretation of what they suggest for genomes (see [below](#read-identity-peaks-and-the-interpretation-of-discov)).
 
 ### Input data
 
@@ -130,12 +130,68 @@ You can use discov to decide if a given sequence is present or absent in a metag
 
 To help you get an intuition on how to set the threshold, you can take a look at the distribution of discov scores in our test dataset. We manually-validated present or absent genomes across metagenomes that were randomly subsampled, and computed discov for each genome in each subsample using default parameters, or when changing the S-E formula to linear. Below, each dot represents one genome in one subsample (there are 25 total metagenomes each with 20 subsamples keeping 0.1%% to 100%% of reads, and each metagenome has ~5 present and ~5 absent genomes associated wth it). The dashed line indicates the discov threshold with the best precision and recall (highest F1 score) in each case.
 
-![Discov Distributions](../../images/discov_violin_plots.png){:.center-img .width-50}
+![Discov Distributions](../../images/discov-violin-plots.png){:.center-img}
 
-Some rough guidelines from this data: discov thresholds for determining presence should always be set above 0.5. With all default parameters, a threshold around 0.6 is good for avoiding most false positives. The linear formula is more forgiving/ambiguous for mid-range spread and evenness values, and therefore the threshold should generally be set higher when using the linear version than when using the geometric formula. Note that these recommendations apply to genome-level metrics and specifically when using the default fixed window length of 10,000 bp; we haven't tested contig-level metrics comprehensively enough to suggest thresholds for those yet.
+Some rough guidelines from this data: discov thresholds for determining presence should always be set above 0.5. With all default parameters, a threshold around 0.6 is good for avoiding most false positives. The linear formula is more forgiving/ambiguous for mid-range spread and evenness values, and therefore the threshold should generally be set higher when using the linear version than when using the geometric formula. Note that these recommendations apply to __genome-level metrics__ and specifically when using the default fixed window length of 10,000 bp; we haven't tested contig-level metrics comprehensively enough to suggest thresholds for those yet.
 
 {:.warning}
 Since the window lengths and alpha values used to compute discov can affect the range of discov scores you will get, it is worthwhile to run some tests with known present/absent genomes to help set a classification threshold that will work for the parameters / window sizing strategy you want to use.
+
+Once you have decided on a presence-absence threshold, you can set it with the `--discov-threshold` parameter so that it can be used to adjust the interpretation of discov, as described in the next section.
+
+## Read identity peaks and the interpretation of discov
+
+Discov scores can tell you whether a population with similarity to a given genome is in a sample, but not how closely related that population is to the genome. The percent identity of reads mapped to the genome can help with that. So when it is possible to compute the percent identity of reads, both %(anvi-profile-blitz)s and %(anvi-summarize)s report the peak of the histogram of read percent identities next to discov, and for genomes (bins), they also report an interpretation of what the discov score and this peak together suggest about the sample.
+
+### Where the read identities come from
+
+%(anvi-profile-blitz)s computes the percent identity of each read directly from a %(bam-file)s, and %(anvi-summarize)s uses the read identity histograms that %(anvi-profile)s stores in the auxiliary database. In both cases, the percent identity of a read is the percentage of its aligned positions where the read base matches the reference base, or NA if the information required to compute this is missing from the BAM file. For more information on how read percent identities are computed, please see %(anvi-profile)s.
+
+For a given genome/bin, the read identity histograms of all splits in the bin (or contigs, depending on how the bin is defined) are combined into one histogram before finding the peak.
+
+### Smoothing the read identity histogram
+
+Short reads can only have a few distinct percent identities (for instance, a 150 bp read with one mismatch has 99.33%% identity, and there is no possible value between that and 100%%). As a result, when short reads are mapped to a reference some percent identity bins are systematically empty, and the raw histogram looks like a comb. To even this out, anvi'o smooths the histogram with a Gaussian kernel (with a standard deviation of 1 bin, and weights renormalized at the edges of the histogram) before finding its peak. The same smoothing is done on (per-split) read identity histograms in the inspect page of %(anvi-interactive)s, as well as those shown in the HTML output of %(anvi-summarize)s, so the peaks you see there match the ones reported in the output files.
+
+### The peak, and the fraction of reads near it
+
+The peak of the read identity histogram is __the bin with the highest smoothed value__. Some histograms have a plateau of nearly equal bins rather than a single clear maximum, and with such histograms, which bin happens to be slightly higher than the others post-smoothing is a matter of chance, so very similar histograms could get very different reported peaks. To avoid this, all bins with a smoothed value within 1%% of the highest one are considered tied, and the one with the highest percent identity among them is reported as the peak. In other words, this means that when the highest point of the read identity distribution is flat, the reported peak will not be the true midpoint of the highest point but rather slightly higher.
+
+These two values are reported:
+
+* `read_identity_peak`: the midpoint of the peak bin (e.g., 97.25 for the bin [97, 97.5)), or 100.0 if the peak is the final bin.
+* `fraction_of_reads_near_peak`: the fraction of all reads (including those below 80%% identity) that are in the peak bin or in the bins right next to it, counted before smoothing. This value gives you an idea of the sharpness of the peak. Since the smoothed peak can land on a systematically empty bin, counting only the reads in the peak bin could give a fraction of 0, which is why the neighboring bins are included.
+
+{:.notice}
+When the peak is 100.0, there is only one neighboring bin ([99.5, 100)), so the fraction is computed from two bins instead of three. In addition, with typical short-read lengths, this neighboring bin is one of the systematically empty bins. Thus, fractions for peaks at 100.0 are typically lower than they would be for a peak elsewhere in the histogram, and they are not directly comparable to fractions for other peaks.
+
+Both values are NA if the read identities are not available, or if none of the reads are in the bins of the histogram (e.g., if no reads map to the sequence).
+
+### Interpreting discov with the read identity peak
+
+In our tests with synthetic metagenomes that included genomes with varying levels of average nucleotide identity (ANI) to a reference genome, discov was high whenever a metagenome included a genome with an ANI of about 81%% or higher to the reference, and for these genomes, the peak of the read identity histogram increased linearly with ANI. Below about 80%% ANI, the reads that map to the reference either have percent identities that look random, or they all have very high percent identities (97-100%%), because the only reads that can map are those that come from genomic regions that are shared between the reference and the population in the metagenome. So the **read identity peak is only informative when discov indicates that the genome is present**.
+
+Here is a figure showcasing these observations in synthetic metagenomes mapped to a Undatipelagibacter sp. HIMB1526 genome:
+![Relationship between discov, peak read identity, and maximum ANI to a mapping reference genome](../../images/discov-readpeak-ANI-scatterplots.png){:.center-img}
+
+Based on these observations, the `discov_interpretation` column reports the first of these that applies:
+
+|Condition|`discov_interpretation`|
+|:--|:--|
+|discov < `--discov-threshold`|no environmental population with similarity to the reference|
+|the read identity values are NA|a population with similarity to the reference is present (read identities are not available to tell how closely related it is)|
+|`read_identity_peak` is 100.0 and `fraction_of_reads_near_peak` > 0.5|a highly similar population (likely >= 99%% ANI) is present|
+|`read_identity_peak` > 97|a closely-related population (likely >= 95%% ANI) is present|
+|`read_identity_peak` > 93|a somewhat closely-related population (likely >= 90%% ANI) is present|
+|`read_identity_peak` > 87|a distantly-related population (likely >= 80%% ANI) is present|
+|otherwise|a distantly-related population is present|
+
+The `--discov-threshold` parameter sets the minimum discov score for a genome to be considered present (default: 0.6, which is in line with the guidelines in the previous section). The interpretation is based on the values as they are reported in the output file.
+
+In addition, when %(anvi-summarize)s reports discov and read identity histograms are available, the HTML output includes a plot of the smoothed read identity histogram of each bin in each sample, along with a short explanation of its discov interpretation (click on the 'Histograms' button in the 'Read identity' column of the bins table to see them).
+
+{:.warning}
+These rules are based on tests with genomes, so the interpretation is only reported for genomes and bins, not for individual contigs. The ANI ranges are rough guidelines rather than estimates, and they are only as reliable as the discov score and the histogram they are based on. If only a few reads map to a genome, its histogram (and therefore its peak) can be noisy, so please keep an eye on the number of mapped reads, which is reported in the same output files.
 
 ## More resources
 

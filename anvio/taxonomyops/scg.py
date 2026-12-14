@@ -405,6 +405,17 @@ class SCGTaxonomyEstimatorMulti(SCGTaxonomyArgs, SanityCheck):
         # update your self args
         SCGTaxonomyArgs.__init__(self, self.args)
 
+        A = lambda x: args.__dict__[x] if x in args.__dict__ else None
+        self.SCGs_taxonomy_data_dir = A('scgs_taxonomy_data_dir')
+
+        # Assign the module-level `ctx`, not just `self.ctx`. The single estimators created later
+        # for each genome receive args without the data directory, so they take their context from
+        # the module-level `ctx` and would otherwise use the default data directory.
+        global ctx
+
+        if self.SCGs_taxonomy_data_dir:
+            ctx = SCGTaxonomyContext(scgs_taxonomy_data_dir=self.SCGs_taxonomy_data_dir)
+
         # set your context
         self.ctx = ctx
 
@@ -1253,8 +1264,14 @@ class SCGTaxonomyEstimatorSingle(SCGTaxonomyArgs, SanityCheck, TaxonomyEstimator
         self.update_profile_db_with_taxonomy = A('update_profile_db_with_taxonomy')
         self.bin_id = A('bin_id')
         self.name = A('name')
+        self.SCGs_taxonomy_data_dir = A('scgs_taxonomy_data_dir')
 
         SCGTaxonomyArgs.__init__(self, self.args)
+
+        global ctx
+
+        if self.SCGs_taxonomy_data_dir:
+            ctx = SCGTaxonomyContext(scgs_taxonomy_data_dir=self.SCGs_taxonomy_data_dir)
 
         self.ctx = ctx
 

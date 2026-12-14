@@ -7,7 +7,7 @@ rule make_iu_input:
             os.path.join(dirs_dict["QC_DIR"], "{sample_name}"), "iu_samples_input.txt"
         ),
     log:
-        rule_log("make_iu_input", "make_iu_input"),
+        rule_log("make_iu_input", "{sample_name}"),
     threads: 1
     resources:
         nodes=1,
@@ -31,7 +31,7 @@ rule iu_gen_configs:
             os.path.join(dirs_dict["QC_DIR"], "{sample_name}"), "{sample_name}.ini"
         ),
     log:
-        rule_log("iu_gen_configs", "iu_gen_configs"),
+        rule_log("iu_gen_configs", "{sample_name}"),
     threads: 1
     resources:
         nodes=1,
@@ -64,7 +64,7 @@ rule iu_merge_pairs:
             )
         ),
     log:
-        rule_log("iu_merge_pairs", "iu_merge_pairs"),
+        rule_log("iu_merge_pairs", "{sample_name}"),
     threads: M.T("iu_merge_pairs")
     resources:
         nodes=M.T("iu_merge_pairs"),

@@ -107,7 +107,7 @@ def get_args():
     groupF.add_argument(*anvio.A('update-profile-db-with-taxonomy'), **anvio.K('update-profile-db-with-taxonomy'))
 
     groupG = parser.add_argument_group('BORING', "Options that you will likely never need.")
-    groupG.add_argument(*anvio.A('taxonomy-database'), **anvio.K('taxonomy-database'))
+    groupG.add_argument(*anvio.A('scgs-taxonomy-data-dir'), **anvio.K('scgs-taxonomy-data-dir'))
 
     return parser.get_args(parser)
 

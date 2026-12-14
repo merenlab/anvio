@@ -20,8 +20,11 @@ a single batched run over all genes of interest.
 """
 
 import os
+import re
 import glob
 import shlex
+import signal
+import subprocess
 
 import anvio
 import anvio.utils as utils
@@ -89,6 +92,12 @@ class ColabFold:
 
         self.search_program = 'colabfold_search'
         self.batch_program = 'colabfold_batch'
+
+        # set by process() to the exit code of colabfold_batch (None when it did not run, as with
+        # --only-msa). A negative value means it was terminated by a signal.
+        self.batch_exit_code = None
+        # where the output of the last colabfold_batch run starts in the log, which may hold earlier runs
+        self.batch_log_offset = 0
 
         if not skip_sanity_check:
             self.sanity_check()
@@ -239,7 +248,7 @@ class ColabFold:
     def run_search(self, fasta_path, msa_dir, log_file_path):
         """Generate MSAs locally with colabfold_search. Produces .a3m files in msa_dir.
 
-        Kept as a distinct step so a future PR can expose an --only-msa / --only-predict checkpoint.
+        Kept as a distinct step so --only-msa can stop after it.
         """
 
         cmd_line = self.command_prefix + [self.search_program, fasta_path, self.local_db, msa_dir]
@@ -298,22 +307,53 @@ class ColabFold:
 
         self.progress.new('ColabFold')
         self.progress.update('Predicting structures with %s (this is GPU-heavy) ...' % self.batch_program)
-        # append so we don't clobber the MSA step's log (both steps share one log; see process())
-        ret_val = utils.run_command(cmd_line, log_file_path, remove_log_file_if_exists=False)
+        # the log is appended to, so the MSA step's log is kept (both steps share one log; see process()).
+        # utils.run_command is not used, since it raises when the process is stopped by a signal, and
+        # which signal stopped it is what tells an out-of-memory kill from other stops
+        cmd_line = [str(x) for x in cmd_line]
+        filesnpaths.is_output_file_writable(log_file_path)
+        self.batch_log_offset = os.path.getsize(log_file_path) if os.path.exists(log_file_path) else 0
+        try:
+            with open(log_file_path, 'a') as log_file:
+                log_file.write('# DATE: %s\n# CMD LINE: %s\n' % (utils.get_date(), ' '.join(cmd_line)))
+                log_file.flush()
+                ret_val = subprocess.call(cmd_line, shell=False, stdout=log_file, stderr=subprocess.STDOUT)
+        except OSError as e:
+            self.progress.end()
+            raise ConfigError("Anvi'o could not run ColabFold's '%s': %s. The command was: '%s'" %
+                              (self.batch_program, e, ' '.join(cmd_line)))
         self.progress.end()
 
-        if ret_val != 0:
-            raise ConfigError("Something went wrong while ColabFold was predicting structures with '%s'. Please take a "
-                              "look at the log file to find out what happened: %s" % (self.batch_program, log_file_path))
+        # a failure here is not raised: the predictions ColabFold finished before failing are still on
+        # disk, so the caller stores them and reports what is missing (see diagnose_batch_run). A process
+        # stopped by a signal has the negative of that signal's number as its exit code
+        return ret_val
 
-        return out_dir
+
+    def describe_batch_exit(self):
+        """Return how colabfold_batch ended, in words, e.g. 'exit code 1' or 'signal 9, SIGKILL'"""
+
+        if self.batch_exit_code is not None and self.batch_exit_code < 0:
+            try:
+                name = signal.Signals(-self.batch_exit_code).name
+            except ValueError:
+                name = 'unknown'
+            return 'signal %d, %s' % (-self.batch_exit_code, name)
+
+        return 'exit code %s' % self.batch_exit_code
 
 
     def process(self, fasta_path, out_dir):
-        """Run ColabFold end-to-end over a (multi-sequence) FASTA and return the results directory.
+        """Run ColabFold end-to-end over a (multi-sequence) FASTA, writing the results into out_dir.
 
-        Per-gene output parsing is done by the caller (anvio.structureops) via get_output_paths.
+        Locally generated MSAs are checked against the query FASTA (see check_msas) before anything is
+        predicted from them; a bad MSA step raises. A failed prediction step does not raise: its exit
+        code is kept in self.batch_exit_code, and the caller stores whatever was predicted and reports
+        the rest (see diagnose_batch_run). Per-gene output parsing is done by the caller
+        (anvio.structureops) via get_output_paths.
         """
+
+        self.batch_exit_code = None
 
         filesnpaths.gen_output_directory(out_dir, delete_if_exists=False, dont_warn=True)
         log_file_path = os.path.join(out_dir, '00_log.txt')
@@ -331,16 +371,19 @@ class ColabFold:
         if self.only_msa:
             # generate the MSAs locally and stop; --only-predict will resume from this directory
             self.run_search(fasta_path, msa_dir, log_file_path)
+            self.check_msas(msa_dir, fasta_path)
             return out_dir
 
         if self.only_predict:
-            # the MSAs were produced by an earlier --only-msa run; skip straight to prediction
-            self.run_batch(msa_dir, out_dir, log_file_path)
+            # the MSAs were produced by an earlier --only-msa run, and the caller has already checked
+            # them against the query FASTA; skip straight to prediction
+            self.batch_exit_code = self.run_batch(msa_dir, out_dir, log_file_path)
         elif self.msa_source == 'local':
             self.run_search(fasta_path, msa_dir, log_file_path)
-            self.run_batch(msa_dir, out_dir, log_file_path)
+            self.check_msas(msa_dir, fasta_path)
+            self.batch_exit_code = self.run_batch(msa_dir, out_dir, log_file_path)
         else:
-            self.run_batch(fasta_path, out_dir, log_file_path)
+            self.batch_exit_code = self.run_batch(fasta_path, out_dir, log_file_path)
 
         # report from ColabFold's own log whether it used the GPU or fell back to the CPU
         self.report_gpu_usage_from_log(log_file_path)
@@ -348,19 +391,189 @@ class ColabFold:
         return out_dir
 
 
+    @staticmethod
+    def get_jobname(protein_id):
+        """Return the ColabFold jobname (FASTA header, and so the prefix of every output file) of a protein.
+
+        The jobname must not be a bare integer: after unpacking its MSAs as `0.a3m`, `1.a3m`, ... (one
+        per query, in FASTA order), colabfold_search renames each one to `<jobname>.a3m` while the later
+        ones are still waiting to be read. An integer jobname can therefore overwrite another query's
+        MSA, which silently loses MSAs and attaches the survivors to the wrong proteins.
+        """
+
+        return 'protein_%d' % protein_id
+
+
+    @staticmethod
+    def read_query_fasta(fasta_path):
+        """Return {jobname: sequence} for the query FASTA anvi'o writes for ColabFold (one-line sequences)"""
+
+        queries = {}
+        jobname = None
+        with open(fasta_path) as fasta:
+            for line in fasta:
+                line = line.strip()
+                if not line:
+                    continue
+                if line.startswith('>'):
+                    jobname = line[1:].split()[0]
+                    queries[jobname] = ''
+                else:
+                    queries[jobname] += line
+
+        return queries
+
+
+    @staticmethod
+    def get_a3m_query_sequence(a3m_path):
+        """Return the query sequence of a ColabFold .a3m file: its first record, after the `#` header lines.
+
+        Only the first record is read, so this stays cheap even for very large MSAs.
+        """
+
+        sequence = []
+        in_query = False
+        with open(a3m_path) as a3m:
+            for line in a3m:
+                line = line.strip()
+                if not line or line.startswith('#'):
+                    continue
+                if line.startswith('>'):
+                    if in_query:
+                        break
+                    in_query = True
+                    continue
+                if in_query:
+                    sequence.append(line)
+
+        return ''.join(sequence).upper()
+
+
+    def check_msas(self, msa_dir, fasta_path):
+        """Make sure msa_dir holds exactly one MSA per query in fasta_path, each built for that query.
+
+        Every query must have a `<jobname>.a3m` whose query sequence is the sequence in the FASTA, and
+        there must be no other .a3m file. Predicting from anything else would waste the GPU time on
+        missing or foreign MSAs, or attach structures to the wrong proteins, so any problem raises.
+        """
+
+        queries = self.read_query_fasta(fasta_path)
+
+        self.progress.new('ColabFold')
+        self.progress.update('Checking the MSAs against the query sequences ...')
+
+        a3m_paths = glob.glob(os.path.join(msa_dir, '*.a3m')) if os.path.isdir(msa_dir) else []
+        msa_jobnames = set([os.path.basename(p)[:-len('.a3m')] for p in a3m_paths])
+
+        missing = [jobname for jobname in queries if jobname not in msa_jobnames]
+        unexpected = sorted(msa_jobnames - set(queries.keys()))
+        mismatched = [jobname for jobname in queries if jobname in msa_jobnames and \
+                      self.get_a3m_query_sequence(os.path.join(msa_dir, jobname + '.a3m')) != queries[jobname].upper()]
+
+        self.progress.end()
+
+        if not (missing or unexpected or mismatched):
+            self.run.info('MSAs checked', '%d of %d queries have an MSA built for their own sequence' % (len(queries), len(queries)))
+            return
+
+        examples = lambda x: ', '.join(x[:5]) + (' (...)' if len(x) > 5 else '')
+        problems = []
+        if missing:
+            problems.append("%d of the %d queries have no MSA (%s)" % (len(missing), len(queries), examples(missing)))
+        if mismatched:
+            problems.append("%d MSAs were not built for the sequence of the query they are named after (%s)" % (len(mismatched), examples(mismatched)))
+        if unexpected:
+            problems.append("%d MSAs do not belong to any query (%s)" % (len(unexpected), examples(unexpected)))
+
+        raise ConfigError("The MSAs in '%s' do not match the genes anvi'o is predicting structures for: %s. Anvi'o will not predict structures "
+                          "from these MSAs, as it would lose some proteins and could attach structures to the wrong "
+                          "ones. Please generate the MSAs again (if you ran --only-msa, run it again with a new "
+                          "--dump-dir). If this happens again, please let the anvi'o developers know, along with the "
+                          "version of ColabFold you are using." % (msa_dir, '; '.join(problems)))
+
+
+    def diagnose_batch_run(self, out_dir):
+        """Learn from ColabFold's own log why colabfold_batch did not predict some queries.
+
+        ColabFold logs each query as it starts it, and logs (then skips) a query whose MSA, input
+        features, or prediction failed; a prediction that fails this way is most often one that did not
+        fit in the GPU memory. When colabfold_batch itself dies (killed by the system, often for using
+        too much memory, or crashed), the query it was working on when it stopped is the last one it
+        started without finishing. Returns a dict with:
+
+            - `killed`: whether colabfold_batch was stopped by a SIGKILL, which is usually an out-of-memory
+              kill. Other signals, such as the SIGTERM of a job scheduler's time limit, are not
+            - `crashed`: whether colabfold_batch ended with a non-zero exit code or a signal (including being killed)
+            - `in_progress`: the jobname of the query being processed when colabfold_batch stopped, or None
+            - `gpu_memory`, `msa_failed`, `features_failed`: sets of jobnames ColabFold reported failing
+
+        This is best-effort and never raises: a missing or unreadable log gives empty answers.
+        """
+
+        diagnosis = {'killed': False,
+                     'crashed': self.batch_exit_code not in [None, 0],
+                     'in_progress': None,
+                     'gpu_memory': set([]),
+                     'msa_failed': set([]),
+                     'features_failed': set([])}
+
+        query_pattern = re.compile(r'Query \d+/\d+: (\S+) \(length \d+\)')
+        failure_patterns = {'gpu_memory': re.compile(r'Could not predict (\S+)\. Not Enough GPU memory'),
+                            'msa_failed': re.compile(r'Could not get MSA/templates for (\S+?):'),
+                            'features_failed': re.compile(r'Could not generate input features (\S+?):')}
+
+        last_query = None
+        colabfold_log_path = os.path.join(out_dir, 'log.txt')
+        try:
+            with open(colabfold_log_path) as colabfold_log:
+                for line in colabfold_log:
+                    match = query_pattern.search(line)
+                    if match:
+                        last_query = match.group(1)
+                        continue
+                    for failure, pattern in failure_patterns.items():
+                        match = pattern.search(line)
+                        if match:
+                            diagnosis[failure].add(match.group(1))
+        except Exception:
+            pass
+
+        if diagnosis['crashed']:
+            # when colabfold_batch runs directly, a SIGKILL shows up as the exit code -9. Through `conda
+            # run`, bash reports a SIGKILLed child as 'Killed' and exits with 128 + 9. Only the part of the
+            # log written by this run is searched, since the log may hold earlier runs
+            killed_in_log = False
+            try:
+                with open(os.path.join(out_dir, '00_log.txt'), 'rb') as anvio_log:
+                    anvio_log.seek(0, os.SEEK_END)
+                    anvio_log.seek(max(self.batch_log_offset, anvio_log.tell() - 10000))
+                    killed_in_log = re.search(rb'\bKilled\b', anvio_log.read()) is not None
+            except Exception:
+                pass
+
+            diagnosis['killed'] = self.batch_exit_code in [-signal.SIGKILL, 128 + signal.SIGKILL] or killed_in_log
+
+            # the last query started is the one in progress, unless ColabFold finished it (it writes a
+            # `<jobname>.done.txt` marker when it does)
+            if last_query and not os.path.exists(os.path.join(out_dir, last_query + '.done.txt')):
+                diagnosis['in_progress'] = last_query
+
+        return diagnosis
+
+
     def get_output_paths(self, out_dir, jobname):
         """Locate the best-model PDB and its scores JSON for a given jobname in a results directory.
 
-        ColabFold names the best model `rank_001` and writes a relaxed variant when --amber is used.
-        Returns a (pdb_path, scores_path) tuple, or (None, None) if the prediction is not found.
+        ColabFold names the best model `rank_001` and, with --amber, also writes its relaxed variant.
+        Returns a (pdb_path, scores_path) tuple, with None for a file that is not found. With --amber only
+        the relaxed model is accepted. ColabFold relaxes the best model of a query before it gives any of
+        that model's files their rank_001 name, renaming the unrelaxed model first and the relaxed one last,
+        so a rank_001 unrelaxed model alone is that of a query colabfold_batch stopped between the two renames.
         """
 
         tag = 'relaxed' if self.amber else 'unrelaxed'
 
         pdb_hits = sorted(glob.glob(os.path.join(out_dir, '%s_%s_rank_001_*.pdb' % (jobname, tag))))
-        if not pdb_hits:
-            # fall back to the unrelaxed model in case relaxation was skipped for this query
-            pdb_hits = sorted(glob.glob(os.path.join(out_dir, '%s_unrelaxed_rank_001_*.pdb' % jobname)))
 
         scores_hits = sorted(glob.glob(os.path.join(out_dir, '%s_scores_rank_001_*.json' % jobname)))
 

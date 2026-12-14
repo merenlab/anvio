@@ -60,8 +60,8 @@ pan_graph_edges_table_structure      = ['edge_id', 'source', 'target', 'weight' 
 pan_graph_edges_table_types          = [  'str'  ,   'str' ,   'str' , 'numeric',     'str'      ]
 
 pan_graph_regions_table_name         = 'pan_graph_regions'
-pan_graph_regions_table_structure    = ['component_id', 'region_id', 'region_type', 'x_min'  , 'x_max'  , 'num_synteny_gene_clusters', 'num_gene_clusters', 'num_gene_calls', 'max_expansion', 'min_expansion', 'complexity', 'complexity_normalized', 'diversity', 'diversity_normalized', 'weight' , 'weight_normalized', 'composite_variability_score', 'complexity_mm_scaled', 'diversity_mm_scaled', 'expansion_mm_scaled', 'weight_mm_scaled']
-pan_graph_regions_table_types        = [    'str'     ,    'str'   ,     'str'    , 'numeric', 'numeric',          'numeric'         ,      'numeric'     ,     'numeric'   ,    'numeric'   ,    'numeric'   ,  'numeric'  ,        'numeric'       ,  'numeric' ,        'numeric'      , 'numeric',      'numeric'     ,            'numeric'         ,        'numeric'      ,        'numeric'     ,        'numeric'     ,      'numeric'    ]
+pan_graph_regions_table_structure    = ['component_id', 'region_id', 'region_type', 'x_min'  , 'x_max'  , 'num_synteny_gene_clusters', 'num_gene_clusters', 'num_gene_calls', 'num_genomes', 'max_expansion', 'min_expansion', 'expansion_log', 'num_covering_syngcs', 'complexity', 'diversity', 'num_genomes_present', 'weight' , 'composite_variability_score_geometric', 'composite_variability_score_arithmetic']
+pan_graph_regions_table_types        = [    'str'     ,    'str'   ,     'str'    , 'numeric', 'numeric',          'numeric'         ,      'numeric'     ,    'numeric'    ,   'numeric'  ,    'numeric'   ,    'numeric'   ,    'numeric'   ,       'numeric'      ,  'numeric'  ,  'numeric' ,       'numeric'      , 'numeric',               'numeric'                ,                'numeric']
 
 pan_graph_genome_distances_table_name      = 'pan_graph_genome_distances'
 pan_graph_genome_distances_table_structure = ['genome_a', 'genome_b', 'distance']
@@ -297,6 +297,12 @@ split_coverages_table_name       = 'split_coverages'
 split_coverages_table_structure  = ['split_name', 'sample_name', 'coverages']
 split_coverages_table_types      = [    'str'   ,     'str'    ,   'blob'   ]
 
+# histograms of the percent identity of reads to the reference (see bamops.ReadIdentityBins), and the
+# number of reads below the first bin. bin parameters are stored in the self table of the database
+split_identity_histograms_table_name      = 'split_identity_histograms'
+split_identity_histograms_table_structure = ['split_name', 'sample_name', 'num_below_min', 'histogram']
+split_identity_histograms_table_types     = [    'str'   ,     'str'    ,    'integer'   ,   'blob'   ]
+
 
 ####################################################################################################
 #
@@ -525,6 +531,7 @@ table_requires_unique_entry_id = {'self': False,
                                   metabolite_abundances_table_name: False,
                                   collections_info_table_name: False,
                                   split_coverages_table_name: False,
+                                  split_identity_histograms_table_name: False,
                                   genome_info_table_name: False,
                                   gene_info_table_name: False,
                                   genome_gene_function_calls_table_name: True,
