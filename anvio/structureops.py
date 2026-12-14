@@ -1571,7 +1571,7 @@ class StructureSuperclass(object):
             self.progress.end()
 
         self.run.info('Genes sent to ColabFold', len(clean_genes))
-        self.run.info('Genes with a structure', len(genes_predicted), mc='green' if len(genes_predicted) == len(clean_genes) else 'red')
+        self.run.info('Genes with a new structure', len(genes_predicted), mc='green' if len(genes_predicted) == len(clean_genes) else 'red')
 
         # the query FASTA --only-predict regenerated in a temporary directory of its own is no longer needed,
         # whether or not anvi'o raises below
@@ -1765,17 +1765,28 @@ class StructureSuperclass(object):
             else:
                 unexplained.append(gene)
 
+        # with --rerun-genes, a gene ColabFold did not predict again keeps the structure it had
+        def no_structure(genes):
+            kept = len([gene for gene in genes if gene in self.structure_db.genes_with_structure])
+            verb = 'has' if len(genes) == 1 else 'have'
+            if not kept:
+                return '%s no structure' % verb
+            elif kept == len(genes):
+                return '%s no new structure (%s the structure %s had)' % (verb, 'it kept' if kept == 1 else 'they all kept', 'it' if kept == 1 else 'they')
+            else:
+                return '%s no new structure (%d of them kept the structure they had)' % (verb, kept)
+
         if diagnosis['crashed']:
             self.run.warning("ColabFold's '%s' %s before it was done, so %d of the %d genes anvi'o sent to ColabFold "
-                             "have no structure. Here is what anvi'o could learn about them from ColabFold's log (%s)." %
+                             "%s. Here is what anvi'o could learn about them from ColabFold's log (%s)." %
                              (self.colabfold.batch_program,
                               'was killed (most often by the system, for using more memory than it was allowed)' if diagnosis['killed'] else 'stopped with an error',
-                              len(genes_missing), len(clean_sequences), os.path.join(out_dir, 'log.txt')),
+                              len(genes_missing), len(clean_sequences), no_structure(genes_missing), os.path.join(out_dir, 'log.txt')),
                              header="COLABFOLD DID NOT FINISH")
         else:
-            self.run.warning("%d of the %d genes anvi'o sent to ColabFold have no structure. Here is what anvi'o could "
-                             "learn about them, from ColabFold's log (%s) and from its output." %
-                             (len(genes_missing), len(clean_sequences), os.path.join(out_dir, 'log.txt')),
+            self.run.warning("%d of the %d genes anvi'o sent to ColabFold %s. Here is what anvi'o could learn about "
+                             "them, from ColabFold's log (%s) and from its output." %
+                             (len(genes_missing), len(clean_sequences), no_structure(genes_missing), os.path.join(out_dir, 'log.txt')),
                              header="SOME GENES HAVE NO STRUCTURE")
 
         longest = lambda genes: max([len(clean_sequences[gene]) for gene in genes])
@@ -1804,9 +1815,9 @@ class StructureSuperclass(object):
                              (P('gene', len(wrong_sequence)), ', '.join([str(g) for g in wrong_sequence[:5]])), header="WRONG STRUCTURES")
 
         if not_stored:
-            self.run.warning("Anvi'o could not read or store what ColabFold produced for %s, so %s no structure "
-                             "in the database. Here is the error for gene %d: \"%s\"" %
-                             (P('gene', len(not_stored)), 'it has' if len(not_stored) == 1 else 'they have',
+            self.run.warning("Anvi'o could not read or store what ColabFold produced for %s, so %s %s. Here is "
+                             "the error for gene %d: \"%s\"" %
+                             (P('gene', len(not_stored)), 'it' if len(not_stored) == 1 else 'they', no_structure(not_stored),
                               not_stored[0], genes_not_stored[not_stored[0]]),
                              header="OUTPUT ANVI'O COULD NOT STORE")
 
