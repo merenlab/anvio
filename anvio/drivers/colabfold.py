@@ -566,8 +566,9 @@ class ColabFold:
 
         ColabFold names the best model `rank_001` and, with --amber, also writes its relaxed variant.
         Returns a (pdb_path, scores_path) tuple, with None for a file that is not found. With --amber only
-        the relaxed model is accepted: ColabFold relaxes the best model of every query it finishes, so an
-        unrelaxed model alone is that of a query whose relaxation did not finish.
+        the relaxed model is accepted. ColabFold relaxes the best model of a query before it gives any of
+        that model's files their rank_001 name, renaming the unrelaxed model first and the relaxed one last,
+        so a rank_001 unrelaxed model alone is that of a query colabfold_batch stopped between the two renames.
         """
 
         tag = 'relaxed' if self.amber else 'unrelaxed'
