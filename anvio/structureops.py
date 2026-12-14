@@ -1573,6 +1573,11 @@ class StructureSuperclass(object):
         self.run.info('Genes sent to ColabFold', len(clean_genes))
         self.run.info('Genes with a structure', len(genes_predicted), mc='green' if len(genes_predicted) == len(clean_genes) else 'red')
 
+        # the query FASTA --only-predict regenerated in a temporary directory of its own is no longer needed,
+        # whether or not anvi'o raises below
+        if self.only_predict and not anvio.DEBUG and filesnpaths.is_file_exists(os.path.dirname(fasta_path), dont_raise=True):
+            shutil.rmtree(os.path.dirname(fasta_path), ignore_errors=True)
+
         genes_missing = [gene for gene in clean_genes if gene not in genes_predicted]
         if genes_missing:
             self.report_colabfold_missing_genes(genes_missing, genes_with_wrong_sequence, genes_not_stored, clean_sequences, out_dir)
@@ -1600,15 +1605,11 @@ class StructureSuperclass(object):
                               "Please check the ColabFold log file in '%s' to find out what happened. Bye :'(" % out_dir)
 
         # clean up, unless the user is debugging. When no --dump-dir was given, out_dir is a temporary
-        # directory we own, so we remove it. When --dump-dir was given we leave it in place (the user
-        # asked to keep the raw output), but for --only-predict the query FASTA we regenerated lives in
-        # its own temp directory that we should still tidy up.
-        if not anvio.DEBUG:
-            # a temporary out_dir is kept when genes are missing or ColabFold failed, since its logs explain why
-            if not self.dump_dir and not genes_missing and not colabfold_failed and filesnpaths.is_file_exists(out_dir, dont_raise=True):
-                shutil.rmtree(out_dir, ignore_errors=True)
-            elif self.only_predict and filesnpaths.is_file_exists(os.path.dirname(fasta_path), dont_raise=True):
-                shutil.rmtree(os.path.dirname(fasta_path), ignore_errors=True)
+        # directory we own, so we remove it, unless genes are missing or ColabFold failed, since its logs
+        # explain why. When --dump-dir was given we leave it in place (the user asked to keep the raw output).
+        if not anvio.DEBUG and not self.dump_dir and not genes_missing and not colabfold_failed \
+                and filesnpaths.is_file_exists(out_dir, dont_raise=True):
+            shutil.rmtree(out_dir, ignore_errors=True)
 
         self.structure_db.disconnect()
         self.run.info("Structure database", self.structure_db_path)
@@ -1735,8 +1736,8 @@ class StructureSuperclass(object):
         memory was not enough, or colabfold_batch was killed while working on them) would fail the same
         way on the same machine, so they are set aside. All the others (genes colabfold_batch never got
         to before it stopped, or that failed for another reason) can simply be predicted again. Each
-        group's selection is written to a file next to the structure database, ready to be given to
-        anvi-update-structure-database, and the full command for the second group is printed.
+        group's selection is written to a file next to the structure database, and the
+        anvi-update-structure-database command that predicts it is printed.
         genes_not_stored is {gene: error} for the genes whose output anvi'o could not read or store.
         """
 
@@ -1989,7 +1990,8 @@ class StructureSuperclass(object):
         if not pdb_path:
             return structure_info
 
-        if Structure(pdb_path).get_sequence() != sequence:
+        # the case is ignored, as when the MSAs are checked (see colabfold.ColabFold.check_msas)
+        if Structure(pdb_path).get_sequence().upper() != sequence.upper():
             structure_info['wrong_sequence'] = True
             return structure_info
 
