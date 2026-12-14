@@ -23,6 +23,8 @@ import os
 import re
 import glob
 import shlex
+import signal
+import subprocess
 
 import anvio
 import anvio.utils as utils
@@ -94,6 +96,8 @@ class ColabFold:
         # set by process() to the exit code of colabfold_batch (None when it did not run, as with
         # --only-msa). A negative value means it was terminated by a signal.
         self.batch_exit_code = None
+        # where the output of the last colabfold_batch run starts in the log, which may hold earlier runs
+        self.batch_log_offset = 0
 
         if not skip_sanity_check:
             self.sanity_check()
@@ -303,18 +307,40 @@ class ColabFold:
 
         self.progress.new('ColabFold')
         self.progress.update('Predicting structures with %s (this is GPU-heavy) ...' % self.batch_program)
-        # append so we don't clobber the MSA step's log (both steps share one log; see process())
+        # the log is appended to, so the MSA step's log is kept (both steps share one log; see process()).
+        # utils.run_command is not used, since it raises when the process is stopped by a signal, and
+        # which signal stopped it is what tells an out-of-memory kill from other stops
+        cmd_line = [str(x) for x in cmd_line]
+        filesnpaths.is_output_file_writable(log_file_path)
+        self.batch_log_offset = os.path.getsize(log_file_path) if os.path.exists(log_file_path) else 0
         try:
-            ret_val = utils.run_command(cmd_line, log_file_path, remove_log_file_if_exists=False)
-        except ConfigError:
-            # run_command raises when the process was terminated by a signal, e.g. a SIGKILL from an
-            # out-of-memory killer
-            ret_val = -1
+            with open(log_file_path, 'a') as log_file:
+                log_file.write('# DATE: %s\n# CMD LINE: %s\n' % (utils.get_date(), ' '.join(cmd_line)))
+                log_file.flush()
+                ret_val = subprocess.call(cmd_line, shell=False, stdout=log_file, stderr=subprocess.STDOUT)
+        except OSError as e:
+            self.progress.end()
+            raise ConfigError("Anvi'o could not run ColabFold's '%s': %s. The command was: '%s'" %
+                              (self.batch_program, e, ' '.join(cmd_line)))
         self.progress.end()
 
         # a failure here is not raised: the predictions ColabFold finished before failing are still on
-        # disk, so the caller stores them and reports what is missing (see diagnose_batch_run)
+        # disk, so the caller stores them and reports what is missing (see diagnose_batch_run). A process
+        # stopped by a signal has the negative of that signal's number as its exit code
         return ret_val
+
+
+    def describe_batch_exit(self):
+        """Return how colabfold_batch ended, in words, e.g. 'exit code 1' or 'signal 9, SIGKILL'"""
+
+        if self.batch_exit_code is not None and self.batch_exit_code < 0:
+            try:
+                name = signal.Signals(-self.batch_exit_code).name
+            except ValueError:
+                name = 'unknown'
+            return 'signal %d, %s' % (-self.batch_exit_code, name)
+
+        return 'exit code %s' % self.batch_exit_code
 
 
     def process(self, fasta_path, out_dir):
@@ -475,8 +501,9 @@ class ColabFold:
         too much memory, or crashed), the query it was working on when it stopped is the last one it
         started without finishing. Returns a dict with:
 
-            - `killed`: whether colabfold_batch was killed (SIGKILL), which is usually an out-of-memory kill
-            - `crashed`: whether colabfold_batch ended with a non-zero exit code (including being killed)
+            - `killed`: whether colabfold_batch was stopped by a SIGKILL, which is usually an out-of-memory
+              kill. Other signals, such as the SIGTERM of a job scheduler's time limit, are not
+            - `crashed`: whether colabfold_batch ended with a non-zero exit code or a signal (including being killed)
             - `in_progress`: the jobname of the query being processed when colabfold_batch stopped, or None
             - `gpu_memory`, `msa_failed`, `features_failed`: sets of jobnames ColabFold reported failing
 
@@ -512,19 +539,19 @@ class ColabFold:
             pass
 
         if diagnosis['crashed']:
-            # bash reports a SIGKILLed child as 'Killed' (and exits with 128 + 9), which is what reaches
-            # us when colabfold_batch runs through `conda run`; when it runs directly, a signal shows up
-            # as a negative exit code instead
+            # when colabfold_batch runs directly, a SIGKILL shows up as the exit code -9. Through `conda
+            # run`, bash reports a SIGKILLed child as 'Killed' and exits with 128 + 9. Only the part of the
+            # log written by this run is searched, since the log may hold earlier runs
             killed_in_log = False
             try:
                 with open(os.path.join(out_dir, '00_log.txt'), 'rb') as anvio_log:
                     anvio_log.seek(0, os.SEEK_END)
-                    anvio_log.seek(max(0, anvio_log.tell() - 10000))
+                    anvio_log.seek(max(self.batch_log_offset, anvio_log.tell() - 10000))
                     killed_in_log = re.search(rb'\bKilled\b', anvio_log.read()) is not None
             except Exception:
                 pass
 
-            diagnosis['killed'] = self.batch_exit_code in [-1, -9, 137] or killed_in_log
+            diagnosis['killed'] = self.batch_exit_code in [-signal.SIGKILL, 128 + signal.SIGKILL] or killed_in_log
 
             # the last query started is the one in progress, unless ColabFold finished it (it writes a
             # `<jobname>.done.txt` marker when it does)

@@ -1555,10 +1555,10 @@ class StructureSuperclass(object):
 
         if self.colabfold.batch_exit_code not in [None, 0]:
             self.structure_db.disconnect()
-            raise ConfigError("ColabFold's '%s' stopped before predicting all your genes (exit code %s). Anvi'o stored "
+            raise ConfigError("ColabFold's '%s' stopped before predicting all your genes (%s). Anvi'o stored "
                               "the %s it did predict in '%s', and the messages above say which genes are "
                               "missing and how to predict them. ColabFold's own log is in '%s'." %
-                              (self.colabfold.batch_program, self.colabfold.batch_exit_code, P('structure', len(genes_predicted)),
+                              (self.colabfold.batch_program, self.colabfold.describe_batch_exit(), P('structure', len(genes_predicted)),
                                self.structure_db_path, os.path.join(out_dir, 'log.txt')))
 
         if not genes_predicted:
