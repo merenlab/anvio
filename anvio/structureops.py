@@ -1769,7 +1769,7 @@ class StructureSuperclass(object):
         genes_reached_by_retry = set([])
 
         if to_retry:
-            retry_path = prefix + '-COLABFOLD-RETRY.txt'
+            retry_path = self.get_path_not_taken(prefix + '-COLABFOLD-RETRY', '.txt')
             genes_reached_by_retry = self.write_colabfold_selection_file(to_retry, retry_path)
             num_to_rerun = len(genes_reached_by_retry & self.structure_db.genes_with_structure)
 
@@ -1798,7 +1798,7 @@ class StructureSuperclass(object):
             self.run.write(self.get_colabfold_update_command(retry_path, num_to_rerun > 0, '-RETRY') + '\n\n')
 
         if set_aside:
-            memory_path = prefix + '-COLABFOLD-OUT-OF-MEMORY.txt'
+            memory_path = self.get_path_not_taken(prefix + '-COLABFOLD-OUT-OF-MEMORY', '.txt')
             genes_reached = self.write_colabfold_selection_file(set_aside, memory_path)
             # the command above gives a structure to the genes it reaches, so this one must be able to
             # predict them again whichever of the two runs first
@@ -1813,6 +1813,23 @@ class StructureSuperclass(object):
                               ' (it includes --rerun-genes, since it reaches genes that have a structure or that the command above will predict)' if rerun_needed else ''),
                              header="GENES THAT RAN OUT OF MEMORY")
             self.run.write(self.get_colabfold_update_command(memory_path, rerun_needed, '-OUT-OF-MEMORY') + '\n\n')
+
+
+    @staticmethod
+    def get_path_not_taken(stem, extension=''):
+        """Return stem + extension, or stem-2 + extension, stem-3 + extension, ... if it exists.
+
+        Files and directories that report on a ColabFold run get a path of their own, so they do not replace
+        those of an earlier run, which may list other genes or be the input of this run.
+        """
+
+        path = stem + extension
+        suffix = 2
+        while os.path.exists(path):
+            path = '%s-%d%s' % (stem, suffix, extension)
+            suffix += 1
+
+        return path
 
 
     def write_colabfold_selection_file(self, genes, output_path):
@@ -1878,12 +1895,7 @@ class StructureSuperclass(object):
 
         if self.dump_dir:
             # the update writes fresh ColabFold output, so it needs a --dump-dir that does not exist yet
-            dump_dir = self.dump_dir.rstrip('/') + dump_dir_suffix
-            suffix = 2
-            while os.path.exists(dump_dir):
-                dump_dir = self.dump_dir.rstrip('/') + '%s-%d' % (dump_dir_suffix, suffix)
-                suffix += 1
-            cmd += ['--dump-dir', dump_dir]
+            cmd += ['--dump-dir', self.get_path_not_taken(self.dump_dir.rstrip('/') + dump_dir_suffix)]
 
         if rerun_needed:
             cmd += ['--rerun-genes']
