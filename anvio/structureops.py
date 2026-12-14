@@ -273,6 +273,10 @@ class StructureDatabase(object):
 
         # Remove from tables
         self.db.remove_some_rows_from_table(
+            t.pdb_data_table_name,
+            where_clause="protein_id = %d" % protein_id,
+        )
+        self.db.remove_some_rows_from_table(
             t.residue_info_table_name,
             where_clause="protein_id = %d" % protein_id,
         )
