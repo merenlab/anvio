@@ -1734,8 +1734,10 @@ class StructureSuperclass(object):
 
         The missing genes are split in two. Those that ran out of memory (ColabFold reported its GPU
         memory was not enough, or colabfold_batch was killed while working on them) would fail the same
-        way on the same machine, so they are set aside. All the others (genes colabfold_batch never got
-        to before it stopped, or that failed for another reason) can simply be predicted again. Each
+        way on the same machine, so they are set aside, and so are the genes colabfold_batch never got to
+        before it was killed that are at least as long as the gene it was killed on. All the others (shorter
+        genes it never got to, genes it never got to because it stopped for another reason, or genes that
+        failed for another reason) can simply be predicted again. Each
         group's selection is written to a file next to the structure database, and the
         anvi-update-structure-database command that predicts it is printed.
         genes_not_stored is {gene: error} for the genes whose output anvi'o could not read or store.
@@ -1808,7 +1810,15 @@ class StructureSuperclass(object):
                               not_stored[0], genes_not_stored[not_stored[0]]),
                              header="OUTPUT ANVI'O COULD NOT STORE")
 
-        set_aside = out_of_memory + (in_progress if diagnosis['killed'] else [])
+        # the memory a prediction needs grows with the length of the protein, so when colabfold_batch was
+        # killed for its memory, the genes it never got to that are at least as long as the gene it was
+        # killed on would most likely be killed too. ColabFold predicts the shortest queries first by
+        # default, so these are usually all the genes it never got to
+        too_long = []
+        if diagnosis['killed'] and in_progress:
+            too_long = [gene for gene in not_reached if len(clean_sequences[gene]) >= longest(in_progress)]
+
+        set_aside = out_of_memory + (in_progress if diagnosis['killed'] else []) + too_long
         to_retry = [gene for gene in genes_missing if gene not in set_aside]
 
         prefix = os.path.splitext(self.structure_db_path)[0]
@@ -1849,11 +1859,16 @@ class StructureSuperclass(object):
             # the command above gives a structure to the genes it reaches, so this one must be able to
             # predict them again whichever of the two runs first
             rerun_needed = len(genes_reached & (self.structure_db.genes_with_structure | genes_reached_by_retry)) > 0
-            self.run.warning("%s ran out of memory (the longest is %d aa), so %s would fail again on the same machine%s. "
+            num_ran_out = len(set_aside) - len(too_long)
+            self.run.warning("%s ran out of memory%s (the longest is %d aa), so %s would %s on the same machine%s. "
                              "Predicting a protein takes memory that grows with the square of its length, and ColabFold "
                              "uses the main memory of the machine once the GPU memory is full. Anvi'o wrote %s to '%s'. "
                              "To try again on a machine with more memory, run the command below there%s. %s" %
-                             (P('gene', len(set_aside)), longest(set_aside), 'it' if len(set_aside) == 1 else 'they',
+                             (P('gene', num_ran_out),
+                              (", and ColabFold never got to %s that %s at least as long as the gene it was killed on" %
+                               (P('more gene', len(too_long)), 'is' if len(too_long) == 1 else 'are')) if too_long else '',
+                              longest(set_aside), 'it' if len(set_aside) == 1 else 'they',
+                              'most likely fail' if too_long else 'fail again',
                               (" and anvi'o left %s out of the command above" % ('it' if len(set_aside) == 1 else 'them')) if to_retry else '',
                               'it' if len(set_aside) == 1 else 'them', memory_path,
                               ' (it includes --rerun-genes, since it reaches genes that have a structure or that the command above will predict)' if rerun_needed else '',
