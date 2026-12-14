@@ -1777,16 +1777,16 @@ class StructureSuperclass(object):
                 # clusters, not only the missing ones
                 gene_cluster_of = lambda gene: self.input_source.get_protein_spec(gene)['gene_cluster_id']
                 notes += "A pangenome is updated by gene cluster, so the file lists the gene clusters of these genes. "
-                if num_to_rerun:
-                    notes += ("Since these gene clusters also have %s that already %s a structure, the command includes "
-                              "--rerun-genes, which predicts %s again too. " %
-                              (P('gene', num_to_rerun), 'has' if num_to_rerun == 1 else 'have', 'it' if num_to_rerun == 1 else 'them'))
                 shared = sorted(set([gene_cluster_of(g) for g in to_retry]) & set([gene_cluster_of(g) for g in set_aside]))
                 if shared:
                     notes += ("Careful: %s (%s) also %s a gene that ran out of memory, which the command will try again too, "
                               "and which may run out of memory again. " %
                               (P('gene cluster', len(shared)), ', '.join(shared[:5]) + (', ...' if len(shared) > 5 else ''),
                                'has' if len(shared) == 1 else 'have'))
+            if num_to_rerun:
+                notes += ("Since %s this command reaches already %s a structure in the database, the command includes "
+                          "--rerun-genes, which replaces %s. " %
+                          (P('gene', num_to_rerun), 'has' if num_to_rerun == 1 else 'have', 'it' if num_to_rerun == 1 else 'them'))
 
             self.run.warning("Anvi'o wrote the %s that can be predicted again to '%s'. The command below will predict "
                              "them and add them to your structure database. %sIf you split ColabFold's steps, add "
@@ -1816,27 +1816,28 @@ class StructureSuperclass(object):
 
         For a contigs database this is one gene caller id per line (--genes-of-interest). A pangenome is
         updated by gene cluster (--gene-clusters-of-interest), so it is the gene clusters of these genes.
-        Returns how many genes that already have a structure in the database the update would also reach
-        (other members of these gene clusters, when every member is modelled), which it refuses to do
-        without --rerun-genes.
+        Returns how many of the genes the update would reach already have a structure in the database,
+        which it refuses to predict without --rerun-genes. These are genes that kept their structure from
+        an earlier run when a --rerun-genes update failed to predict them again, and, when every member of
+        a gene cluster is modelled, the other members of these gene clusters.
         """
+
+        genes_reached = set(genes)
 
         if self.input_source.input_type == 'pangenome':
             gene_clusters = sorted(set([self.input_source.get_protein_spec(gene)['gene_cluster_id'] for gene in genes]))
             selection = gene_clusters
 
-            num_to_rerun = 0
             if not self.input_source.select_representative:
                 proteins = self.structure_db.get_proteins_dataframe()
-                num_to_rerun = int(((proteins['gene_cluster_id'].isin(gene_clusters)) & (proteins['has_structure'] == 1)).sum())
+                genes_reached |= set(proteins.loc[proteins['gene_cluster_id'].isin(gene_clusters), 'protein_id'].astype(int))
         else:
             selection = [str(gene) for gene in sorted(genes)]
-            num_to_rerun = 0
 
         with open(output_path, 'w') as output:
             output.write('\n'.join(selection) + '\n')
 
-        return num_to_rerun
+        return len(genes_reached & self.structure_db.genes_with_structure)
 
 
     def get_colabfold_update_command(self, selection_path, rerun_needed):
