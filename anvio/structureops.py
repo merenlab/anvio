@@ -92,6 +92,12 @@ class StructureDatabase(object):
         if not ignore_hash:
             self.check_hash()
 
+        self.clear_entries()
+
+
+    def clear_entries(self):
+        """Empty the rows waiting in self.entries to be stored, e.g. those of a gene that failed to store"""
+
         # entries initialized as empty list are added with insert_many()
         # entries initialized as empty DataFrame are added with insert_rows_from_dataframe()
         self.entries = {
@@ -1517,41 +1523,59 @@ class StructureSuperclass(object):
         # finish, so a failed run loses none of the structures it already paid for.
         genes_predicted = set([])
         genes_with_wrong_sequence = set([])
+        genes_not_stored = {}
         self.progress.new('Storing ColabFold results', progress_total_items=len(clean_genes))
-        for i, gene in enumerate(clean_genes):
-            self.progress.increment(i + 1)
-            self.progress.update('Processing gene %d ...' % gene)
+        try:
+            for i, gene in enumerate(clean_genes):
+                self.progress.increment(i + 1)
+                self.progress.update('Processing gene %d ...' % gene)
 
-            self.structure_db.genes_queried.add(gene)
-            self.structure_db.register_protein(self.input_source.get_protein_spec(gene))
-
-            structure_info = self.process_colabfold_gene(gene, out_dir, clean_sequences[gene])
-            self.store_gene(structure_info)
-
-            if structure_info['has_structure']:
-                genes_predicted.add(gene)
-                self.structure_db.genes_with_structure.add(gene)
-            else:
-                if structure_info.get('wrong_sequence'):
-                    genes_with_wrong_sequence.add(gene)
-                self.structure_db.genes_without_structure.add(gene)
-
-        # genes that were skipped for not being 'clean' were still attempted, so record them as queried
-        # but without a structure
-        for gene in genes_of_interest:
-            if gene not in clean_sequences:
                 self.structure_db.genes_queried.add(gene)
-                self.structure_db.genes_without_structure.add(gene)
                 self.structure_db.register_protein(self.input_source.get_protein_spec(gene))
-        self.structure_db.persist_proteins()
-        self.progress.end()
+
+                # output that anvi'o cannot read or store (e.g., a PDB file cut short when colabfold_batch was
+                # killed) costs only its own gene. A gene that fails while being stored has its rows removed,
+                # since store_gene may have written some of them, or removed its earlier structure already
+                storing = False
+                try:
+                    structure_info = self.process_colabfold_gene(gene, out_dir, clean_sequences[gene])
+                    storing = True
+                    self.store_gene(structure_info)
+                except Exception as e:
+                    genes_not_stored[gene] = getattr(e, 'e', None) or str(e) or type(e).__name__
+                    self.structure_db.clear_entries()
+                    if storing:
+                        self.structure_db.remove_gene(gene, remove_from_self=False)
+                        self.structure_db.genes_with_structure.discard(gene)
+                        self.structure_db.genes_without_structure.add(gene)
+                    continue
+
+                if structure_info['has_structure']:
+                    genes_predicted.add(gene)
+                    self.structure_db.genes_with_structure.add(gene)
+                else:
+                    if structure_info.get('wrong_sequence'):
+                        genes_with_wrong_sequence.add(gene)
+                    self.structure_db.genes_without_structure.add(gene)
+
+            # genes that were skipped for not being 'clean' were still attempted, so record them as queried
+            # but without a structure
+            for gene in genes_of_interest:
+                if gene not in clean_sequences:
+                    self.structure_db.genes_queried.add(gene)
+                    self.structure_db.genes_without_structure.add(gene)
+                    self.structure_db.register_protein(self.input_source.get_protein_spec(gene))
+        finally:
+            # the structures stored so far are kept whatever happens, so the proteins table must list them
+            self.structure_db.persist_proteins()
+            self.progress.end()
 
         self.run.info('Genes sent to ColabFold', len(clean_genes))
         self.run.info('Genes with a structure', len(genes_predicted), mc='green' if len(genes_predicted) == len(clean_genes) else 'red')
 
         genes_missing = [gene for gene in clean_genes if gene not in genes_predicted]
         if genes_missing:
-            self.report_colabfold_missing_genes(genes_missing, genes_with_wrong_sequence, clean_sequences, out_dir)
+            self.report_colabfold_missing_genes(genes_missing, genes_with_wrong_sequence, genes_not_stored, clean_sequences, out_dir)
 
         colabfold_failed = self.colabfold.batch_exit_code not in [None, 0]
 
@@ -1704,7 +1728,7 @@ class StructureSuperclass(object):
         self.colabfold.check_msas(os.path.join(out_dir, 'msas'), fasta_path)
 
 
-    def report_colabfold_missing_genes(self, genes_missing, genes_with_wrong_sequence, clean_sequences, out_dir):
+    def report_colabfold_missing_genes(self, genes_missing, genes_with_wrong_sequence, genes_not_stored, clean_sequences, out_dir):
         """Tell the user which genes ColabFold did not predict, why when anvi'o can tell, and how to get them.
 
         The missing genes are split in two. Those that ran out of memory (ColabFold reported its GPU
@@ -1713,14 +1737,17 @@ class StructureSuperclass(object):
         to before it stopped, or that failed for another reason) can simply be predicted again. Each
         group's selection is written to a file next to the structure database, ready to be given to
         anvi-update-structure-database, and the full command for the second group is printed.
+        genes_not_stored is {gene: error} for the genes whose output anvi'o could not read or store.
         """
 
         diagnosis = self.colabfold.diagnose_batch_run(out_dir)
 
-        out_of_memory, in_progress, not_reached, msa_failed, features_failed, wrong_sequence, unexplained = [], [], [], [], [], [], []
+        out_of_memory, in_progress, not_reached, msa_failed, features_failed, wrong_sequence, not_stored, unexplained = [], [], [], [], [], [], [], []
         for gene in genes_missing:
             jobname = self.colabfold.get_jobname(gene)
-            if gene in genes_with_wrong_sequence:
+            if gene in genes_not_stored:
+                not_stored.append(gene)
+            elif gene in genes_with_wrong_sequence:
                 wrong_sequence.append(gene)
             elif jobname in diagnosis['gpu_memory']:
                 out_of_memory.append(gene)
@@ -1743,8 +1770,8 @@ class StructureSuperclass(object):
                               len(genes_missing), len(clean_sequences), os.path.join(out_dir, 'log.txt')),
                              header="COLABFOLD DID NOT FINISH")
         else:
-            self.run.warning("ColabFold did not produce a structure for %d of the %d genes anvi'o sent to it. Here is "
-                             "what anvi'o could learn about them from ColabFold's log (%s)." %
+            self.run.warning("%d of the %d genes anvi'o sent to ColabFold have no structure. Here is what anvi'o could "
+                             "learn about them, from ColabFold's log (%s) and from its output." %
                              (len(genes_missing), len(clean_sequences), os.path.join(out_dir, 'log.txt')),
                              header="SOME GENES HAVE NO STRUCTURE")
 
@@ -1762,6 +1789,8 @@ class StructureSuperclass(object):
             self.run.info('Input features failed', P('gene', len(features_failed)))
         if wrong_sequence:
             self.run.info('Structure of another sequence', P('gene', len(wrong_sequence)), mc='red')
+        if not_stored:
+            self.run.info('Output anvi\'o could not store', P('gene', len(not_stored)), mc='red')
         if unexplained:
             self.run.info('No reason given by ColabFold', P('gene', len(unexplained)))
 
@@ -1770,6 +1799,13 @@ class StructureSuperclass(object):
                              "(e.g., gene %s), so anvi'o did not store them. This should never happen, and the anvi'o "
                              "developers would love to hear about it." %
                              (P('gene', len(wrong_sequence)), ', '.join([str(g) for g in wrong_sequence[:5]])), header="WRONG STRUCTURES")
+
+        if not_stored:
+            self.run.warning("Anvi'o could not read or store what ColabFold produced for %s, so %s no structure "
+                             "in the database. Here is the error for gene %d: \"%s\"" %
+                             (P('gene', len(not_stored)), 'it has' if len(not_stored) == 1 else 'they have',
+                              not_stored[0], genes_not_stored[not_stored[0]]),
+                             header="OUTPUT ANVI'O COULD NOT STORE")
 
         set_aside = out_of_memory + (in_progress if diagnosis['killed'] else [])
         to_retry = [gene for gene in genes_missing if gene not in set_aside]
