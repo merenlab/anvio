@@ -61,6 +61,7 @@
             "run":                        {"type": "bool",  "default": true},
             "--trna-taxonomy-data-dir":   {"type": "str",   "default": null},
             "--min-percent-identity":     {"type": "int",   "default": 90},
+            "--min-alignment-fraction":   {"type": "float", "default": 0.9},
             "--max-num-target-sequences": {"type": "int",   "default": 100},
             "--num-parallel-processes":   {"type": "int",   "default": 1},
             "--write-buffer-size":        {"type": "int",   "default": 5000}
