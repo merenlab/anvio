@@ -463,15 +463,26 @@ class WorkflowSuperClass:
                 # also pass the same budget as `--resources nodes=N` to cap the total number of threads
                 # in flight across dispatched jobs too. We skip this if the user set `--resources`
                 # themselves via `--additional-params`, in which case their value takes precedence.
+                # We also skip it with `--immediate-submit` (`--is`), since snakemake then never
+                # frees resources and would wait forever once the submitted jobs used up the budget.
                 user_set_resources = self.additional_params and '--resources' in self.additional_params
-                if not user_set_resources:
+                immediate_submit = any(param in ('--immediate-submit', '--is')
+                                       for param in self.additional_params or [])
+                if not user_set_resources and not immediate_submit:
                     sys.argv.extend(['--resources', f'nodes={max_num_cpus_requested_by_the_workflow}'])
                     self.run.info('Total thread budget (--cores & --resources nodes)', max_num_cpus_requested_by_the_workflow)
-                else:
+                elif user_set_resources:
                     self.run.warning("anvi'o found a `--resources` parameter in your `--additional-params`, so it did "
                                      "NOT auto-set the `nodes` resource from your config's `max_threads`. Your "
                                      "`--resources` value takes precedence, and you are responsible for making sure "
                                      "it includes a sensible `nodes` budget if you are submitting jobs to a cluster.")
+                else:
+                    self.run.warning("anvi'o found `--immediate-submit` or `--is` among your "
+                                     "`--additional-params`, so it set no `nodes` budget from your "
+                                     "config's `max_threads`. Snakemake never frees resources when "
+                                     "it submits all jobs at once, and would wait forever once the "
+                                     "submitted jobs used up the budget. For the same reason, `-j` "
+                                     "must be at least the number of jobs.")
             else:
                 sys.argv.extend(['-p'])
             try:
