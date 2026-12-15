@@ -28,13 +28,14 @@ from unittest import mock
 
 import anvio
 import anvio.terminal as terminal
-from anvio.errors import ConfigError
+from anvio.errors import ConfigError, FilesNPathsError
 from anvio.user_annotation import (
     UserAnnotationDBSetup,
     UserAnnotationRunner,
     DIAMOND_SOURCE_SUFFIX,
     MANIFEST_FILENAME,
     UserAnnotationHMMHits,
+    _auto_normalize_id,
     _resolve_manifest_entry,
 )
 
@@ -888,6 +889,7 @@ class TestUserAnnotationRegressions(unittest.TestCase):
         self.runner.custom_tc_map = {}
         self.runner.num_threads = 1
         self.runner.hmmer_program = 'hmmscan'
+        self.runner.skip_companion = False
         self.runner.evalue = 1e-15
         self.runner.min_pident = None
         self.runner.qcov = None
@@ -1099,7 +1101,7 @@ class TestUserAnnotationRegressions(unittest.TestCase):
                 0: {'gene_callers_id': 1, 'gene_name': 'Model.hmm', 'gene_hmm_id': '-', 'e_value': 1e-20}})
             collector.append_to_gene_functions_table('DB_HMM', {})
             functions.assert_not_called()
-        self.assertEqual(collector.functions_dict[0]['accession'], 'Model')
+        self.assertEqual(collector.functions_dict[0]['accession'], 'Model.hmm')
         self.assertEqual(collector.functions_dict[0]['source'], 'DB_HMM')
 
 
@@ -1141,6 +1143,193 @@ class TestUserAnnotationRegressions(unittest.TestCase):
             stored = store.call_args.args[1]
             self.assertEqual(len(stored), len(entry['cutoff_groups']))
             self.assertEqual(set(sources), {'Models_HMM'})
+
+
+class TestUserAnnotationDesign(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.out = os.path.join(self.tmp.name, 'annotations')
+        self.tsv = _make_tsv(os.path.join(self.tmp.name, 'sources.tsv'), [('Models', F_HMM_ALL_TC)])
+        self.setup = _make_setup_instance(self.out, self.tsv)
+        _make_manifest(self.out, {})
+
+
+    def _runner(self, **kwargs):
+        args = _runner_args(contigs_db='/unused.db', annotation_db_dir=self.out, **kwargs)
+        with mock.patch('anvio.user_annotation.utils.is_contigs_db'):
+            return UserAnnotationRunner(args, run=_silent_run(), progress=_silent_progress())
+
+
+    def _tabular(self, ids):
+        path = os.path.join(self.tmp.name, 'hits.tsv')
+        with open(path, 'w') as f:
+            for i, sequence_id in enumerate(ids, 1):
+                f.write(f'{i}\t{sequence_id}\t95\t100\t0\t0\t1\t100\t1\t100\t1e-50\t200\n')
+        return path
+
+
+    def test_uniprot_accessions_are_stable_across_species(self):
+        cases = {'sp|P12345|RECA_ECOLI': 'P12345', 'sp|Q12345|RECA_OTHER': 'Q12345',
+                 'sp|P12345-2|ATPA_ECOLI': 'P12345-2', 'tr|A0A000|A0A000_SPECIES': 'A0A000',
+                 'sp||RECA_ECOLI': 'sp||RECA_ECOLI'}
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(_auto_normalize_id(raw), expected)
+
+
+    def test_version_suffixes_survive_every_supported_accession_format(self):
+        for prefix in ('ref', 'gb', 'emb', 'dbj', 'prf', 'pir', 'tpe', 'tpg', 'tpd', 'lcl'):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(_auto_normalize_id(f'{prefix}|NP_123456.1|'), 'NP_123456.1')
+        for raw in ('WP_012345678.1', 'NP_123456.1', 'AAA12345.2', 'PF00001.23', 'TIGR00001.1', 'plain_id.5'):
+            with self.subTest(raw=raw):
+                self.assertEqual(_auto_normalize_id(raw), raw)
+        self.assertEqual(_auto_normalize_id('pdb|4HHB|A'), '4HHB_A')
+        self.assertIsNone(_auto_normalize_id(None))
+        self.assertEqual(_auto_normalize_id('-'), '-')
+
+
+    def test_sequence_header_mapping_keeps_accessions_and_descriptions(self):
+        path = os.path.join(self.tmp.name, 'reference.faa')
+        with open(path, 'w') as f:
+            f.write('>sp|P12345|RECA_ECOLI Recombinase A from E. coli\nMKTLLL\n'
+                    '>tr|A0A000|ATPA_OTHER ATP synthase subunit\nMKTLLL\n'
+                    '>ref|NP_123456.1| Versioned reference\nMKTLLL\n')
+        mapping = self.setup._build_sequence_id_mapping(path)
+        self.assertEqual(mapping['sp|P12345|RECA_ECOLI'], {
+            'clean_id': 'P12345', 'description': 'Recombinase A from E. coli'})
+        self.assertEqual(mapping['tr|A0A000|ATPA_OTHER']['clean_id'], 'A0A000')
+        self.assertEqual(mapping['ref|NP_123456.1|']['clean_id'], 'NP_123456.1')
+
+
+    def test_legacy_mapping_cannot_restore_lossy_accessions(self):
+        cases = {'sp|P12345|RECA_ECOLI': ('RECA', 'P12345'),
+                 'tr|A0A000|GENE_SPECIES': ('GENE', 'A0A000'),
+                 'ref|NP_123456.1|': ('NP_123456', 'NP_123456.1'),
+                 'gb|AAA12345.2|': ('AAA12345', 'AAA12345.2'),
+                 'WP_012345678.1': ('WP_012345678', 'WP_012345678.1'),
+                 'PF00001.23': ('PF00001', 'PF00001.23'),
+                 'TIGR00001.1': ('TIGR00001', 'TIGR00001.1')}
+        mapping = {raw: {'clean_id': old, 'description': f'Description {i}'}
+                   for i, (raw, (old, expected)) in enumerate(cases.items())}
+        result = self._runner().parse_diamond_tabular_output(self._tabular(cases), 'Proteins', mapping)
+        self.assertEqual([hit['accession'] for hit in result.values()], [expected for old, expected in cases.values()])
+        self.assertEqual([hit['function'] for hit in result.values()], [f'Description {i}' for i in range(len(cases))])
+
+
+    def test_diamond_parser_preserves_distinct_uniprot_proteins(self):
+        ids = ('sp|P12345|RECA_ECOLI', 'sp|Q12345|RECA_OTHER')
+        result = self._runner().parse_diamond_tabular_output(self._tabular(ids), 'Proteins')
+        self.assertEqual({hit['accession'] for hit in result.values()}, {'P12345', 'Q12345'})
+
+
+    def test_expected_setup_errors_are_reported_per_entry(self):
+        for error in (ConfigError('invalid configuration'), FilesNPathsError('missing source')):
+            with self.subTest(error=type(error).__name__):
+                failures = {}
+                manifest = {}
+                with mock.patch.object(self.setup, '_setup_entry', side_effect=error):
+                    self.setup._process_entry('Models', {'path': F_HMM_ALL_TC, 'companion_fasta': None},
+                                              manifest, os.path.join(self.out, MANIFEST_FILENAME), failures, [])
+                self.assertIn('Models', failures)
+                self.assertEqual(manifest, {})
+
+
+    def test_programming_and_io_errors_propagate(self):
+        for error in (KeyError('unexpected key'), TypeError('unexpected type'), OSError('write failed')):
+            with self.subTest(error=type(error).__name__):
+                failures = {}
+                with mock.patch.object(self.setup, '_setup_entry', side_effect=error):
+                    with self.assertRaises(type(error)):
+                        self.setup._process_entry('Models', {'path': F_HMM_ALL_TC, 'companion_fasta': None},
+                                                  {}, os.path.join(self.out, MANIFEST_FILENAME), failures, [])
+                self.assertEqual(failures, {})
+
+
+    def test_setup_continues_after_an_expected_error(self):
+        _make_tsv(self.tsv, [('BadModels', F_HMM_ALL_TC), ('GoodModels', F_HMM_ALL_TC)])
+        with mock.patch.object(self.setup, '_setup_entry', side_effect=[ConfigError('bad source'), {'type': 'hmm'}]):
+            self.setup.process()
+        with open(os.path.join(self.out, MANIFEST_FILENAME)) as f:
+            self.assertEqual(json.load(f), {'GoodModels': {'type': 'hmm'}})
+
+
+    def test_hmm_accessions_are_rewritten_at_setup_for_plain_and_gzip_sources(self):
+        content = ('HMMER3/f\nNAME  Model.hmm\nACC   PF00001.23.hmm.gz\nTC    1 1;\n//\n'
+                   'HMMER3/f\nNAME  NoAcc.hmm\nTC    1 1;\n//\n'
+                   'HMMER3/f\nNAME  DashAcc.hmm\nACC   -\nTC    1 1;\n//\n')
+        for suffix in ('.hmm', '.hmm.gz'):
+            with self.subTest(suffix=suffix):
+                path = os.path.join(self.tmp.name, 'source' + suffix)
+                opener = gzip.open if suffix.endswith('.gz') else open
+                with opener(path, 'wt') as f:
+                    f.write(content)
+                with mock.patch.object(self.setup.run, 'warning') as warning:
+                    entry = self.setup.setup_hmm_source('Models', path)
+                    warning.assert_called_once()
+                hmm_dir = os.path.join(self.out, entry['hmm_dir'])
+                models = self.setup.parse_hmm_models(os.path.join(hmm_dir, 'genes.hmm.gz'))
+                self.assertEqual([model['name'] for model in models], ['Model.hmm', 'NoAcc.hmm', 'DashAcc.hmm'])
+                self.assertEqual([model['acc'] for model in models], ['PF00001.23', 'NoAcc', 'DashAcc'])
+                self.assertEqual(entry['cutoff_groups'], {'--cut_tc': ['Model.hmm', 'NoAcc.hmm', 'DashAcc.hmm']})
+                with open(os.path.join(hmm_dir, 'genes.txt')) as f:
+                    self.assertIn('Model.hmm\tPF00001.23\tuser-provided', f.read())
+                with opener(path, 'rt') as f:
+                    self.assertEqual(f.read(), content)
+
+
+    def test_collector_preserves_reported_hmm_values_without_fixups(self):
+        collector = object.__new__(UserAnnotationHMMHits)
+        collector.functions_dict = {}
+        collector.append_to_gene_functions_table('Models_HMM', {
+            0: {'gene_callers_id': 1, 'gene_name': 'Model.hmm', 'gene_hmm_id': 'PF00001.23', 'e_value': 1e-20}})
+        self.assertEqual(collector.functions_dict[0]['accession'], 'PF00001.23')
+        self.assertEqual(collector.functions_dict[0]['function'], 'Model.hmm')
+
+
+    def test_skip_companion_controls_hmm_companions(self):
+        entry = self.setup.setup_hmm_source('Models', F_HMM_ALL_TC)
+        companion = {'type': 'diamond', 'path_format': 'relative', 'dmnd_path': 'diamond/Models.dmnd'}
+        entry['companion_diamond'] = companion
+        for skip in (False, True):
+            with self.subTest(skip=skip):
+                runner = self._runner(skip_companion=skip)
+                with mock.patch.object(runner, '_handle_existing_source', return_value=True), \
+                     mock.patch.object(runner, '_run_hmm_annotation_single_cutoff', return_value={}), \
+                     mock.patch.object(runner, '_store_functions') as store, \
+                     mock.patch.object(runner, 'run_diamond_annotation') as diamond:
+                    runner.run_hmm_annotation('Models', entry)
+                    store.assert_called_once_with('Models_HMM', {})
+                    self.assertEqual(diamond.call_count, 0 if skip else 1)
+
+
+    def test_skip_companion_preserves_standalone_diamond_selection(self):
+        entry = self.setup.setup_hmm_source('Models', F_HMM_ALL_TC)
+        entry['companion_diamond'] = {'type': 'diamond', 'dmnd_path': '/unused.dmnd'}
+        _make_manifest(self.out, {'Models': entry, 'Proteins': {'type': 'diamond', 'dmnd_path': '/standalone.dmnd'}})
+        runner = self._runner(skip_companion=True, database='Models,Proteins')
+        with mock.patch.object(runner, '_handle_existing_source', return_value=True), \
+             mock.patch.object(runner, '_run_hmm_annotation_single_cutoff', return_value={}), \
+             mock.patch.object(runner, '_store_functions'), \
+             mock.patch.object(runner, 'run_diamond_annotation') as diamond:
+            runner.process()
+            diamond.assert_called_once_with('Proteins', {'type': 'diamond', 'dmnd_path': '/standalone.dmnd'})
+
+
+    def test_skip_companion_requires_a_selected_companion(self):
+        _make_manifest(self.out, {'Models': {'type': 'hmm', 'companion_diamond': {'type': 'diamond'}},
+                                  'Proteins': {'type': 'diamond'}})
+        runner = self._runner(skip_companion=True, database='Proteins')
+        with self.assertRaisesRegex(ConfigError, 'none of the selected'):
+            runner.process()
+
+
+    def test_skip_companion_cli_option_is_exposed(self):
+        from anvio.cli.run_user_annotation import get_args
+
+        with mock.patch('sys.argv', ['anvi-run-user-annotation', '-c', '/unused.db', '--skip-companion']):
+            self.assertTrue(get_args().skip_companion)
 
 
 if __name__ == '__main__':
