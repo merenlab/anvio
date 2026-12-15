@@ -265,4 +265,64 @@ if ! diff -u ext_before_add.tsv ext_after_add_head.tsv; then
 fi
 echo "  OK: external update left the pre-existing protein_id mapping unchanged (idempotent)"
 
+# ===================================================================================================
+# TEST 6 -- representatives prefer clean genes: an unclean medoid falls back to the next best clean
+#           gene; a gene cluster with no clean gene keeps its unclean representative, which is exported
+#           as a sequence but skipped for structure prediction
+# ===================================================================================================
+# A copy of the genomes storage gets an ambiguous residue (X) at the second position of (1) the gene
+# picked as GC_A's representative in TEST 2, and (2) every member of GC_B. Substituting a single residue
+# keeps every sequence length, so the gene-cluster alignments stored in the pan db still apply.
+INFO "Injecting an X into GC_A's representative and into every member of GC_B"
+REP_A_GENOME=$(sqlite3 STRUCTURE_PAN_REP.db "SELECT genome_name FROM proteins WHERE gene_cluster_id='$GC_A';")
+REP_A_GENE=$(sqlite3 STRUCTURE_PAN_REP.db "SELECT gene_callers_id FROM proteins WHERE gene_cluster_id='$GC_A';")
+INFO "  original representative of $GC_A: $REP_A_GENOME / $REP_A_GENE"
+
+cp TEST-GENOMES.db TEST-GENOMES-X.db
+inject_x() {
+    # inject_x <genome_name> <gene_callers_id>
+    sqlite3 TEST-GENOMES-X.db "UPDATE gene_info SET aa_sequence = substr(aa_sequence, 1, 1) || 'X' || substr(aa_sequence, 3) \
+                               WHERE genome_name='$1' AND gene_caller_id=$2;"
+}
+inject_x "$REP_A_GENOME" "$REP_A_GENE"
+sqlite3 -separator ' ' STRUCTURE_PAN_ALL.db \
+    "SELECT genome_name, gene_callers_id FROM proteins WHERE gene_cluster_id='$GC_B';" > gc_b_members.txt
+assert_eq "$(wc -l < gc_b_members.txt | tr -d ' ')" "$NUM_GENOMES" \
+          "found every member of $GC_B to make unclean"
+while read genome_name gene_callers_id; do
+    inject_x "$genome_name" "$gene_callers_id"
+done < gc_b_members.txt
+
+echo -e "$GC_A\n$GC_B" > gc_a_and_b.txt
+
+INFO "anvi-get-sequences-for-gene-clusters --representative-sequences on the X-injected genomes storage"
+anvi-get-sequences-for-gene-clusters -p TEST-PAN.db -g TEST-GENOMES-X.db \
+                                     --gene-cluster-ids-file gc_a_and_b.txt \
+                                     --representative-sequences \
+                                     -o representatives_with_x.fa \
+                                     --no-progress
+cat representatives_with_x.fa
+
+assert_eq "$(grep -c '^>' representatives_with_x.fa)" "2" \
+          "both gene clusters are reported, including the one without any clean gene"
+assert_eq "$(grep -A1 "^>$GC_A\$" representatives_with_x.fa | tail -n 1 | grep -c X)" "0" \
+          "$GC_A's representative is a clean gene"
+assert_eq "$(grep -A1 "^>$GC_B\$" representatives_with_x.fa | tail -n 1 | grep -c X)" "1" \
+          "$GC_B has no clean gene, so its unclean representative is exported anyway"
+
+INFO "anvi-gen-structure-database --select-representative on the X-injected genomes storage"
+anvi-gen-structure-database --pan-db TEST-PAN.db -g TEST-GENOMES-X.db \
+                            --very-fast --num-models 1 --num-threads 1 --debug \
+                            --gene-cluster-ids $GC_A,$GC_B \
+                            --select-representative \
+                            -o STRUCTURE_PAN_REP_X.db
+
+assert_eq "$(proteins_count STRUCTURE_PAN_REP_X.db)" "2" \
+          "one representative protein per gene cluster, as in the clean case"
+assert_eq "$(sqlite3 STRUCTURE_PAN_REP_X.db "SELECT has_structure FROM proteins WHERE gene_cluster_id='$GC_B';")" "0" \
+          "$GC_B's unclean representative is skipped for structure prediction"
+assert_eq "$(sqlite3 STRUCTURE_PAN_REP_X.db "SELECT COUNT(*) FROM proteins \
+                                             WHERE genome_name='$REP_A_GENOME' AND gene_callers_id=$REP_A_GENE;")" "0" \
+          "the unclean original representative was replaced by another gene of $GC_A"
+
 INFO "All pangenome structure-database assertions passed."
