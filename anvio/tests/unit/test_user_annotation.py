@@ -24,6 +24,7 @@ import shutil
 import tempfile
 import unittest
 import argparse
+from unittest import mock
 
 import anvio
 import anvio.terminal as terminal
@@ -33,6 +34,8 @@ from anvio.user_annotation import (
     UserAnnotationRunner,
     DIAMOND_SOURCE_SUFFIX,
     MANIFEST_FILENAME,
+    UserAnnotationHMMHits,
+    _resolve_manifest_entry,
 )
 
 __copyright__ = "Copyleft 2015-2024, The Anvi'o Project (http://anvio.org/)"
@@ -427,7 +430,7 @@ class TestSetupHmmSource(unittest.TestCase):
         tsv = _make_tsv(os.path.join(self.tmp, 't.tsv'), [('TestDB', F_HMM_ALL_TC)])
         self.s = _make_setup_instance(self.out, tsv)
         self.entry = self.s.setup_hmm_source('TestDB', F_HMM_ALL_TC)
-        self.hmm_dir = self.entry['hmm_dir']
+        self.hmm_dir = os.path.join(self.out, self.entry['hmm_dir'])
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -492,7 +495,7 @@ class TestSetupHmmSource(unittest.TestCase):
 
     def test_no_cutoff_source_uses_evalue(self):
         entry = self.s.setup_hmm_source('NoCutDB', F_HMM_NO_CUTOFFS)
-        path = os.path.join(entry['hmm_dir'], 'noise_cutoff_terms.txt')
+        path = os.path.join(self.out, entry['hmm_dir'], 'noise_cutoff_terms.txt')
         with open(path) as f:
             content = f.read().strip()
         self.assertEqual(content, '-E 1e-15')
@@ -854,7 +857,7 @@ class TestSetupDiamondSource(unittest.TestCase):
 
     def test_dmnd_file_created(self):
         entry = self.s.setup_diamond_source('TestFAA', F_VALID_FAA)
-        self.assertTrue(os.path.exists(entry['dmnd_path']))
+        self.assertTrue(os.path.exists(os.path.join(self.out, entry['dmnd_path'])))
 
     def test_dmnd_path_ends_with_dmnd(self):
         entry = self.s.setup_diamond_source('TestFAA', F_VALID_FAA)
@@ -867,6 +870,277 @@ class TestSetupDiamondSource(unittest.TestCase):
     def test_num_sequences_counted(self):
         entry = self.s.setup_diamond_source('TestFAA', F_VALID_FAA)
         self.assertEqual(entry['num_sequences'], 2)
+
+
+class TestUserAnnotationRegressions(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.out = os.path.join(self.tmp.name, 'annotations')
+        self.tsv = _make_tsv(os.path.join(self.tmp.name, 'sources.tsv'), [('Models', F_HMM_ALL_TC)])
+        self.setup = _make_setup_instance(self.out, self.tsv)
+        self.runner = object.__new__(UserAnnotationRunner)
+        self.runner.run = _silent_run()
+        self.runner.progress = _silent_progress()
+        self.runner.annotation_db_dir = self.out
+        self.runner.contigs_db_path = '/unused.db'
+        self.runner.force_overwrite = True
+        self.runner.custom_tc_map = {}
+        self.runner.num_threads = 1
+        self.runner.hmmer_program = 'hmmscan'
+        self.runner.evalue = 1e-15
+        self.runner.min_pident = None
+        self.runner.qcov = None
+        self.runner.max_hsps = None
+        self.runner.diamond_sensitivity = None
+        self.runner.args = _runner_args(contigs_db='/unused.db')
+
+
+    def test_invalid_database_names_rejected(self):
+        for name in ('Bad,Name', 'Bad Name', 'Bad/Name', '9Name', 'Bad.Name', 'Bad-Name'):
+            with self.subTest(name=name):
+                _make_tsv(self.tsv, [(name, F_VALID_FAA)])
+                with self.assertRaises(ConfigError):
+                    self.setup.parse_input_tsv()
+
+
+    def test_nucleotide_fasta_rejected_with_any_extension(self):
+        for suffix in ('.fna', '.fa', '.faa', '', '.faa.gz'):
+            with self.subTest(suffix=suffix):
+                path = os.path.join(self.tmp.name, 'nucleotides' + suffix)
+                opener = gzip.open if suffix.endswith('.gz') else open
+                with opener(path, 'wt') as f:
+                    f.write('>nucleotide\nACGTACGTNNACGT\n')
+                with self.assertRaises(ConfigError):
+                    self.setup.validate_and_detect_db_type(path)
+
+
+    def test_invalid_protein_alphabet_rejected(self):
+        path = os.path.join(self.tmp.name, 'invalid.faa')
+        with open(path, 'w') as f:
+            f.write('>protein\nMKT12LL\n')
+        with self.assertRaises(ConfigError):
+            self.setup.validate_and_detect_db_type(path)
+
+
+    def test_companion_nucleotides_rejected_before_diamond(self):
+        path = os.path.join(self.tmp.name, 'companion.fa')
+        with open(path, 'w') as f:
+            f.write('>nucleotide\nACGTACGT\n')
+        with mock.patch.object(self.setup, 'setup_hmm_source', return_value={}), \
+             mock.patch.object(self.setup, 'setup_diamond_source') as diamond:
+            with self.assertRaises(ConfigError):
+                self.setup._setup_entry('Models', F_HMM_ALL_TC, 'hmm', path)
+            diamond.assert_not_called()
+
+
+    def test_manifest_paths_survive_move_and_working_directory_change(self):
+        entry = self.setup.setup_hmm_source('Models', F_HMM_ALL_TC)
+        self.assertFalse(os.path.isabs(entry['hmm_dir']))
+        moved = os.path.join(self.tmp.name, 'moved')
+        shutil.move(self.out, moved)
+        resolved = _resolve_manifest_entry(entry, moved)
+        self.assertTrue(os.path.isfile(os.path.join(resolved['hmm_dir'], 'genes.hmm.gz')))
+        legacy = dict(entry, hmm_dir=os.path.join('old_output', entry['hmm_dir']))
+        legacy.pop('path_format')
+        self.assertEqual(_resolve_manifest_entry(legacy, moved)['hmm_dir'], resolved['hmm_dir'])
+        legacy['hmm_dir'] = os.path.join('/old/location', entry['hmm_dir'])
+        self.assertEqual(_resolve_manifest_entry(legacy, moved)['hmm_dir'], resolved['hmm_dir'])
+
+
+    def test_relative_output_dir_produces_relative_manifest(self):
+        self.setup.output_dir = os.path.relpath(self.out)
+        entry = self.setup.setup_hmm_source('Models', F_HMM_ALL_TC)
+        self.assertEqual(entry['hmm_dir'], os.path.join('hmm', 'Models'))
+        self.assertTrue(os.path.isdir(_resolve_manifest_entry(entry, self.out)['hmm_dir']))
+
+
+    def test_nested_companion_paths_rebased(self):
+        entry = {'type': 'hmm', 'path_format': 'relative', 'hmm_dir': 'hmm/Models',
+                 'companion_diamond': {'type': 'diamond', 'path_format': 'relative',
+                                       'dmnd_path': 'diamond/Models.dmnd', 'dmnd_base': 'diamond/Models',
+                                       'id_mapping_path': 'diamond/Models_id_mapping.json'}}
+        resolved = _resolve_manifest_entry(entry, self.out)['companion_diamond']
+        self.assertEqual(resolved['dmnd_path'], os.path.join(self.out, 'diamond', 'Models.dmnd'))
+        self.assertEqual(resolved['id_mapping_path'], os.path.join(self.out, 'diamond', 'Models_id_mapping.json'))
+        self.assertEqual(entry['companion_diamond']['dmnd_path'], 'diamond/Models.dmnd')
+
+
+    def test_remove_deletes_mapping_for_diamond_and_companion(self):
+        for db_type in ('diamond', 'hmm'):
+            with self.subTest(db_type=db_type):
+                diamond_dir = os.path.join(self.out, 'diamond')
+                os.makedirs(diamond_dir, exist_ok=True)
+                for filename in ('Models.dmnd', 'Models_id_mapping.json'):
+                    with open(os.path.join(diamond_dir, filename), 'w') as f:
+                        f.write('{}')
+                diamond_entry = {'type': 'diamond', 'path_format': 'relative',
+                                 'dmnd_path': 'diamond/Models.dmnd',
+                                 'id_mapping_path': 'diamond/Models_id_mapping.json'}
+                entry = diamond_entry if db_type == 'diamond' else {'type': 'hmm', 'companion_diamond': diamond_entry}
+                _make_manifest(self.out, {'Models': entry})
+                self.setup.remove_database_entry('Models')
+                self.assertEqual(os.listdir(diamond_dir), [])
+
+
+    def test_missing_diamond_does_not_touch_existing_source(self):
+        with mock.patch.object(self.runner, '_handle_existing_source') as existing, \
+             mock.patch.object(self.runner, '_store_functions') as store:
+            with self.assertRaises(ConfigError):
+                self.runner.run_diamond_annotation('Models', {'dmnd_path': '/missing.dmnd'})
+            existing.assert_not_called()
+            store.assert_not_called()
+
+
+    def test_diamond_failure_preserves_existing_source(self):
+        path = os.path.join(self.tmp.name, 'Models.dmnd')
+        with open(path, 'w') as f:
+            f.write('placeholder')
+        with mock.patch.object(self.runner, '_handle_existing_source', return_value=True), \
+             mock.patch.object(self.runner, '_store_functions') as store, \
+             mock.patch('anvio.user_annotation.dbops.ContigsSuperclass', side_effect=ConfigError('export failed')):
+            with self.assertRaises(ConfigError):
+                self.runner.run_diamond_annotation('Models', {'dmnd_path': path})
+            store.assert_not_called()
+
+
+    def test_empty_diamond_results_are_stored(self):
+        path = os.path.join(self.tmp.name, 'Models.dmnd')
+        with open(path, 'w') as f:
+            f.write('placeholder')
+
+        def export(**kwargs):
+            with open(kwargs['output_file_path'], 'w') as f:
+                f.write('>1\nMKTLLL\n')
+
+        with mock.patch.object(self.runner, '_handle_existing_source', return_value=True), \
+             mock.patch.object(self.runner, '_store_functions') as store, \
+             mock.patch('anvio.user_annotation.dbops.ContigsSuperclass') as contigs, \
+             mock.patch('anvio.user_annotation.Diamond') as diamond:
+            contigs.return_value.get_sequences_for_gene_callers_ids.side_effect = export
+            search = diamond.return_value
+
+            def no_hits():
+                with open(search.tabular_output_path, 'w'):
+                    pass
+
+            search.blastp.side_effect = no_hits
+            self.runner.run_diamond_annotation('Models', {'dmnd_path': path})
+            store.assert_called_once_with('Models_DIAMOND', {})
+
+
+    def test_existing_source_check_never_drops_annotations(self):
+        with mock.patch('anvio.user_annotation.dbops.ContigsDatabase') as contigs, \
+             mock.patch('anvio.user_annotation.TableForGeneFunctions') as functions:
+            contigs.return_value.db.get_meta_value.return_value = 'Models_DIAMOND'
+            self.assertTrue(self.runner._handle_existing_source('Models_DIAMOND'))
+            functions.assert_not_called()
+            self.runner.force_overwrite = False
+            self.assertFalse(self.runner._handle_existing_source('Models_DIAMOND'))
+
+
+    def test_empty_source_replaces_previous_hits_and_registers_source(self):
+        with mock.patch('anvio.user_annotation.dbops.ContigsDatabase') as contigs, \
+             mock.patch('anvio.user_annotation.TableForGeneFunctions') as functions:
+            table = functions.return_value
+            table.get_function_sources_in_db.return_value = {'Models_DIAMOND', 'Other'}
+            self.runner._store_functions('Models_DIAMOND', {})
+            table.drop_functions.assert_called_once_with(contigs.return_value.db, sources_to_drop=['Models_DIAMOND'])
+            table.add_empty_sources_to_functional_sources.assert_called_once_with({'Models_DIAMOND'})
+
+
+    def test_trusted_cutoff_database_column_required(self):
+        for line in ('Model\t25', 'Model: 25', 'DB\tModel\tnan', 'DB\tModel\tinf', 'DB\tModel\tbad'):
+            with self.subTest(line=line), self.assertRaises(ConfigError):
+                self.runner._parse_tc_line(line)
+        self.assertEqual(self.runner._parse_tc_line('DB\tModel\t25\t22'), ('DB', 'Model', 25.0, 22.0))
+        self.assertEqual(self.runner._parse_tc_line('DB\t[FeFe]: 15.9'), ('DB', '[FeFe]', 15.9, 15.9))
+
+
+    def test_malformed_cutoff_file_reports_row(self):
+        path = os.path.join(self.tmp.name, 'cutoffs.tsv')
+        with open(path, 'w') as f:
+            f.write('# comment\nDB\tModel\t25\nbad row\n')
+        with self.assertRaisesRegex(ConfigError, 'row 3'):
+            self.runner._parse_custom_tc_tsv(path)
+
+
+    def test_duplicate_cutoffs_rejected(self):
+        path = os.path.join(self.tmp.name, 'cutoffs.tsv')
+        with open(path, 'w') as f:
+            f.write('DB\tModel\t25\nDB\tModel\t22\n')
+        with self.assertRaisesRegex(ConfigError, 'Duplicate'):
+            self.runner._parse_custom_tc_tsv(path)
+
+
+    def test_unknown_databases_warn_once(self):
+        self.runner.custom_tc_map = {'TypoA': {'A': (1, 1)}, 'TypoB': {'B': (1, 1)}}
+        with mock.patch.object(self.runner.run, 'warning') as warning:
+            self.runner._validate_custom_tc_databases({'RealDB': {'type': 'hmm'}})
+            warning.assert_called_once()
+            self.assertIn('TypoA, TypoB', warning.call_args.args[0])
+
+
+    def test_model_warning_is_limited_to_named_database(self):
+        self.runner.custom_tc_map = {'DB1': {'Missing': (1, 1)}}
+        groups = {'--cut_tc': ['Model']}
+        with mock.patch.object(self.runner.run, 'warning') as warning:
+            self.runner._apply_custom_tc_to_groups('DB2', groups)
+            warning.assert_not_called()
+            self.runner._apply_custom_tc_to_groups('DB1', groups)
+            warning.assert_called_once()
+
+
+    def test_collector_does_not_write_to_tables(self):
+        collector = object.__new__(UserAnnotationHMMHits)
+        collector.functions_dict = {}
+        with mock.patch('anvio.user_annotation.TableForGeneFunctions') as functions:
+            collector.append_to_gene_functions_table('DB_HMM', {
+                0: {'gene_callers_id': 1, 'gene_name': 'Model.hmm', 'gene_hmm_id': '-', 'e_value': 1e-20}})
+            collector.append_to_gene_functions_table('DB_HMM', {})
+            functions.assert_not_called()
+        self.assertEqual(collector.functions_dict[0]['accession'], 'Model')
+        self.assertEqual(collector.functions_dict[0]['source'], 'DB_HMM')
+
+
+    def test_mixed_cutoff_failure_keeps_database_untouched_and_cleans_temp(self):
+        entry = self.setup.setup_hmm_source('Models', F_HMM_MIXED)
+        dirs = []
+
+        def search(source, source_dir):
+            dirs.append(source_dir)
+            if len(dirs) == 2:
+                raise ConfigError('interrupted second group')
+            return {0: {'source': source, 'gene_callers_id': 1, 'accession': 'Model',
+                        'function': 'Model', 'e_value': 1e-20}}
+
+        with mock.patch.object(self.runner, '_handle_existing_source', return_value=True), \
+             mock.patch.object(self.runner, '_run_hmm_annotation_single_cutoff', side_effect=search), \
+             mock.patch.object(self.runner, '_store_functions') as store:
+            with self.assertRaisesRegex(ConfigError, 'interrupted'):
+                self.runner.run_hmm_annotation('Models', entry)
+            store.assert_not_called()
+        self.assertEqual(len(dirs), 2)
+        self.assertTrue(all(not os.path.exists(os.path.dirname(path)) for path in dirs))
+
+
+    def test_all_cutoff_groups_stored_together_under_final_source(self):
+        entry = self.setup.setup_hmm_source('Models', F_HMM_MIXED)
+        sources = []
+
+        def search(source, source_dir):
+            sources.append(source)
+            return {0: {'source': source, 'gene_callers_id': len(sources), 'accession': 'Model',
+                        'function': 'Model', 'e_value': 1e-20}}
+
+        with mock.patch.object(self.runner, '_handle_existing_source', return_value=True), \
+             mock.patch.object(self.runner, '_run_hmm_annotation_single_cutoff', side_effect=search), \
+             mock.patch.object(self.runner, '_store_functions') as store:
+            self.runner.run_hmm_annotation('Models', entry)
+            store.assert_called_once()
+            stored = store.call_args.args[1]
+            self.assertEqual(len(stored), len(entry['cutoff_groups']))
+            self.assertEqual(set(sources), {'Models_HMM'})
 
 
 if __name__ == '__main__':
