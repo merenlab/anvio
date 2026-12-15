@@ -29,6 +29,10 @@ By default the program **skips** any database whose annotation source already ex
 contigs database and prints a warning. The remaining databases in the same run are still
 processed normally.
 
+An existing HMM annotation does not prevent its companion from being evaluated: a companion
+that has not yet been run is still searched. `--skip-companion` suppresses that search, while
+`--force-overwrite` controls replacement independently for each source.
+
 To replace an existing annotation, pass `--force-overwrite`. Existing results are kept until
 all searches for that source complete successfully. A successful search with no hits replaces
 the old results with an empty registered source. `--just-do-it` is not supported; use
@@ -60,6 +64,10 @@ The `description` in the DIAMOND `function` field is taken from the FASTA header
 setup time (everything after the first space). If no description was present in the header the
 normalized ID is used instead. The source suffix (`_HMM` or `_DIAMOND`) identifies the search
 method. `--qcov` filters DIAMOND hits by query coverage.
+
+Malformed DIAMOND rows, non-finite scores, invalid identifiers, and invalid alignment lengths
+raise a configuration error before results are stored. Blank lines are ignored. When E-values
+are equal (including values reported as zero), the highest bit score wins.
 
 Accession cleanup for HMM sources happens at setup time in the copied profile, before HMMER
 runs. Both prepared metadata and HMM headers carry the same accession. There is no SQL or
@@ -102,6 +110,9 @@ within a database, and non-finite cutoff values raise an error with the affected
 Unknown database names produce one warning; unknown models produce a warning only for
 the database named in that row. Overrides for known databases outside `--database` selection
 are left unused without warnings.
+
+Custom cutoff values retain their floating-point precision when written into extracted HMM
+headers; they are not rounded to two decimal places.
 
 **seq_tc vs dom_tc** — HMMER3 `--cut_tc` applies two per-model thresholds:
 
@@ -194,6 +205,12 @@ anvi-run-user-annotation --contigs-db CONTIGS.db \
 
 All DIAMOND flags are independent and can be combined freely. For HMM-based databases the
 threshold is fixed at setup time from the profile annotations and cannot be changed here.
+
+E-values must be finite and greater than zero; percent identity and query coverage must be
+finite and between 0 and 100. Thread counts and `--max-hsps` must be positive integers.
+Explicit DIAMOND options require a selected DIAMOND source (including an enabled companion).
+Likewise, `--hmmer-program` requires a selected HMM source. Inapplicable options and an empty
+`--database` selection raise an error instead of being silently ignored.
 
 ## Checking what databases are available
 

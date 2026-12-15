@@ -57,6 +57,12 @@ MyHMMs	/data/my_models.hmm	/data/my_model_sequences.faa
 MyProteins	/data/reference_proteins.faa
 ```
 
+Each data row must contain exactly two or three columns. A header is recognized only on
+the first data line, using a name-column label and `path` in the second column; a database
+actually named `name`, `db_name`, or `database` is not skipped. FASTA identifiers must be
+unique, and descriptions may be separated from the identifier by spaces or tabs. HMM models
+must be terminated by `//`; a truncated final model is rejected rather than dropped.
+
 Accepted extensions:
 
 * HMM profiles: `.hmm`, `.hmm.gz`
@@ -211,6 +217,11 @@ anvi-setup-user-annotation-db --remove MyOldHMMs
 {{ codestop }}
 
 Both commands use the default output directory unless `--output-dir` points elsewhere.
+
+`--list` and `--remove` are mutually exclusive. Empty removal names and nonpositive thread
+counts are rejected. Removal refuses paths outside the annotation directory, including
+paths reached through symlinks. `--reset` refuses to proceed if it would delete the input TSV,
+an input profile, or a companion FASTA; move those inputs outside the output directory first.
 
 ## Output directory structure
 
