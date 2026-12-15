@@ -577,19 +577,19 @@ class TestParseDiamondTabularOutput(unittest.TestCase):
         hits = {v['gene_callers_id']: v for v in result.values()}
         self.assertAlmostEqual(hits[10]['e_value'], 1e-50)
 
-    def test_non_integer_query_id_skipped(self):
+    def test_non_integer_query_id_rejected(self):
         path = os.path.join(self.tmp, 'bad_ids.txt')
         with open(path, 'w') as f:
             f.write('gene_abc\ttarget_X\t90.0\t80\t0\t0\t1\t80\t1\t80\t1e-40\t180.0\n')
-        result = self.runner.parse_diamond_tabular_output(path, 'TestDB')
-        self.assertEqual(len(result), 0)
+        with self.assertRaises(ConfigError):
+            self.runner.parse_diamond_tabular_output(path, 'TestDB')
 
-    def test_short_lines_skipped(self):
+    def test_short_lines_rejected(self):
         path = os.path.join(self.tmp, 'short.txt')
         with open(path, 'w') as f:
             f.write('10\ttarget_A\t95.0\n')
-        result = self.runner.parse_diamond_tabular_output(path, 'TestDB')
-        self.assertEqual(len(result), 0)
+        with self.assertRaises(ConfigError):
+            self.runner.parse_diamond_tabular_output(path, 'TestDB')
 
     def test_empty_file_returns_empty_dict(self):
         path = os.path.join(self.tmp, 'empty.txt')
@@ -979,7 +979,7 @@ class TestUserAnnotationRegressions(unittest.TestCase):
                 diamond_entry = {'type': 'diamond', 'path_format': 'relative',
                                  'dmnd_path': 'diamond/Models.dmnd',
                                  'id_mapping_path': 'diamond/Models_id_mapping.json'}
-                entry = diamond_entry if db_type == 'diamond' else {'type': 'hmm', 'companion_diamond': diamond_entry}
+                entry = diamond_entry if db_type == 'diamond' else {'type': 'hmm', 'hmm_dir': 'hmm/Models', 'companion_diamond': diamond_entry}
                 _make_manifest(self.out, {'Models': entry})
                 self.setup.remove_database_entry('Models')
                 self.assertEqual(os.listdir(diamond_dir), [])
@@ -1318,8 +1318,9 @@ class TestUserAnnotationDesign(unittest.TestCase):
 
 
     def test_skip_companion_requires_a_selected_companion(self):
-        _make_manifest(self.out, {'Models': {'type': 'hmm', 'companion_diamond': {'type': 'diamond'}},
-                                  'Proteins': {'type': 'diamond'}})
+        _make_manifest(self.out, {'Models': {'type': 'hmm', 'hmm_dir': 'hmm/Models',
+                                           'companion_diamond': {'type': 'diamond', 'dmnd_path': 'diamond/Models.dmnd'}},
+                                  'Proteins': {'type': 'diamond', 'dmnd_path': 'diamond/Proteins.dmnd'}})
         runner = self._runner(skip_companion=True, database='Proteins')
         with self.assertRaisesRegex(ConfigError, 'none of the selected'):
             runner.process()
@@ -1330,6 +1331,248 @@ class TestUserAnnotationDesign(unittest.TestCase):
 
         with mock.patch('sys.argv', ['anvi-run-user-annotation', '-c', '/unused.db', '--skip-companion']):
             self.assertTrue(get_args().skip_companion)
+
+
+class TestResidualAnnotationBugs(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.out = os.path.join(self.tmp.name, 'annotations')
+        self.tsv = _make_tsv(os.path.join(self.tmp.name, 'sources.tsv'), [('Models', F_HMM_ALL_TC)])
+        self.setup = _make_setup_instance(self.out, self.tsv)
+        _make_manifest(self.out, {})
+
+
+    def _runner(self, **kwargs):
+        kwargs.setdefault('hmmer_program', None)
+        args = _runner_args(contigs_db='/unused.db', annotation_db_dir=self.out, **kwargs)
+        with mock.patch('anvio.user_annotation.utils.is_contigs_db'):
+            return UserAnnotationRunner(args, run=_silent_run(), progress=_silent_progress())
+
+
+    def test_companion_runs_when_primary_hmm_is_already_present(self):
+        entry = self.setup.setup_hmm_source('Models', F_HMM_ALL_TC)
+        entry['companion_diamond'] = {'type': 'diamond', 'dmnd_path': 'diamond/Models.dmnd'}
+        for skip in (False, True):
+            runner = self._runner(skip_companion=skip)
+            with self.subTest(skip=skip), \
+                 mock.patch.object(runner, '_handle_existing_source', return_value=False), \
+                 mock.patch.object(runner, '_run_hmm_annotation_single_cutoff') as hmm, \
+                 mock.patch.object(runner, 'run_diamond_annotation') as diamond:
+                runner.run_hmm_annotation('Models', entry)
+                hmm.assert_not_called()
+                self.assertEqual(diamond.call_count, 0 if skip else 1)
+
+
+    def test_custom_cutoffs_retain_small_values_and_precision(self):
+        runner = self._runner()
+        overrides = {'Model': (0.004, 15.9123456789)}
+        line = runner._get_tc_line('Model', overrides, 'TC 1 1;\n')
+        self.assertEqual([float(v.rstrip(';')) for v in line.split()[1:]], list(overrides['Model']))
+        lines = []
+        runner._inject_missing_tc(True, 'Model', overrides, False, lines)
+        self.assertEqual(lines, [line])
+
+
+    def test_invalid_thread_counts_are_not_replaced_with_defaults(self):
+        for value in (0, -1, 1.5, True):
+            with self.subTest(value=value), self.assertRaises(ConfigError):
+                self._runner(num_threads=value)
+            with self.subTest(setup_value=value), self.assertRaises(ConfigError):
+                UserAnnotationDBSetup(
+                    _setup_args(output_dir=self.out, input_tsv=self.tsv, num_threads=value), run=_silent_run(), progress=_silent_progress())
+
+
+    def test_invalid_search_parameters_fail_before_searching(self):
+        cases = [('evalue', 0), ('evalue', -1), ('evalue', float('nan')),
+                 ('min_pident', -1), ('min_pident', 101), ('qcov', float('inf')),
+                 ('qcov', -1), ('max_hsps', 0), ('max_hsps', -1), ('hmmer_program', 'not-hmmer')]
+        for name, value in cases:
+            with self.subTest(name=name, value=value), self.assertRaises(ConfigError):
+                self._runner(**{name: value})
+
+
+    def test_empty_database_selection_is_an_error(self):
+        _make_manifest(self.out, {'Proteins': {'type': 'diamond', 'dmnd_path': 'diamond/Proteins.dmnd'}})
+        with self.assertRaisesRegex(ConfigError, 'at least one'):
+            self._runner(database=' , ').process()
+
+
+    def test_search_options_cannot_be_silently_ignored(self):
+        _make_manifest(self.out, {'Models': {'type': 'hmm', 'hmm_dir': 'hmm/Models'},
+                                  'Proteins': {'type': 'diamond', 'dmnd_path': 'diamond/Proteins.dmnd'}})
+        for flag, value in (('evalue', 1e-10), ('min_pident', 0), ('qcov', 50), ('max_hsps', 1), ('diamond_sensitivity', 'fast')):
+            with self.subTest(flag=flag), self.assertRaisesRegex(ConfigError, 'none is selected'):
+                self._runner(database='Models', **{flag: value}).process()
+        with self.assertRaisesRegex(ConfigError, 'no HMM database'):
+            self._runner(database='Proteins', hmmer_program='hmmsearch').process()
+
+
+    def test_list_remove_conflict_and_empty_remove_are_errors(self):
+        for kwargs in ({'list': True, 'remove': 'Models'}, {'remove': ''}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ConfigError):
+                UserAnnotationDBSetup(_setup_args(output_dir=self.out, **kwargs), run=_silent_run(), progress=_silent_progress())
+
+
+    def test_tsv_extra_columns_are_rejected_and_header_names_can_be_database_names(self):
+        _make_tsv(self.tsv, [('Models', F_HMM_ALL_TC, '', 'ignored')])
+        with self.assertRaisesRegex(ConfigError, '2 or 3'):
+            self.setup.parse_input_tsv()
+        for name in ('name', 'db_name', 'database'):
+            with self.subTest(name=name):
+                _make_tsv(self.tsv, [(name, F_HMM_ALL_TC)])
+                self.assertIn(name, self.setup.parse_input_tsv())
+
+
+    def test_truncated_hmm_model_is_not_silently_dropped(self):
+        path = os.path.join(self.tmp.name, 'truncated.hmm')
+        for tail in ('HMMER3/f\nNAME Unfinished\n', 'HMMER3/f\nNAME Unfinished\nHMMER3/f\nNAME Next\n//\n'):
+            with self.subTest(tail=tail):
+                with open(F_HMM_ALL_TC) as f, open(path, 'w') as out:
+                    out.write(f.read() + tail)
+                with self.assertRaises(ConfigError):
+                    self.setup.parse_hmm_models(path)
+
+
+    def test_fasta_duplicate_ids_are_rejected_and_tab_descriptions_work(self):
+        path = os.path.join(self.tmp.name, 'proteins.faa')
+        with open(path, 'w') as f:
+            f.write('>reference\tReference protein\nMKTLLL\n')
+        self.assertEqual(self.setup._build_sequence_id_mapping(path)['reference']['description'], 'Reference protein')
+        with open(path, 'a') as f:
+            f.write('>reference Other protein\nMKTLLL\n')
+        with mock.patch('anvio.user_annotation.Diamond') as diamond:
+            with self.assertRaisesRegex(ConfigError, 'Duplicate FASTA identifier'):
+                self.setup.setup_diamond_source('Proteins', path)
+            diamond.assert_not_called()
+
+
+    def test_diamond_logger_is_restored_on_success_and_failure(self):
+        original_log = os.path.join(self.tmp.name, 'caller.log')
+        self.setup.run.log_file_path = original_log
+        for fail in (False, True):
+            with self.subTest(fail=fail), mock.patch('anvio.user_annotation.Diamond') as diamond:
+                def makedb(output_file_path):
+                    self.assertNotEqual(self.setup.run.log_file_path, original_log)
+                    if fail:
+                        raise ConfigError('simulated DIAMOND failure')
+                    with open(output_file_path + '.dmnd', 'w') as f:
+                        f.write('placeholder')
+                diamond.return_value.makedb.side_effect = makedb
+                if fail:
+                    with self.assertRaises(ConfigError):
+                        self.setup.setup_diamond_source('Proteins', F_VALID_FAA)
+                else:
+                    self.setup.setup_diamond_source('Proteins', F_VALID_FAA)
+                self.assertEqual(self.setup.run.log_file_path, original_log)
+
+
+    def test_setup_progress_is_ended_when_parsing_fails(self):
+        with mock.patch.object(self.setup, 'parse_hmm_models', side_effect=ConfigError('bad model')):
+            with self.assertRaises(ConfigError):
+                self.setup.setup_hmm_source('Models', F_HMM_ALL_TC)
+        self.assertIsNone(self.setup.progress.pid)
+
+
+    def test_invalid_fasta_is_reported_as_anvio_configuration_error(self):
+        path = os.path.join(self.tmp.name, 'invalid.faa')
+        with open(path, 'w') as f:
+            f.write('not a fasta\n')
+        with self.assertRaises(ConfigError):
+            self.setup.validate_and_detect_db_type(path)
+
+
+    def test_manifest_errors_are_reported_as_configuration_errors(self):
+        path = os.path.join(self.out, MANIFEST_FILENAME)
+        for content in ('{', '[]', '{"Models": null}', '{"Models": {"type": "hmm"}}'):
+            with self.subTest(content=content):
+                with open(path, 'w') as f:
+                    f.write(content)
+                with self.assertRaises(ConfigError):
+                    self._runner().load_manifest()
+
+
+    def test_diamond_parser_rejects_malformed_and_nonfinite_results(self):
+        path = os.path.join(self.tmp.name, 'results.tsv')
+        base = ['1', 'reference', '95', '50', '0', '0', '1', '50', '1', '50', '1e-20', '100', '60']
+        for index, value in ((0, 'not-an-id'), (2, 'nan'), (2, '101'), (3, '0'), (10, '-1'), (11, 'inf'), (12, '0')):
+            with self.subTest(index=index, value=value):
+                fields = list(base)
+                fields[index] = value
+                with open(path, 'w') as f:
+                    f.write('\t'.join(fields) + '\n')
+                with self.assertRaisesRegex(ConfigError, 'row 1'):
+                    self._runner().parse_diamond_tabular_output(path, 'Proteins')
+
+
+    def test_diamond_zero_evalue_ties_use_bitscore(self):
+        path = os.path.join(self.tmp.name, 'results.tsv')
+        with open(path, 'w') as f:
+            f.write('\n1\tweaker\t95\t50\t0\t0\t1\t50\t1\t50\t0\t100\n'
+                    '1\tstronger\t95\t50\t0\t0\t1\t50\t1\t50\t0\t200\n')
+        hits = self._runner().parse_diamond_tabular_output(path, 'Proteins')
+        self.assertEqual(hits[0]['accession'], 'stronger')
+
+
+    def test_cli_metadata_matches_registered_artifacts(self):
+        from anvio.cli import run_user_annotation, setup_user_annotation_db
+        from anvio.programsdata import ANVIO_ARTIFACTS
+
+        self.assertEqual(run_user_annotation.__provides__, ['functions'])
+        for module in (run_user_annotation, setup_user_annotation_db):
+            for key in ('__requires__', '__provides__', '__can_use__', '__can_provide__'):
+                self.assertTrue(set(getattr(module, key, [])) <= set(ANVIO_ARTIFACTS))
+
+
+    def test_reset_refuses_to_delete_its_own_inputs(self):
+        path = os.path.join(self.out, 'input.hmm')
+        shutil.copy2(F_HMM_ALL_TC, path)
+        _make_tsv(self.tsv, [('Models', path)])
+        self.setup.reset = True
+        with self.assertRaisesRegex(ConfigError, 'would delete input'):
+            self.setup.process()
+        self.assertTrue(os.path.isfile(path))
+        self.assertTrue(os.path.isfile(os.path.join(self.out, MANIFEST_FILENAME)))
+
+
+    def test_remove_refuses_external_manifest_paths(self):
+        path = os.path.join(self.tmp.name, 'external.dmnd')
+        with open(path, 'w') as f:
+            f.write('keep me')
+        _make_manifest(self.out, {'External': {'type': 'diamond', 'path_format': 'absolute', 'dmnd_path': path}})
+        with self.assertRaisesRegex(ConfigError, 'not inside'):
+            self.setup.remove_database_entry('External')
+        self.assertTrue(os.path.isfile(path))
+
+
+    def test_malformed_diamond_output_and_mapping_never_reach_storage(self):
+        dmnd = os.path.join(self.tmp.name, 'reference.dmnd')
+        mapping = os.path.join(self.tmp.name, 'mapping.json')
+        with open(dmnd, 'w') as f:
+            f.write('placeholder')
+        valid_row = '1\treference\t95\t50\t0\t0\t1\t50\t1\t50\t1e-20\t100\n'
+        for output, mapping_content in (('malformed row\n', '{}'), (valid_row, '[]'), (valid_row, '{')):
+            with self.subTest(output=output, mapping=mapping_content):
+                with open(mapping, 'w') as f:
+                    f.write(mapping_content)
+                runner = self._runner(force_overwrite=True)
+                with mock.patch.object(runner, '_handle_existing_source', return_value=True), \
+                     mock.patch.object(runner, '_store_functions') as store, \
+                     mock.patch('anvio.user_annotation.dbops.ContigsSuperclass') as contigs, \
+                     mock.patch('anvio.user_annotation.Diamond') as diamond:
+                    def export(**kwargs):
+                        with open(kwargs['output_file_path'], 'w') as f:
+                            f.write('>1\nMKTLLL\n')
+                    def blastp():
+                        with open(diamond.return_value.tabular_output_path, 'w') as f:
+                            f.write(output)
+                    contigs.return_value.get_sequences_for_gene_callers_ids.side_effect = export
+                    diamond.return_value.blastp.side_effect = blastp
+                    with self.assertRaises(ConfigError):
+                        runner.run_diamond_annotation('Proteins', {'dmnd_path': dmnd, 'id_mapping_path': mapping})
+                    store.assert_not_called()
+                    self.assertIsNone(runner.run.log_file_path)
+                    self.assertIsNone(runner.progress.pid)
 
 
 if __name__ == '__main__':
