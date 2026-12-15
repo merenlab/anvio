@@ -2158,6 +2158,9 @@ class PanSuperclass(object):
             `{gene_cluster_name: {'align_sequence': <aligned AA sequence with gaps>, 'genome_name': <str>, 'gene_callers_id': <int>}}`,
             where 'genome_name' and 'gene_callers_id' identify the source gene the representative was
             picked from. Strip the gap characters from 'align_sequence' if you want the raw amino acid sequence.
+            A representative is a gene with a clean amino acid sequence whenever the gene cluster has one; if
+            no member is clean (e.g., every member contains an ambiguous residue such as X), the representative
+            is unclean, and it is up to the caller to decide whether it can use it.
         """
 
         if gene_clusters_dict and gene_cluster_names:
@@ -2184,6 +2187,8 @@ class PanSuperclass(object):
             gene_cluster_names = set(list(gene_clusters_dict.keys()))
 
         representative_sequences = {}
+        gene_clusters_with_fallback_representative = []
+        gene_clusters_with_unclean_representative = []
 
         self.progress.new('Picking gene cluster representatives', progress_total_items=len(gene_cluster_names))
         # sort so the returned dict order (and thus any FASTA written from it) is deterministic across
@@ -2209,7 +2214,13 @@ class PanSuperclass(object):
                         'gene_callers_id': gene_callers_id
                     })
 
-            representative_entry = utils.get_representative_sequence_from_gene_cluster(sequence_entries)
+            representative_entry, cleanliness_note = utils.get_representative_sequence_from_gene_cluster(sequence_entries)
+
+            if cleanliness_note == 'clean-fallback':
+                gene_clusters_with_fallback_representative.append(gene_cluster_name)
+            elif cleanliness_note == 'unclean':
+                gene_clusters_with_unclean_representative.append(gene_cluster_name)
+
             representative_sequences[gene_cluster_name] = {
                 'align_sequence': representative_entry['align_sequence'],
                 'genome_name': representative_entry['genome_name'],
@@ -2217,6 +2228,22 @@ class PanSuperclass(object):
             }
 
         self.progress.end()
+
+        if len(gene_clusters_with_fallback_representative):
+            self.run.warning(f"For {pp(len(gene_clusters_with_fallback_representative))} gene cluster(s), the gene that "
+                             f"best represents the cluster has an amino acid sequence that is not 'clean' (for "
+                             f"instance, it contains an ambiguous residue such as X), so anvi'o picked the next best "
+                             f"gene with a clean sequence as the representative instead. Here are a few of these gene "
+                             f"clusters: {', '.join(gene_clusters_with_fallback_representative[:5])}.",
+                             header="REPRESENTATIVES WITH A CLEAN FALLBACK", lc="yellow")
+
+        if len(gene_clusters_with_unclean_representative):
+            self.run.warning(f"{pp(len(gene_clusters_with_unclean_representative))} gene cluster(s) have no gene with "
+                             f"a 'clean' amino acid sequence (for instance, every member contains an ambiguous residue "
+                             f"such as X), so their representative is not clean either. Anvi'o still reports it, but "
+                             f"tools that require clean sequences (such as structure prediction) will skip it. Here "
+                             f"are a few of these gene clusters: {', '.join(gene_clusters_with_unclean_representative[:5])}.",
+                             header="REPRESENTATIVES WITH AN UNCLEAN SEQUENCE")
 
         return representative_sequences
 
