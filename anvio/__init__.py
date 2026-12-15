@@ -2101,8 +2101,10 @@ D = {
              'action': 'store_true',
              'help': "Instead of selecting every gene in each gene cluster of interest, select a single "
                      "representative gene per gene cluster. Anvi'o picks the representative using a medoid-based "
-                     "strategy over the aligned amino acid sequences (it discards length outliers and prefers "
-                     "complete gene calls), so this requires a pangenome for which gene-cluster alignments were "
+                     "strategy over the aligned amino acid sequences (it discards length outliers, prefers "
+                     "complete gene calls, and prefers a gene whose amino acid sequence is clean, i.e., "
+                     "without ambiguous residues such as X; if no gene in a cluster is clean, its "
+                     "representative is skipped for structure prediction), so this requires a pangenome for which gene-cluster alignments were "
                      "computed. The representative is a real gene from the cluster (not a consensus sequence)."}
                 ),
     'split-output-per-gene-cluster': (
@@ -2120,7 +2122,9 @@ D = {
                      "representative amino acid sequence per gene cluster. Anvi'o picks the representative "
                      "using a medoid-based strategy: it discards length outliers, prefers complete "
                      "(non-partial) gene calls, and selects the sequence that is most similar to the others "
-                     "in the cluster. The resulting FASTA uses gene cluster names as deflines and contains "
+                     "in the cluster. If that sequence is not clean (e.g., it contains an ambiguous residue "
+                     "such as X), anvi'o picks the next best clean one; if no sequence in the cluster is "
+                     "clean, anvi'o reports the unclean one and tells you about it. The resulting FASTA uses gene cluster names as deflines and contains "
                      "no gap characters. This flag requires a pangenome for which gene alignments were computed "
                      "(i.e., not created with `--skip-alignments`), and cannot be combined with "
                      "`--concatenate-gene-clusters` or `--report-DNA-sequences`."}
