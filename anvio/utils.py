@@ -1768,9 +1768,12 @@ def get_representative_sequence_from_gene_cluster(sequence_entries):
                           "sequence entries, which should never happen.")
 
     def is_clean(entry):
+        sequence = entry['align_sequence'].replace('-', '')
+        # is_gene_sequence_clean indexes the first and last residues, so an empty sequence is handled here
+        if not len(sequence):
+            return False
         try:
-            is_gene_sequence_clean(entry['align_sequence'].replace('-', ''), amino_acid=True,
-                                   can_end_with_stop=False, must_start_with_met=False)
+            is_gene_sequence_clean(sequence, amino_acid=True, can_end_with_stop=False, must_start_with_met=False)
             return True
         except ConfigError:
             return False
