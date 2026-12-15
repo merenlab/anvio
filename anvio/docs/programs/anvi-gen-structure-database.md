@@ -97,6 +97,12 @@ anvi-gen-structure-database -c %(contigs-db)s \
                             -o STRUCTURE.db
 {{ codestop }}
 
+Before predicting anything, anvi'o also checks that there is exactly one MSA per gene, and that each MSA was built for the sequence of the gene it is named after. It does this right after the MSA step when the MSAs are made with a local ColabFold database (`--colabfold-db`), and again when `--only-predict` resumes from a checkpoint.
+
+### When ColabFold does not predict every gene
+
+ColabFold may not predict every gene. Most often a protein is too long for the memory available: the memory a prediction needs grows with the square of the protein's length, and ColabFold falls back on the main memory of the machine once the GPU memory is full, where the system may kill it. Anvi'o never throws away the structures ColabFold did predict. It stores them in the %(structure-db)s and reads ColabFold's log to tell you which genes are missing and why. It writes the missing genes to a `*-COLABFOLD-RETRY.txt` file next to the %(structure-db)s (for a pangenome, their gene clusters, since a pangenome is updated by gene cluster) and prints the %(anvi-update-structure-database)s command that predicts them. Genes that ran out of memory would fail again on the same machine, so they are written to a separate `*-COLABFOLD-OUT-OF-MEMORY.txt` file, with a command of their own to run on a machine with more memory. These files never replace those of an earlier run: if one already exists, anvi'o adds a number to the new one's name (`*-COLABFOLD-RETRY-2.txt`, and so on), and the command it prints names the new file. If ColabFold stopped before it was done (for instance because it was killed), %(anvi-gen-structure-database)s exits with an error after storing what was predicted. If ColabFold ended with an error only after predicting every gene, anvi'o warns you instead, since your %(structure-db)s is complete.
+
 ### Basic import run
 
 If you already possess structures and would like to create a %(structure-db)s for downstream anvi'o uses such as %(anvi-display-structure)s, you should create a %(external-structures)s file. Then, create the database as follows:
