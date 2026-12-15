@@ -44,6 +44,9 @@ The input file is a plain tab-delimited text file with two or three columns:
 | `path` | yes | Absolute or relative path to the HMM profile file or protein FASTA file. |
 | `companion_fasta` | no | Path to a protein FASTA file containing the sequences that were used to build the HMM profiles. When provided, setup also builds a DIAMOND database from this FASTA so that %(anvi-run-user-annotation)s runs both an HMM search and a DIAMOND search in a single call. Useful for cross-validating HMM hits against their source sequences. Only valid for HMM entries; supplying it for a FASTA-only entry raises an error. |
 
+Database names are validated with anvi'o's standard database-name validator: use ASCII
+letters, digits, and underscores, and do not start with a digit. Commas and spaces are invalid.
+
 An optional header line and comment lines (starting with `#`) are allowed:
 
 ```
@@ -56,10 +59,15 @@ MyProteins	/data/reference_proteins.faa
 Accepted extensions:
 
 * HMM profiles: `.hmm`, `.hmm.gz`
-* Protein FASTA: `.faa`, `.fasta`, `.fa`, `.fas`, `.fna`
+* Protein FASTA: `.faa`, `.fasta`, `.fa`, `.fas` (also gzip-compressed)
 
 If no recognised extension is found the program sniffs the file content (HMMER3/f header for
 HMM; `>` prefix for FASTA). If the extension and content disagree, an error is raised.
+The first ten FASTA sequences are checked for invalid protein characters and nucleotide-only
+content (A, C, G, T, U, N). `.fna` and `.fna.gz` files are rejected. This is a sanity check,
+not a proof of sequence type: very short proteins composed only of those letters may be
+ambiguous, and errors beyond the sampled sequences may still be caught by DIAMOND.
+The same checks apply to companion FASTA files.
 
 ## Source naming in the contigs database
 
@@ -207,6 +215,11 @@ annotation_dbs/
     ├── MyProteins_id_mapping.json # sseqid → {clean_id, description}
     └── MyHMMs.dmnd                # companion DIAMOND database (if companion_fasta provided)
 ```
+
+Prepared paths in `manifest.json` are relative to this output directory, so the complete
+directory can be moved or shared and used from another working directory. Original input
+paths are retained as provenance. Removing a database also deletes its ID mapping and,
+for HMM entries, the companion DIAMOND database and its mapping.
 
 ## Requirements
 

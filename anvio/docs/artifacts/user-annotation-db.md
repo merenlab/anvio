@@ -29,29 +29,38 @@ protein FASTA files.
 {
   "MyHMMs": {
     "type": "hmm",
+    "path_format": "relative",
     "source_path": "/original/path/to/models.hmm",
-    "hmm_dir": "/annotation_db_dir/hmm/MyHMMs",
+    "hmm_dir": "hmm/MyHMMs",
     "num_models": 42,
     "noise_cutoff_terms": "--cut_tc",
     "added_on": "2026-05-20",
     "companion_diamond": {
       "type": "diamond",
+      "path_format": "relative",
       "source_path": "/original/path/to/sequences.faa",
-      "dmnd_path": "/annotation_db_dir/diamond/MyHMMs.dmnd",
+      "dmnd_path": "diamond/MyHMMs.dmnd",
       "num_sequences": 300,
       "added_on": "2026-05-20"
     }
   },
   "MyProteins": {
     "type": "diamond",
+    "path_format": "relative",
     "source_path": "/original/path/to/proteins.faa",
-    "dmnd_path": "/annotation_db_dir/diamond/MyProteins.dmnd",
-    "dmnd_base": "/annotation_db_dir/diamond/MyProteins",
+    "dmnd_path": "diamond/MyProteins.dmnd",
+    "dmnd_base": "diamond/MyProteins",
     "num_sequences": 1000,
     "added_on": "2026-05-20"
   }
 }
 ```
+
+Prepared paths (`hmm_dir`, `dmnd_path`, `dmnd_base`, `id_mapping_path`) are relative to
+this directory when `path_format` is `relative`. The whole directory can be moved and used
+from another working directory. Keep its internal layout unchanged. `source_path` records
+the original input for provenance and is not required at run time. Legacy manifests using
+the standard `hmm/` and `diamond/` layout are also resolved at the new location.
 
 The `companion_diamond` sub-entry is only present when a `companion_fasta` column was supplied
 in the input TSV for an HMM database. When present, %(anvi-run-user-annotation)s runs both

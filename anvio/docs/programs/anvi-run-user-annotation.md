@@ -24,7 +24,10 @@ By default the program **skips** any database whose annotation source already ex
 contigs database and prints a warning. The remaining databases in the same run are still
 processed normally.
 
-To drop an existing annotation and re-annotate, pass `--force-overwrite`. Each database is
+To replace an existing annotation, pass `--force-overwrite`. Existing results are kept until
+all searches for that source complete successfully. A successful search with no hits replaces
+the old results with an empty registered source. `--just-do-it` is not supported; use
+`--force-overwrite` to request replacement. Each database is
 evaluated independently, so you can safely run a mix of new and already-annotated databases
 without the flag — only the ones that need overwriting require it.
 
@@ -70,28 +73,24 @@ flag, then merges all hits under the single `{name}_HMM` source. This is fully t
 
 ### Custom trusted cutoffs (`--cut-tc`)
 
-Override TC values for specific models without touching the rest of the database. An optional
-first column can restrict the override to a named database, preventing accidental application
-to models with the same name in other databases. All formats can be mixed in one file:
+Override TC values for specific models without changing the rest of the database.
+The first column **must** name the database from `manifest.json`. Global overrides without
+a database column are no longer supported. Use either format (with actual tabs):
 
-```
-# global (no db column) — applies to any database that has a model with this name
-[FeFe]  15.9
-ModelA  25.0  22.5
+{{ codestart }}
+# database<TAB>model<TAB>seq_tc[<TAB>dom_tc]
+HydDB	[NiFe]	34.5
+HydDB	[Fe]	54.4	54.4
 
-# db-specific — applies only to the named database
-HydDB   [NiFe]      34.5
-HydDB   [Fe]        54.4  54.4
+# database<TAB>model: seq_tc[ dom_tc]
+HydDB	[FeFe]: 15.9
+{{ codestop }}
 
-# colon format with or without db column
-[Other]: 10.0
-HydDB   [FeFe]: 15.9
-```
-
-*(Replace spaces above with actual tabs when preparing the file.)*
-
-Detection logic: if the second column parses as a number the first column is the model name
-(no db); if the second column is not a number the first column is the database name.
+Blank lines and comments starting with `#` are accepted. Malformed rows, duplicate models
+within a database, and non-finite cutoff values raise an error with the affected row.
+Unknown database names produce one warning; unknown models produce a warning only for
+the database named in that row. Overrides for known databases outside `--database` selection
+are left unused without warnings.
 
 **seq_tc vs dom_tc** — HMMER3 `--cut_tc` applies two per-model thresholds:
 
@@ -100,12 +99,12 @@ Detection logic: if the second column parses as a number the first column is the
 | `seq_tc` | whole protein | full-sequence score must reach this value |
 | `dom_tc` | individual domain | at least one domain hit within that protein must reach this value |
 
-Both must pass for a hit to be reported. When you supply a single value (e.g. `[FeFe]: 15.9`),
+Both must pass for a hit to be reported. When you supply a single value (e.g. `HydDB<TAB>[FeFe]: 15.9`),
 `dom_tc` inherits the same value. Supply two values when your reference lists them separately:
 
 ```
-[FeFe]: 15.9 15.9
-ModelA	25.0	22.5
+HydDB	[FeFe]: 15.9 15.9
+HydDB	ModelA	25.0	22.5
 ```
 
 Models listed here have their TC values injected into the HMM header section of the extracted
@@ -199,7 +198,9 @@ anvi-export-functions --contigs-db CONTIGS.db --annotation-sources MyHMMs_HMM,My
 * `--annotation-db-dir` defaults to the anvio standard user-annotation data directory. Use
   `--output-dir` / `--annotation-db-dir` consistently between setup and run if you use a custom
   path.
-* Moving or renaming files inside the annotation directory after setup will cause failures because
-  the manifest stores absolute paths.
+* Prepared paths are relative to the annotation directory. Move or share the whole directory
+  and pass its new location with `--annotation-db-dir`. Keep its internal layout unchanged.
+  Legacy manifests using the standard `hmm/` and `diamond/` layout are also resolved at the
+  new location. Original input paths are retained only as provenance.
 * DIAMOND blastp logs are written to `<annotation-db-dir>/logs/` for post-run inspection.
 * DIAMOND searches use `--max-target-seqs 1` to keep only the single best hit per gene.
