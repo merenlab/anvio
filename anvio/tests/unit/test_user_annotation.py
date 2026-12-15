@@ -392,27 +392,27 @@ class TestDetermineNoiseCutoff(unittest.TestCase):
                 for i in range(n)]
 
     def test_all_tc_returns_cut_tc(self):
-        self.assertEqual(self.s.determine_noise_cutoff(self._models(tc=True), 'db'), '--cut_tc')
+        self.assertEqual(self.s.determine_noise_cutoff(self._models(tc=True), 'db'), ('--cut_tc', {'--cut_tc': ['M0', 'M1']}))
 
     def test_all_ga_returns_cut_ga(self):
-        self.assertEqual(self.s.determine_noise_cutoff(self._models(ga=True), 'db'), '--cut_ga')
+        self.assertEqual(self.s.determine_noise_cutoff(self._models(ga=True), 'db'), ('--cut_ga', {'--cut_ga': ['M0', 'M1']}))
 
     def test_all_nc_returns_cut_nc(self):
-        self.assertEqual(self.s.determine_noise_cutoff(self._models(nc=True), 'db'), '--cut_nc')
+        self.assertEqual(self.s.determine_noise_cutoff(self._models(nc=True), 'db'), ('--cut_nc', {'--cut_nc': ['M0', 'M1']}))
 
     def test_mixed_cutoffs_returns_evalue(self):
         models = [{'name': 'M0', 'has_tc': True, 'has_ga': False, 'has_nc': False},
                   {'name': 'M1', 'has_tc': False, 'has_ga': False, 'has_nc': False}]
-        self.assertEqual(self.s.determine_noise_cutoff(models, 'db'), '-E 1e-5')
+        self.assertEqual(self.s.determine_noise_cutoff(models, 'db'), (None, {'--cut_tc': ['M0'], '-E 1e-15': ['M1']}))
 
     def test_no_cutoffs_returns_evalue(self):
-        self.assertEqual(self.s.determine_noise_cutoff(self._models(), 'db'), '-E 1e-5')
+        self.assertEqual(self.s.determine_noise_cutoff(self._models(), 'db'), ('-E 1e-15', {'-E 1e-15': ['M0', 'M1']}))
 
     def test_tc_takes_priority_over_ga(self):
         # TC wins even if GA also set on all models
         models = [{'name': f'M{i}', 'has_tc': True, 'has_ga': True, 'has_nc': False}
                   for i in range(2)]
-        self.assertEqual(self.s.determine_noise_cutoff(models, 'db'), '--cut_tc')
+        self.assertEqual(self.s.determine_noise_cutoff(models, 'db'), ('--cut_tc', {'--cut_tc': ['M0', 'M1']}))
 
 
 # ===========================================================================
@@ -495,7 +495,7 @@ class TestSetupHmmSource(unittest.TestCase):
         path = os.path.join(entry['hmm_dir'], 'noise_cutoff_terms.txt')
         with open(path) as f:
             content = f.read().strip()
-        self.assertEqual(content, '-E 1e-5')
+        self.assertEqual(content, '-E 1e-15')
 
 
 # ===========================================================================
@@ -554,26 +554,19 @@ class TestParseDiamondTabularOutput(unittest.TestCase):
         sources = {v['source'] for v in result.values()}
         self.assertEqual(sources, {f'TestDB{DIAMOND_SOURCE_SUFFIX}'})
 
-    def test_function_string_has_dmnd_prefix(self):
-        result = self.runner.parse_diamond_tabular_output(F_DIAMOND_TABULAR, 'TestDB')
-        for v in result.values():
-            self.assertTrue(v['function'].startswith('[DMND]'),
-                            f"Expected [DMND] prefix, got: {v['function']}")
-
-    def test_function_string_contains_pident(self):
+    def test_function_uses_normalized_id_without_description(self):
         result = self.runner.parse_diamond_tabular_output(F_DIAMOND_TABULAR, 'TestDB')
         hits = {v['gene_callers_id']: v for v in result.values()}
-        self.assertIn('95.0%', hits[10]['function'])
+        self.assertEqual(hits[10]['function'], 'target_A')
 
-    def test_function_string_contains_aln_len(self):
-        result = self.runner.parse_diamond_tabular_output(F_DIAMOND_TABULAR, 'TestDB')
-        hits = {v['gene_callers_id']: v for v in result.values()}
-        self.assertIn('100 aa', hits[10]['function'])
 
-    def test_function_string_contains_bitscore(self):
-        result = self.runner.parse_diamond_tabular_output(F_DIAMOND_TABULAR, 'TestDB')
+    def test_function_uses_mapping_description(self):
+        mapping = {'target_A': {'clean_id': 'ProteinA', 'description': 'Reference protein A'}}
+        result = self.runner.parse_diamond_tabular_output(F_DIAMOND_TABULAR, 'TestDB', mapping)
         hits = {v['gene_callers_id']: v for v in result.values()}
-        self.assertIn('200.0', hits[10]['function'])
+        self.assertEqual(hits[10]['accession'], 'ProteinA')
+        self.assertEqual(hits[10]['function'], 'Reference protein A')
+
 
     def test_evalue_stored(self):
         result = self.runner.parse_diamond_tabular_output(F_DIAMOND_TABULAR, 'TestDB')
@@ -793,10 +786,11 @@ class TestSetupSanityCheck(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def test_missing_output_dir_raises(self):
+    def test_missing_output_dir_uses_default(self):
         args = _setup_args(output_dir=None, input_tsv=F_HMM_ALL_TC)
-        with self.assertRaises(ConfigError):
-            UserAnnotationDBSetup(args, run=_silent_run(), progress=_silent_progress())
+        setup = UserAnnotationDBSetup(args, run=_silent_run(), progress=_silent_progress())
+        self.assertEqual(setup.output_dir, anvio.constants.default_user_annotation_data_dir)
+
 
     def test_missing_input_tsv_raises(self):
         out = os.path.join(self.tmp, 'out')

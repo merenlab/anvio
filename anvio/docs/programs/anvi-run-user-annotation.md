@@ -35,8 +35,8 @@ without the flag — only the ones that need overwriting require it.
 | Column | Content |
 |--------|---------|
 | `source` | `{db_name}_HMM` |
-| `accession` | HMM model accession (ACC field, version-stripped); model name used when ACC is absent |
-| `function` | `[HMM] {model_name}` — model NAME field prefixed with method tag |
+| `accession` | HMM model accession (ACC field, HMM file extensions removed); model name used when ACC is absent |
+| `function` | `{model_name}` — model NAME field with HMM file extensions removed |
 | `e_value` | Full-sequence E-value from HMMER |
 
 ### DIAMOND sources
@@ -45,15 +45,13 @@ without the flag — only the ones that need overwriting require it.
 |--------|---------|
 | `source` | `{db_name}_DIAMOND` |
 | `accession` | Auto-normalized ID (gene name, accession without version suffix, etc.) |
-| `function` | `[DMND] {description} [pident: {pct:.1f}%%, aln_len: {len} aa, bitscore: {score:.1f}, qcov: {qcov:.1f}%%]` |
+| `function` | `{description}` from the FASTA header, or the normalized sequence ID |
 | `e_value` | BLASTP E-value |
 
 The `description` in the DIAMOND `function` field is taken from the FASTA header line built at
 setup time (everything after the first space). If no description was present in the header the
-normalized ID is used instead. The `[HMM]` / `[DMND]` method tags make the search method
-immediately visible in any tabular export. Query coverage (`qcov`) is always computed and shown
-in the brackets when DIAMOND reports query length; `--qcov` is a **filter** threshold that
-discards hits below the given percentage but does not affect whether qcov appears in the output.
+normalized ID is used instead. The source suffix (`_HMM` or `_DIAMOND`) identifies the search
+method. `--qcov` filters DIAMOND hits by query coverage.
 
 ## HMM cutoff groups
 

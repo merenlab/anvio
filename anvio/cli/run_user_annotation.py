@@ -65,14 +65,11 @@ def get_args():
 
     groupChmm = parser.add_argument_group("HMM OPTIONS", "Applies only to HMM-based databases.")
     groupChmm.add_argument('--cut-tc', default=None, metavar='FILE',
-                           help="Path to a file with per-model custom trusted cutoff (TC) values. "
-                                "Two formats accepted: tab-delimited (model_name<TAB>seq_tc[<TAB>dom_tc]) or "
-                                "colon format (model_name: seq_tc), e.g. '[FeFe]: 15.9'. "
-                                "Domain score (dom_tc) defaults to seq_tc when omitted. "
-                                "Models listed here override their embedded TC (or fallback evalue) and are "
-                                "searched with --cut_tc. All other models continue to use their embedded "
-                                "TC/GA/NC annotations or the evalue fallback. Models not found in any loaded "
-                                "database are silently ignored.")
+                           help="Path to custom trusted cutoffs: database<TAB>model<TAB>seq_tc[<TAB>dom_tc] "
+                                "or database<TAB>model: seq_tc[ dom_tc]. The database column is required. "
+                                "Domain cutoff defaults to sequence cutoff. Unknown databases and models "
+                                "produce warnings. Other models keep their embedded cutoffs or evalue fallback.")
+
 
     groupD = parser.add_argument_group("DIAMOND OPTIONS", "Applies only to DIAMOND-based databases.")
     groupD.add_argument('--evalue', default=anvio.K('min-e-value')['default'], type=float, metavar='FLOAT',
@@ -101,11 +98,10 @@ def get_args():
     groupE = parser.add_argument_group("AUTHORITY")
     groupE.add_argument('--force-overwrite', default=False, action='store_true',
                         help="By default, databases that have already been annotated in the contigs "
-                             "database are skipped (a warning is printed). Use this flag to drop "
-                             "existing annotations and re-annotate. Each database is evaluated "
+                             "database are skipped (a warning is printed). Use this flag to replace "
+                             "existing annotations after a successful search. Each database is evaluated "
                              "independently, so you can safely mix already-annotated and new databases "
                              "in one run — only the ones needing re-annotation require this flag.")
-    groupE.add_argument(*anvio.A('just-do-it'), **anvio.K('just-do-it'))
 
     return parser.get_args(parser)
 
