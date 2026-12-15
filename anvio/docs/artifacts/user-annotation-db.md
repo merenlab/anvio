@@ -67,6 +67,10 @@ in the input TSV for an HMM database. When present, %(anvi-run-user-annotation)s
 an HMM search and a DIAMOND search, producing two sources in the `gene_functions` table:
 `MyHMMs_HMM` and `MyHMMs_DIAMOND`.
 
+Pass `--skip-companion` to the runner to omit the companion search while keeping selected
+standalone DIAMOND databases active. The copied HMM header and `genes.txt` contain the same
+clean accession, with numeric version suffixes preserved; the original HMM model name is retained.
+
 ## Produced by
 
 %(anvi-setup-user-annotation-db)s

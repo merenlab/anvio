@@ -18,6 +18,11 @@ The annotation source name always encodes the search method used:
 When an HMM database was set up with a companion FASTA, both `{name}_HMM` and `{name}_DIAMOND`
 are populated in a single run.
 
+Use `--skip-companion` to search the selected HMM profiles without their companion DIAMOND
+databases. Standalone DIAMOND entries selected through `--database` are still searched.
+This flag requires at least one selected HMM entry with a companion; otherwise a configuration
+error explains that the flag has no effect. Existing companion annotations are left unchanged.
+
 ## Re-annotation behaviour
 
 By default the program **skips** any database whose annotation source already exists in the
@@ -39,7 +44,7 @@ without the flag — only the ones that need overwriting require it.
 |--------|---------|
 | `source` | `{db_name}_HMM` |
 | `accession` | HMM model accession (ACC field, HMM file extensions removed); model name used when ACC is absent |
-| `function` | `{model_name}` — model NAME field with HMM file extensions removed |
+| `function` | `{model_name}` — original model NAME field, preserved to match custom cutoff files |
 | `e_value` | Full-sequence E-value from HMMER |
 
 ### DIAMOND sources
@@ -47,7 +52,7 @@ without the flag — only the ones that need overwriting require it.
 | Column | Content |
 |--------|---------|
 | `source` | `{db_name}_DIAMOND` |
-| `accession` | Auto-normalized ID (gene name, accession without version suffix, etc.) |
+| `accession` | Database accession (e.g. UniProt `P12345`), with numeric version and isoform suffixes preserved |
 | `function` | `{description}` from the FASTA header, or the normalized sequence ID |
 | `e_value` | BLASTP E-value |
 
@@ -55,6 +60,12 @@ The `description` in the DIAMOND `function` field is taken from the FASTA header
 setup time (everything after the first space). If no description was present in the header the
 normalized ID is used instead. The source suffix (`_HMM` or `_DIAMOND`) identifies the search
 method. `--qcov` filters DIAMOND hits by query coverage.
+
+Accession cleanup for HMM sources happens at setup time in the copied profile, before HMMER
+runs. Both prepared metadata and HMM headers carry the same accession. There is no SQL or
+runtime rewrite of HMM accessions. Rebuild older prepared HMM sources to apply the new cleanup.
+For standard DIAMOND IDs, legacy mapping files cannot override the accession with an entry-name
+fragment or remove its version. Previously stored annotations require `--force-overwrite` to update.
 
 ## HMM cutoff groups
 
@@ -147,6 +158,13 @@ Run only selected databases (comma-separated):
 {{ codestart }}
 anvi-run-user-annotation --contigs-db CONTIGS.db \
                           --database MyHMMs,MyProteins
+{{ codestop }}
+
+Run only the HMM profiles of a database that has a companion:
+
+{{ codestart }}
+anvi-run-user-annotation --contigs-db CONTIGS.db \
+                          --database MyHMMs --skip-companion
 {{ codestop }}
 
 Use multiple threads and a custom HMMER program:

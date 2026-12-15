@@ -16,8 +16,8 @@ The program reads a TSV that maps a unique name to a file path, then for each en
   noise_cutoff_terms.txt, reference.txt, target.txt). Models are grouped by their best available
   cutoff so each group is searched with the optimal flag at run time. Missing `ACC` lines are
   detected at setup time: a single warning lists all affected models and the model name is used as
-  the accession so downstream steps are never blocked. Pfam/TIGRFAM version suffixes (e.g.
-  `PF00001.23`) are stripped from accessions automatically.
+  the accession so downstream steps are never blocked. Clean accessions are written into both
+  `genes.txt` and the copied HMM headers. Numeric version suffixes such as `PF00001.23` are preserved.
 
 * **Protein FASTA files** — calls `diamond makedb` to build a binary DIAMOND search database.
   FASTA headers are parsed at setup time to build a per-sequence ID-normalization mapping stored
@@ -27,8 +27,9 @@ The program reads a TSV that maps a unique name to a file path, then for each en
 All prepared databases and their metadata are recorded in a `manifest.json` file inside the
 output directory so that %(anvi-run-user-annotation)s can find them later.
 
-If one database fails during setup the program skips it, continues with the remaining entries,
-and reports a summary of succeeded and failed databases at the end.
+Configuration and file/path validation errors are reported per database; setup skips the affected
+entry and continues with the remaining entries. Unexpected programming errors and I/O failures
+propagate so they can be diagnosed instead of being hidden as skipped databases.
 
 The program **validates file content** against the file extension. If a file claims to be an HMM
 profile by extension but contains FASTA sequences (or vice versa), setup will halt with an
@@ -107,11 +108,11 @@ the format to produce a clean, human-readable accession. No user configuration i
 
 | Input sseqid format | Normalized accession | Example |
 |---------------------|---------------------|---------|
-| `sp\|P12345\|RECA_ECOLI` | gene name | `RECA` |
-| `tr\|A0A000\|GENE_SPECIES` | gene name | `GENE` |
-| `ref\|NP_123456.1\|` | accession without version | `NP_123456` |
-| `WP_012345678.1` | accession without version | `WP_012345678` |
-| `PF00001.23` | accession without version | `PF00001` |
+| `sp\|P12345\|RECA_ECOLI` | UniProt accession | `P12345` |
+| `tr\|A0A000\|GENE_SPECIES` | UniProt accession | `A0A000` |
+| `ref\|NP_123456.1\|` | accession with version preserved | `NP_123456.1` |
+| `WP_012345678.1` | unchanged, version preserved | `WP_012345678.1` |
+| `PF00001.23` | unchanged, version preserved | `PF00001.23` |
 | `lcl\|gene_name` | inner id | `gene_name` |
 | `pdb\|4HHB\|A` | structure + chain | `4HHB_A` |
 | plain `recA` | unchanged | `recA` |
@@ -121,15 +122,29 @@ ID-mapping JSON file alongside the `.dmnd` database. At run time this descriptio
 `function` field in the gene_functions table, so results read as human-friendly text rather than
 raw database identifiers.
 
+UniProt entry names are not used as accessions: proteins from different species may share
+an entry-name fragment while having distinct accessions. The description provides the readable
+label. Numeric version suffixes and UniProt isoform suffixes are retained. The runner also
+recomputes these standard accessions from reported sequence IDs when reading older ID mappings,
+so cached entry-name fragments or stripped versions cannot override the accession.
+
 ## HMM accession normalization
 
-HMM file extensions are stripped from accessions automatically. Pfam and TIGRFAM version
-suffixes are preserved because they carry version information:
+At setup time, HMM file extensions are stripped from accessions and the clean values are
+written into both `genes.txt` and the copied `genes.hmm.gz`, including for compressed inputs.
+Missing or placeholder (`-`) accessions are filled from the model name. Pfam and TIGRFAM
+version suffixes are preserved because they carry version information:
 
 * `GT5.hmm` → `GT5`
 * `GT5.hmm.gz` → `GT5`
 * `PF00001.23` → `PF00001.23` (unchanged)
 * `TIGR00001.1` → `TIGR00001.1` (unchanged)
+
+The original HMM `NAME` is preserved, including any suffix: it identifies models in cutoff
+groups and custom `--cut-tc` files. Input profiles are not modified. To apply this setup-time
+normalization to an existing prepared HMM source, remove that source with `--remove NAME`
+and prepare it again from the original profile. Existing contigs-database annotations are
+only updated when annotation is run again with `--force-overwrite`.
 
 ## Basic usage
 
