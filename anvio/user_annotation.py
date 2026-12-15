@@ -28,6 +28,7 @@ import shutil
 import datetime
 import math
 import tempfile
+from contextlib import contextmanager
 
 import anvio
 import anvio.dbops as dbops
@@ -65,6 +66,51 @@ DIAMOND_SOURCE_SUFFIX = '_DIAMOND'
 # Inherit anvio standard evalue (matches anvio.K('min-e-value')['default'])
 DEFAULT_HMM_EVALUE = 1e-15
 DEFAULT_DIAMOND_EVALUE = 1e-15
+
+
+@contextmanager
+def _diamond_log(run, progress, path):
+    """Temporarily redirect the shared logger, restoring it even if DIAMOND fails."""
+    previous_path = run.log_file_path
+    run.log_file_path = path
+    try:
+        yield
+    finally:
+        progress.end()
+        run.log_file_path = previous_path
+
+
+def _check_num_threads(value):
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ConfigError(f"--num-threads must be a positive integer; received '{value}'.")
+
+
+def _read_manifest(directory):
+    """Read and validate the user annotation registry before consuming its entries."""
+    path = os.path.join(directory, MANIFEST_FILENAME)
+    try:
+        with open(path) as f:
+            manifest = json.load(f)
+    except (OSError, ValueError) as e:
+        raise ConfigError(f"Could not read annotation manifest '{path}': {e}. "
+                          f"Restore a valid manifest or rebuild the annotation directory.") from e
+    if not isinstance(manifest, dict):
+        raise ConfigError(f"The manifest '{path}' must map database names to entries.")
+    for name, entry in manifest.items():
+        utils.is_this_name_OK_for_database('annotation database name', name)
+        if not isinstance(entry, dict) or entry.get('type') not in ('hmm', 'diamond'):
+            raise ConfigError(f"Invalid manifest entry for '{name}': expected type 'hmm' or 'diamond'.")
+        entries = [entry]
+        if 'companion_diamond' in entry:
+            companion = entry['companion_diamond']
+            if entry['type'] != 'hmm' or not isinstance(companion, dict) or companion.get('type') != 'diamond':
+                raise ConfigError(f"Invalid companion DIAMOND entry for '{name}'.")
+            entries.append(companion)
+        for source in entries:
+            key = 'hmm_dir' if source['type'] == 'hmm' else 'dmnd_path'
+            if not isinstance(source.get(key), str) or not source[key].strip():
+                raise ConfigError(f"Manifest entry '{name}' requires a nonempty '{key}' path.")
+    return manifest
 
 
 def _auto_normalize_id(raw_id):
@@ -192,7 +238,7 @@ class UserAnnotationDBSetup:
 
         self.input_tsv = A('input_tsv')
         self.output_dir = A('output_dir') or constants.default_user_annotation_data_dir
-        self.num_threads = A('num_threads') or 1
+        self.num_threads = A('num_threads') if A('num_threads') is not None else 1
         self.reset = A('reset') or False
         self.list_databases_only = A('list') or False
         self.remove_database = A('remove')
@@ -201,6 +247,12 @@ class UserAnnotationDBSetup:
 
 
     def sanity_check(self):
+        _check_num_threads(self.num_threads)
+        if self.list_databases_only and self.remove_database is not None:
+            raise ConfigError('--list and --remove are mutually exclusive. Choose one operation.')
+        if self.remove_database is not None:
+            utils.is_this_name_OK_for_database('database to remove', self.remove_database)
+
         if (self.list_databases_only or self.remove_database is not None) and self.input_tsv:
             flag = '--list' if self.list_databases_only else f'--remove {self.remove_database}'
             raise ConfigError(f"'{flag}' is a standalone operation and cannot be combined with --input-tsv. "
@@ -234,8 +286,7 @@ class UserAnnotationDBSetup:
     def list_databases(self):
         """Print a summary of all databases registered in the manifest."""
         manifest_path = os.path.join(self.output_dir, MANIFEST_FILENAME)
-        with open(manifest_path) as f:
-            manifest = json.load(f)
+        manifest = _read_manifest(self.output_dir)
 
         if not manifest:
             self.run.warning(f"The manifest in '{self.output_dir}' is empty.")
@@ -268,8 +319,7 @@ class UserAnnotationDBSetup:
     def remove_database_entry(self, name):
         """Remove a database from the manifest and delete its prepared files."""
         manifest_path = os.path.join(self.output_dir, MANIFEST_FILENAME)
-        with open(manifest_path) as f:
-            manifest = json.load(f)
+        manifest = _read_manifest(self.output_dir)
 
         if name not in manifest:
             available = ', '.join(f"'{k}'" for k in manifest) or 'none'
@@ -278,6 +328,13 @@ class UserAnnotationDBSetup:
 
         entry = _resolve_manifest_entry(manifest.pop(name), self.output_dir)
         db_type = entry.get('type')
+
+        root = os.path.realpath(self.output_dir)
+        for source in (entry, entry.get('companion_diamond', {})):
+            for key in ('hmm_dir', 'dmnd_path', 'id_mapping_path'):
+                path = source.get(key)
+                if path and (os.path.realpath(path) == root or os.path.commonpath([root, os.path.realpath(path)]) != root):
+                    raise ConfigError(f"Cannot remove '{name}': manifest path '{path}' is not inside the annotation directory.")
 
         deleted = []
 
@@ -311,11 +368,17 @@ class UserAnnotationDBSetup:
             self.list_databases()
             return
 
-        if self.remove_database:
+        if self.remove_database is not None:
             self.remove_database_entry(self.remove_database)
             return
 
         entries = self.parse_input_tsv()
+        if self.reset:
+            root = os.path.realpath(self.output_dir)
+            inputs = [self.input_tsv] + [path for entry in entries.values() for path in (entry['path'], entry['companion_fasta']) if path]
+            for path in inputs:
+                if os.path.commonpath([root, os.path.realpath(path)]) == root:
+                    raise ConfigError(f"--reset would delete input '{path}'. Move the input outside '{self.output_dir}' first.")
         manifest, manifest_path = self._load_manifest()
         failures, skipped = {}, []
 
@@ -335,8 +398,7 @@ class UserAnnotationDBSetup:
         manifest_path = os.path.join(self.output_dir, MANIFEST_FILENAME)
         manifest = {}
         if os.path.exists(manifest_path) and not self.reset:
-            with open(manifest_path) as f:
-                manifest = json.load(f)
+            manifest = _read_manifest(self.output_dir)
 
         return manifest, manifest_path
 
@@ -440,8 +502,8 @@ class UserAnnotationDBSetup:
                     continue
 
                 fields = line.split('\t')
-                if len(fields) < 2:
-                    raise ConfigError(f"Line {line_num} in '{self.input_tsv}' has fewer than 2 "
+                if len(fields) not in (2, 3):
+                    raise ConfigError(f"Line {line_num} in '{self.input_tsv}' must have exactly 2 or 3 "
                                       f"tab-separated fields. Expected format: name<TAB>path "
                                       f"(optional third column: companion_fasta for HMM databases)")
 
@@ -449,9 +511,10 @@ class UserAnnotationDBSetup:
                 path = fields[1].strip()
                 companion_fasta = fields[2].strip() if len(fields) >= 3 else None
 
-                if not header_seen and name.lower() in ('name', 'db_name', 'database'):
+                if not header_seen and name.lower() in ('name', 'db_name', 'database') and path.lower() == 'path':
                     header_seen = True
                     continue
+                header_seen = True
 
                 if not name:
                     raise ConfigError(f"Line {line_num} in '{self.input_tsv}' has an empty database name.")
@@ -552,7 +615,10 @@ class UserAnnotationDBSetup:
 
     def _validate_protein_fasta(self, file_path):
         """Check the alphabet of the first ten sequences before building a protein database."""
-        sequences = fastalib.SequenceSource(file_path)
+        try:
+            sequences = fastalib.SequenceSource(file_path)
+        except fastalib.FastaLibError as e:
+            raise ConfigError(f"Invalid protein FASTA '{file_path}': {e}.") from e
         observed = set()
         protein_alphabet = set('ACDEFGHIKLMNPQRSTVWYBXZJUO*')
         try:
@@ -591,6 +657,8 @@ class UserAnnotationDBSetup:
                 for line_num, line in enumerate(f, 1):
                     line = line.rstrip()
                     if line.startswith('HMMER3/'):
+                        if current is not None:
+                            raise ConfigError(f"Missing '//' before the next HMM model at line {line_num} in '{hmm_path}'.")
                         current = {'name': None, 'acc': None, 'has_tc': False, 'has_ga': False, 'has_nc': False}
                     elif current is None:
                         continue
@@ -614,6 +682,9 @@ class UserAnnotationDBSetup:
                         current = None
         except (OSError, EOFError) as e:
             raise ConfigError(f"Could not read '{hmm_path}': {e}. Is this a valid HMMER3 profile file?")
+
+        if current is not None:
+            raise ConfigError(f"Unterminated HMM model in '{hmm_path}': the final '//' is missing.")
 
         if not models:
             raise ConfigError(f"No HMMER3 models found in '{hmm_path}'. A valid HMMER3 profile starts "
@@ -718,74 +789,77 @@ class UserAnnotationDBSetup:
         """Create a standard anvi'o HMM source directory from a raw HMMER3 profile file."""
         utils.is_this_name_OK_for_database('annotation database name', db_name)
         self.progress.new(f"Setting up HMM source '{db_name}'")
-        self.progress.update("Parsing models...")
+        try:
+            self.progress.update("Parsing models...")
 
-        models = self.parse_hmm_models(hmm_path)
-        cutoff_flag, cutoff_groups = self.determine_noise_cutoff(models, db_name)
+            models = self.parse_hmm_models(hmm_path)
+            cutoff_flag, cutoff_groups = self.determine_noise_cutoff(models, db_name)
 
-        # noise_cutoff_terms.txt in the main dir uses the primary flag; for mixed
-        # files we write the fallback so the dir is still a valid HMM source.
-        primary_cutoff = cutoff_flag or f'-E {DEFAULT_HMM_EVALUE}'
+            # noise_cutoff_terms.txt in the main dir uses the primary flag; for mixed
+            # files we write the fallback so the dir is still a valid HMM source.
+            primary_cutoff = cutoff_flag or f'-E {DEFAULT_HMM_EVALUE}'
 
-        hmm_dir = os.path.join(self.output_dir, HMM_SUBDIR, db_name)
-        filesnpaths.gen_output_directory(hmm_dir, run=self.run, delete_if_exists=True, dont_warn=True)
+            hmm_dir = os.path.join(self.output_dir, HMM_SUBDIR, db_name)
+            filesnpaths.gen_output_directory(hmm_dir, run=self.run, delete_if_exists=True, dont_warn=True)
 
-        models_no_acc = [m['name'] for m in models if not m['acc'] or m['acc'] == '-']
-        if models_no_acc:
-            self.run.warning(
-                f"{len(models_no_acc)} model(s) in '{db_name}' have missing or placeholder HMM accessions: "
-                f"{', '.join(models_no_acc)}. Anvi'o will use the model name as the accession for these models."
-            )
+            models_no_acc = [m['name'] for m in models if not m['acc'] or m['acc'] == '-']
+            if models_no_acc:
+                self.run.warning(
+                    f"{len(models_no_acc)} model(s) in '{db_name}' have missing or placeholder HMM accessions: "
+                    f"{', '.join(models_no_acc)}. Anvi'o will use the model name as the accession for these models."
+                )
 
-        for model in models:
-            raw_acc = model['acc'] if model['acc'] and model['acc'] != '-' else model['name']
-            model['acc'] = _normalize_hmm_acc(raw_acc)
-            if not model['acc']:
-                self.progress.end()
-                raise ConfigError(f"Model '{model['name']}' has an empty accession after removing its HMM file extension.")
+            for model in models:
+                raw_acc = model['acc'] if model['acc'] and model['acc'] != '-' else model['name']
+                model['acc'] = _normalize_hmm_acc(raw_acc)
+                if not model['acc']:
+                    self.progress.end()
+                    raise ConfigError(f"Model '{model['name']}' has an empty accession after removing its HMM file extension.")
 
-        self.progress.update("Writing genes.txt...")
-        with open(os.path.join(hmm_dir, 'genes.txt'), 'w') as f:
-            f.write('gene\taccession\thmmsource\n')
-            for m in models:
-                f.write(f"{m['name']}\t{m['acc']}\tuser-provided\n")
+            self.progress.update("Writing genes.txt...")
+            with open(os.path.join(hmm_dir, 'genes.txt'), 'w') as f:
+                f.write('gene\taccession\thmmsource\n')
+                for m in models:
+                    f.write(f"{m['name']}\t{m['acc']}\tuser-provided\n")
 
-        self.progress.update("Writing metadata files...")
-        with open(os.path.join(hmm_dir, 'kind.txt'), 'w') as f:
-            f.write('user_annotation')
+            self.progress.update("Writing metadata files...")
+            with open(os.path.join(hmm_dir, 'kind.txt'), 'w') as f:
+                f.write('user_annotation')
 
-        with open(os.path.join(hmm_dir, 'target.txt'), 'w') as f:
-            f.write('AA:GENE')
+            with open(os.path.join(hmm_dir, 'target.txt'), 'w') as f:
+                f.write('AA:GENE')
 
-        with open(os.path.join(hmm_dir, 'noise_cutoff_terms.txt'), 'w') as f:
-            f.write(primary_cutoff)
+            with open(os.path.join(hmm_dir, 'noise_cutoff_terms.txt'), 'w') as f:
+                f.write(primary_cutoff)
 
-        with open(os.path.join(hmm_dir, 'reference.txt'), 'w') as f:
-            f.write(f"User-provided HMM database. Original file: {hmm_path}")
+            with open(os.path.join(hmm_dir, 'reference.txt'), 'w') as f:
+                f.write(f"User-provided HMM database. Original file: {hmm_path}")
 
-        self.progress.update("Copying and compressing HMM file...")
-        hmm_gz_path = os.path.join(hmm_dir, 'genes.hmm.gz')
-        self._copy_hmm_with_clean_accessions(hmm_path, hmm_gz_path, models)
+            self.progress.update("Copying and compressing HMM file...")
+            hmm_gz_path = os.path.join(hmm_dir, 'genes.hmm.gz')
+            self._copy_hmm_with_clean_accessions(hmm_path, hmm_gz_path, models)
 
-        self.progress.end()
+            self.progress.end()
 
-        self.run.info('HMM models found', len(models))
-        if cutoff_flag:
-            self.run.info('Noise cutoff strategy', cutoff_flag)
-        else:
-            self.run.info('Noise cutoff strategy', f"mixed ({len(cutoff_groups)} groups — applied dynamically at run time)")
-        self.run.info('HMM source directory', hmm_dir)
+            self.run.info('HMM models found', len(models))
+            if cutoff_flag:
+                self.run.info('Noise cutoff strategy', cutoff_flag)
+            else:
+                self.run.info('Noise cutoff strategy', f"mixed ({len(cutoff_groups)} groups — applied dynamically at run time)")
+            self.run.info('HMM source directory', hmm_dir)
 
-        return {
-            'type': 'hmm',
-            'source_path': hmm_path,
-            'path_format': 'relative',
-            'hmm_dir': os.path.relpath(hmm_dir, self.output_dir),
-            'num_models': len(models),
-            'noise_cutoff_terms': primary_cutoff,
-            'cutoff_groups': cutoff_groups,
-            'added_on': str(datetime.date.today()),
-        }
+            return {
+                'type': 'hmm',
+                'source_path': hmm_path,
+                'path_format': 'relative',
+                'hmm_dir': os.path.relpath(hmm_dir, self.output_dir),
+                'num_models': len(models),
+                'noise_cutoff_terms': primary_cutoff,
+                'cutoff_groups': cutoff_groups,
+                'added_on': str(datetime.date.today()),
+            }
+        finally:
+            self.progress.end()
 
 
     def _build_sequence_id_mapping(self, fasta_path):
@@ -796,24 +870,25 @@ class UserAnnotationDBSetup:
         description = rest of header after first space (human-readable protein name)
         """
         mapping = {}
-        opener = gzip.open if fasta_path.lower().endswith(('.gz', '.gzip')) else open
+        sequences = None
         try:
-            with opener(fasta_path, 'rt', encoding='utf-8', errors='replace') as f:
-                for line in f:
-                    if not line.startswith('>'):
-                        continue
-                    header = line[1:].strip()
-                    if ' ' in header:
-                        sseqid, description = header.split(' ', 1)
-                    else:
-                        sseqid, description = header, ''
-                    mapping[sseqid] = {
-                        'clean_id': _auto_normalize_id(sseqid),
-                        'description': description.strip(),
-                    }
-        except (OSError, EOFError) as e:
-            self.run.warning(f"Could not parse FASTA headers from '{fasta_path}' for ID normalization: {e}. "
-                             f"Raw sequence IDs will be used as accessions.")
+            sequences = fastalib.SequenceSource(fasta_path)
+            while next(sequences):
+                fields = sequences.id.split(maxsplit=1)
+                if not fields or not sequences.seq:
+                    raise ConfigError(f"Empty FASTA identifier or sequence in '{fasta_path}'.")
+                sseqid = fields[0]
+                if sseqid in mapping:
+                    raise ConfigError(f"Duplicate FASTA identifier '{sseqid}' in '{fasta_path}'. "
+                                      f"Each reference sequence must have a unique identifier.")
+                mapping[sseqid] = {'clean_id': _auto_normalize_id(sseqid),
+                                  'description': fields[1] if len(fields) == 2 else ''}
+        except (OSError, EOFError, fastalib.FastaLibError) as e:
+            raise ConfigError(f"Could not read protein FASTA '{fasta_path}': {e}.") from e
+        finally:
+            if sequences is not None:
+                sequences.close()
+
         return mapping
 
 
@@ -828,20 +903,16 @@ class UserAnnotationDBSetup:
 
         dmnd_base = os.path.join(diamond_dir, db_name)
 
-        diamond = Diamond(query_fasta=fasta_path, run=self.run, progress=self.progress, num_threads=self.num_threads)
-        diamond.run.log_file_path = os.path.join(self.output_dir, f'{db_name}_diamond_makedb.log')
-        diamond.makedb(output_file_path=dmnd_base)
+        id_mapping = self._build_sequence_id_mapping(fasta_path)
+        log_path = os.path.join(self.output_dir, f'{db_name}_diamond_makedb.log')
+        with _diamond_log(self.run, self.progress, log_path):
+            diamond = Diamond(query_fasta=fasta_path, run=self.run, progress=self.progress, num_threads=self.num_threads)
+            diamond.makedb(output_file_path=dmnd_base)
 
         dmnd_path = dmnd_base + '.dmnd'
-        if not os.path.exists(dmnd_path):
+        if not os.path.isfile(dmnd_path):
             raise ConfigError(f"DIAMOND makedb completed but '{dmnd_path}' was not created. "
-                              f"Check the log at '{diamond.run.log_file_path}' for details.")
-
-        # Build and store ID-normalization mapping from FASTA headers
-        self.progress.new(f"Building ID mapping for '{db_name}'")
-        self.progress.update("Parsing FASTA headers...")
-        id_mapping = self._build_sequence_id_mapping(fasta_path)
-        self.progress.end()
+                              f"Check the log at '{log_path}' for details.")
 
         num_seqs = len(id_mapping)
 
@@ -904,7 +975,7 @@ class UserAnnotationRunner:
         self.annotation_db_dir = A('annotation_db_dir') or constants.default_user_annotation_data_dir
         self.database = A('database')
         self.skip_companion = A('skip_companion') or False
-        self.num_threads = A('num_threads') or 1
+        self.num_threads = A('num_threads') if A('num_threads') is not None else 1
         self.force_overwrite = A('force_overwrite') or False
         self.hmmer_program = A('hmmer_program') or 'hmmscan'
         self.evalue = A('evalue') if A('evalue') is not None else DEFAULT_DIAMOND_EVALUE
@@ -918,6 +989,19 @@ class UserAnnotationRunner:
 
 
     def sanity_check(self):
+        _check_num_threads(self.num_threads)
+        if self.hmmer_program not in ('hmmscan', 'hmmsearch'):
+            raise ConfigError(f"Unsupported HMMER program '{self.hmmer_program}'; use hmmscan or hmmsearch.")
+        for flag, value, minimum, maximum in (('--evalue', self.evalue, 0, None),
+                                              ('--min-pident', self.min_pident, 0, 100),
+                                              ('--qcov', self.qcov, 0, 100)):
+            if value is None:
+                continue
+            if not isinstance(value, (int, float)) or not math.isfinite(value) or value < minimum or (maximum is not None and value > maximum) or (flag == '--evalue' and value == 0):
+                raise ConfigError(f"Invalid {flag} value '{value}'. Use a finite positive e-value or a percentage from 0 to 100.")
+        if self.max_hsps is not None and (isinstance(self.max_hsps, bool) or not isinstance(self.max_hsps, int) or self.max_hsps < 1):
+            raise ConfigError('--max-hsps must be a positive integer.')
+
         if not self.annotation_db_dir:
             raise ConfigError("You must provide the annotation database directory with --annotation-db-dir.")
 
@@ -938,8 +1022,7 @@ class UserAnnotationRunner:
 
     def load_manifest(self):
         manifest_path = os.path.join(self.annotation_db_dir, MANIFEST_FILENAME)
-        with open(manifest_path) as f:
-            return json.load(f)
+        return _read_manifest(self.annotation_db_dir)
 
 
     def process(self):
@@ -952,6 +1035,8 @@ class UserAnnotationRunner:
 
         if self.database and self.database.lower() != 'all':
             requested = [n.strip() for n in self.database.split(',') if n.strip()]
+            if not requested:
+                raise ConfigError('--database must name at least one database, or all.')
             missing = [n for n in requested if n not in manifest]
             if missing:
                 available = ', '.join(f"'{k}'" for k in manifest)
@@ -965,6 +1050,15 @@ class UserAnnotationRunner:
         if self.skip_companion and not any(entry.get('type') == 'hmm' and entry.get('companion_diamond') for entry in selected.values()):
             raise ConfigError("--skip-companion was requested, but none of the selected HMM databases has a companion. "
                               "Remove --skip-companion or select a database that has a companion.")
+
+        has_diamond = any(entry['type'] == 'diamond' or (entry.get('companion_diamond') and not self.skip_companion) for entry in selected.values())
+        if not has_diamond:
+            ignored = [f"--{name.replace('_', '-')}" for name in ('evalue', 'min_pident', 'qcov', 'max_hsps', 'diamond_sensitivity')
+                       if getattr(self.args, name, None) is not None]
+            if ignored:
+                raise ConfigError(f"{', '.join(ignored)} apply to DIAMOND searches, but none is selected.")
+        if not any(entry['type'] == 'hmm' for entry in selected.values()) and getattr(self.args, 'hmmer_program', None) is not None:
+            raise ConfigError('--hmmer-program was supplied, but no HMM database is selected.')
 
         self._validate_custom_tc_databases(manifest)
 
@@ -1182,7 +1276,7 @@ class UserAnnotationRunner:
         """Return TC line to write: formatted override if present, else the original line."""
         if current_name in tc_overrides:
             seq_tc, dom_tc = tc_overrides[current_name]
-            return f'TC    {seq_tc:.2f}  {dom_tc:.2f};\n'
+            return f'TC    {seq_tc}  {dom_tc};\n'
         return original_line
 
 
@@ -1190,7 +1284,7 @@ class UserAnnotationRunner:
         """Inject TC line before HMM parameters if an override exists and TC was not yet written. Returns updated saw_tc."""
         if keep and current_name in tc_overrides and not saw_tc:
             seq_tc, dom_tc = tc_overrides[current_name]
-            current_lines.append(f'TC    {seq_tc:.2f}  {dom_tc:.2f};\n')
+            current_lines.append(f'TC    {seq_tc}  {dom_tc};\n')
             return True
         return saw_tc
 
@@ -1272,6 +1366,7 @@ class UserAnnotationRunner:
                               f"Please run `anvi-setup-user-annotation-db` again.")
 
         if not self._handle_existing_source(internal_source_name):
+            self._run_companion(db_name, entry)
             return
 
         self.run.warning("Anvi'o will use 'HMMER' by Eddy (doi:10.1371/journal.pcbi.1002195) to search your "
@@ -1291,7 +1386,10 @@ class UserAnnotationRunner:
 
         self.run.info('Results stored in', f"gene_functions table (source: '{internal_source_name}')")
 
-        # If a companion DIAMOND database was built at setup time, run it now.
+        self._run_companion(db_name, entry)
+
+
+    def _run_companion(self, db_name, entry):
         companion = entry.get('companion_diamond')
         if companion and not self.skip_companion:
             self.run.warning(None, header=f"COMPANION DIAMOND VALIDATION: {db_name}", lc="cyan")
@@ -1350,35 +1448,35 @@ class UserAnnotationRunner:
 
             tabular_output_path = os.path.join(temp_dir, f'{db_name}_diamond_results.txt')
 
-            diamond = Diamond(query_fasta=aa_sequences_path,
-                              run=self.run,
-                              progress=self.progress,
-                              num_threads=self.num_threads,
-                              outfmt='6 qseqid sseqid pident length mismatch gapopen qstart qend sstart send evalue bitscore qlen')
-            diamond.target_fasta = dmnd_base
-            diamond.tabular_output_path = tabular_output_path
-            diamond.max_target_seqs = 1
             logs_dir = os.path.join(self.annotation_db_dir, 'logs')
             filesnpaths.gen_output_directory(logs_dir, run=terminal.Run(verbose=False))
             diamond_log_path = os.path.join(logs_dir, f'{db_name}_diamond_blastp.log')
-            diamond.run.log_file_path = diamond_log_path
+            with _diamond_log(self.run, self.progress, diamond_log_path):
+                diamond = Diamond(query_fasta=aa_sequences_path,
+                                  run=self.run,
+                                  progress=self.progress,
+                                  num_threads=self.num_threads,
+                                  outfmt='6 qseqid sseqid pident length mismatch gapopen qstart qend sstart send evalue bitscore qlen')
+                diamond.target_fasta = dmnd_base
+                diamond.tabular_output_path = tabular_output_path
+                diamond.max_target_seqs = 1
 
-            diamond.evalue = self.evalue
+                diamond.evalue = self.evalue
 
-            if self.min_pident is not None:
-                diamond.min_pct_id = self.min_pident
+                if self.min_pident is not None:
+                    diamond.min_pct_id = self.min_pident
 
-            extra_params = []
-            if self.diamond_sensitivity:
-                extra_params.append(f'--{self.diamond_sensitivity}')
-            if self.qcov is not None:
-                extra_params.append(f'--query-cover {self.qcov}')
-            if self.max_hsps is not None:
-                extra_params.append(f'--max-hsps {self.max_hsps}')
-            if extra_params:
-                diamond.additional_params_for_blastp = ' '.join(extra_params)
+                extra_params = []
+                if self.diamond_sensitivity:
+                    extra_params.append(f'--{self.diamond_sensitivity}')
+                if self.qcov is not None:
+                    extra_params.append(f'--query-cover {self.qcov}')
+                if self.max_hsps is not None:
+                    extra_params.append(f'--max-hsps {self.max_hsps}')
+                if extra_params:
+                    diamond.additional_params_for_blastp = ' '.join(extra_params)
 
-            diamond.blastp()
+                diamond.blastp()
 
             if not os.path.exists(tabular_output_path):
                 raise ConfigError(f"DIAMOND blastp produced no output for '{db_name}'. "
@@ -1388,8 +1486,13 @@ class UserAnnotationRunner:
             id_mapping = {}
             mapping_path = entry.get('id_mapping_path')
             if mapping_path and os.path.exists(mapping_path):
-                with open(mapping_path) as f:
-                    id_mapping = json.load(f)
+                try:
+                    with open(mapping_path) as f:
+                        id_mapping = json.load(f)
+                except (OSError, ValueError) as e:
+                    raise ConfigError(f"Could not read ID mapping '{mapping_path}': {e}.") from e
+                if not isinstance(id_mapping, dict) or any(not isinstance(meta, dict) or not isinstance(meta.get('description', ''), str) or not isinstance(meta.get('clean_id', identifier), str) for identifier, meta in id_mapping.items()):
+                    raise ConfigError(f"Invalid ID mapping '{mapping_path}': expected identifiers mapped to accession/description objects.")
 
             functions_dict = self.parse_diamond_tabular_output(tabular_output_path, db_name, id_mapping)
 
@@ -1400,6 +1503,7 @@ class UserAnnotationRunner:
             self.run.info('Results stored in', f"gene_functions table (source: '{source_name}')")
 
         finally:
+            self.progress.end()
             shutil.rmtree(temp_dir, ignore_errors=True)
 
 
@@ -1425,20 +1529,26 @@ class UserAnnotationRunner:
         best_hits = {}
 
         with open(tabular_output_path) as f:
-            for line in f:
-                fields = line.strip().split('\t')
-                if len(fields) < 12:
+            for line_num, line in enumerate(f, 1):
+                if not line.strip():
                     continue
+                fields = line.rstrip('\r\n').split('\t')
+                try:
+                    if len(fields) not in (12, 13) or not fields[1]:
+                        raise ValueError('expected 12 or 13 columns and a target identifier')
+                    qseqid = str(int(fields[0]))
+                    sseqid = fields[1]
+                    pident = float(fields[2])
+                    aln_len = int(fields[3])
+                    evalue = float(fields[10])
+                    bitscore = float(fields[11])
+                    qlen = int(fields[12]) if len(fields) == 13 else None
+                    if int(qseqid) < 0 or aln_len < 1 or (qlen is not None and qlen < 1) or not all(math.isfinite(v) for v in (pident, evalue, bitscore)) or not 0 <= pident <= 100 or evalue < 0:
+                        raise ValueError('invalid identifier, alignment length, or numeric score')
+                except (ValueError, OverflowError) as e:
+                    raise ConfigError(f"Invalid DIAMOND output at row {line_num} of '{tabular_output_path}': {e}.") from e
 
-                qseqid = fields[0]
-                sseqid = fields[1]
-                pident = float(fields[2])
-                aln_len = int(fields[3])
-                evalue = float(fields[10])
-                bitscore = float(fields[11])
-                qlen = int(fields[12]) if len(fields) > 12 and fields[12] else None
-
-                if qseqid in best_hits and evalue >= best_hits[qseqid]['evalue']:
+                if qseqid in best_hits and (evalue, -bitscore) >= (best_hits[qseqid]['evalue'], -best_hits[qseqid]['bitscore']):
                     continue
 
                 best_hits[qseqid] = {
@@ -1460,10 +1570,7 @@ class UserAnnotationRunner:
                 continue
 
             sseqid = hit['sseqid']
-            pident = hit['pident']
-            aln_len = hit['aln_len']
             evalue = hit['evalue']
-            bitscore = hit['bitscore']
 
             meta = id_mapping.get(sseqid, {})
             clean_id = meta.get('clean_id', _auto_normalize_id(sseqid))
@@ -1474,20 +1581,11 @@ class UserAnnotationRunner:
             description = meta.get('description', '')
 
             label = description if description else clean_id
-            qlen = hit.get('qlen')
-            qcov_str = f", qcov: {aln_len / qlen * 100:.1f}%" if qlen else ""
-            function_str = (f"{label}"
-                            #f" [pident: {pident:.1f}%, "
-                            #f"aln_len: {aln_len} aa, "
-                            #f"bitscore: {bitscore:.1f}"
-                            #f"{qcov_str}]"
-            )
-
             functions_dict[entry_id] = {
                 'gene_callers_id': gene_callers_id,
                 'source': source_name,
                 'accession': clean_id,
-                'function': function_str,
+                'function': label,
                 'e_value': evalue,
             }
             entry_id += 1

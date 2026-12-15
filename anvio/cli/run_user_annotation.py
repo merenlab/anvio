@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 
 import sys
+from argparse import SUPPRESS
 
 import anvio
 
@@ -15,7 +16,7 @@ __license__ = "GPL 3.0"
 __version__ = anvio.__version__
 __authors__ = ['l-gallucci', 'iwilkie']
 __requires__ = ['contigs-db', 'user-annotation-db']
-__provides__ = ['hmm-hits', 'functions']
+__provides__ = ['functions']
 __description__ = ("Run custom functional annotation using databases prepared by "
                    "`anvi-setup-user-annotation-db`. HMM sources are searched with "
                    "hmmscan/hmmsearch and DIAMOND sources with diamond blastp. All "
@@ -76,9 +77,9 @@ def get_args():
 
 
     groupD = parser.add_argument_group("DIAMOND OPTIONS", "Applies only to DIAMOND-based databases.")
-    groupD.add_argument('--evalue', default=anvio.K('min-e-value')['default'], type=float, metavar='FLOAT',
+    groupD.add_argument('--evalue', default=SUPPRESS, type=float, metavar='FLOAT',
                         help="E-value cutoff for DIAMOND blastp searches. "
-                             "Default inherits the anvio standard: %(default)g. "
+                             "Default inherits the anvi'o standard: 1e-15. "
                              "For HMM-based databases the threshold is set at setup time from the "
                              "profile annotations (TC/GA/NC) and cannot be changed here.")
     groupD.add_argument('--min-pident', default=None, type=float, metavar='FLOAT',
