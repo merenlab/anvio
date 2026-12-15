@@ -270,13 +270,36 @@ echo "  OK: external update left the pre-existing protein_id mapping unchanged (
 #           gene; a gene cluster with no clean gene keeps its unclean representative, which is exported
 #           as a sequence but skipped for structure prediction
 # ===================================================================================================
-# A copy of the genomes storage gets an ambiguous residue (X) at the second position of (1) the gene
-# picked as GC_A's representative in TEST 2, and (2) every member of GC_B. Substituting a single residue
-# keeps every sequence length, so the gene-cluster alignments stored in the pan db still apply.
-INFO "Injecting an X into GC_A's representative and into every member of GC_B"
+# A copy of the genomes storage gets an ambiguous residue (X) at the second position of (1) every member
+# of GC_A except one gene that is not its TEST 2 representative, and (2) every member of GC_B.
+# Substituting a single residue keeps every sequence length, so the gene-cluster alignments stored in
+# the pan db still apply. Because X matches X, the X-carrying genes stay as similar to one another as
+# before and only the single clean gene moves away from them: GC_A's medoid remains the (now unclean)
+# TEST 2 representative, so the only way to pick the clean gene is the clean-gene fallback.
+INFO "Injecting an X into all but one member of GC_A, and into every member of GC_B"
 REP_A_GENOME=$(sqlite3 STRUCTURE_PAN_REP.db "SELECT genome_name FROM proteins WHERE gene_cluster_id='$GC_A';")
 REP_A_GENE=$(sqlite3 STRUCTURE_PAN_REP.db "SELECT gene_callers_id FROM proteins WHERE gene_cluster_id='$GC_A';")
+if [ -z "$REP_A_GENOME" ] || [ -z "$REP_A_GENE" ]; then
+    echo ""
+    echo "ASSERTION FAILED: TEST 2 left no representative for $GC_A in STRUCTURE_PAN_REP.db"
+    exit 1
+fi
 INFO "  original representative of $GC_A: $REP_A_GENOME / $REP_A_GENE"
+
+# GC_A's members, in a fixed order; the first one that is not the TEST 2 representative stays clean
+sqlite3 -separator ' ' STRUCTURE_PAN_ALL.db \
+    "SELECT genome_name, gene_callers_id FROM proteins WHERE gene_cluster_id='$GC_A' \
+     ORDER BY genome_name, gene_callers_id;" > gc_a_members.txt
+assert_eq "$(wc -l < gc_a_members.txt | tr -d ' ')" "$NUM_GENOMES" \
+          "found every member of $GC_A"
+CLEAN_A_GENOME=$(grep -v "^$REP_A_GENOME $REP_A_GENE\$" gc_a_members.txt | head -n 1 | cut -d ' ' -f 1)
+CLEAN_A_GENE=$(grep -v "^$REP_A_GENOME $REP_A_GENE\$" gc_a_members.txt | head -n 1 | cut -d ' ' -f 2)
+INFO "  the only member of $GC_A left clean: $CLEAN_A_GENOME / $CLEAN_A_GENE"
+
+sqlite3 -separator ' ' STRUCTURE_PAN_ALL.db \
+    "SELECT genome_name, gene_callers_id FROM proteins WHERE gene_cluster_id='$GC_B';" > gc_b_members.txt
+assert_eq "$(wc -l < gc_b_members.txt | tr -d ' ')" "$NUM_GENOMES" \
+          "found every member of $GC_B"
 
 cp TEST-GENOMES.db TEST-GENOMES-X.db
 inject_x() {
@@ -284,14 +307,16 @@ inject_x() {
     sqlite3 TEST-GENOMES-X.db "UPDATE gene_info SET aa_sequence = substr(aa_sequence, 1, 1) || 'X' || substr(aa_sequence, 3) \
                                WHERE genome_name='$1' AND gene_caller_id=$2;"
 }
-inject_x "$REP_A_GENOME" "$REP_A_GENE"
-sqlite3 -separator ' ' STRUCTURE_PAN_ALL.db \
-    "SELECT genome_name, gene_callers_id FROM proteins WHERE gene_cluster_id='$GC_B';" > gc_b_members.txt
-assert_eq "$(wc -l < gc_b_members.txt | tr -d ' ')" "$NUM_GENOMES" \
-          "found every member of $GC_B to make unclean"
+grep -v "^$CLEAN_A_GENOME $CLEAN_A_GENE\$" gc_a_members.txt > gc_a_members_to_make_unclean.txt
+while read genome_name gene_callers_id; do
+    inject_x "$genome_name" "$gene_callers_id"
+done < gc_a_members_to_make_unclean.txt
 while read genome_name gene_callers_id; do
     inject_x "$genome_name" "$gene_callers_id"
 done < gc_b_members.txt
+
+CLEAN_A_SEQUENCE=$(sqlite3 TEST-GENOMES-X.db "SELECT aa_sequence FROM gene_info \
+                                              WHERE genome_name='$CLEAN_A_GENOME' AND gene_caller_id=$CLEAN_A_GENE;")
 
 echo -e "$GC_A\n$GC_B" > gc_a_and_b.txt
 
@@ -300,13 +325,16 @@ anvi-get-sequences-for-gene-clusters -p TEST-PAN.db -g TEST-GENOMES-X.db \
                                      --gene-cluster-ids-file gc_a_and_b.txt \
                                      --representative-sequences \
                                      -o representatives_with_x.fa \
-                                     --no-progress
+                                     --no-progress > representatives_with_x.log 2>&1
+cat representatives_with_x.log
 cat representatives_with_x.fa
 
 assert_eq "$(grep -c '^>' representatives_with_x.fa)" "2" \
           "both gene clusters are reported, including the one without any clean gene"
-assert_eq "$(grep -A1 "^>$GC_A\$" representatives_with_x.fa | tail -n 1 | grep -c X)" "0" \
-          "$GC_A's representative is a clean gene"
+assert_eq "$(grep -A1 "^>$GC_A\$" representatives_with_x.fa | tail -n 1)" "$CLEAN_A_SEQUENCE" \
+          "$GC_A's representative is its only clean gene, not the unclean medoid"
+assert_eq "$(grep -c 'REPRESENTATIVES WITH A CLEAN FALLBACK' representatives_with_x.log)" "1" \
+          "anvi'o reports that a representative was replaced by a clean gene"
 assert_eq "$(grep -A1 "^>$GC_B\$" representatives_with_x.fa | tail -n 1 | grep -c X)" "1" \
           "$GC_B has no clean gene, so its unclean representative is exported anyway"
 
@@ -319,10 +347,10 @@ anvi-gen-structure-database --pan-db TEST-PAN.db -g TEST-GENOMES-X.db \
 
 assert_eq "$(proteins_count STRUCTURE_PAN_REP_X.db)" "2" \
           "one representative protein per gene cluster, as in the clean case"
+assert_eq "$(sqlite3 -separator ' ' STRUCTURE_PAN_REP_X.db "SELECT genome_name, gene_callers_id FROM proteins \
+                                                           WHERE gene_cluster_id='$GC_A';")" "$CLEAN_A_GENOME $CLEAN_A_GENE" \
+          "$GC_A is represented by its only clean gene"
 assert_eq "$(sqlite3 STRUCTURE_PAN_REP_X.db "SELECT has_structure FROM proteins WHERE gene_cluster_id='$GC_B';")" "0" \
           "$GC_B's unclean representative is skipped for structure prediction"
-assert_eq "$(sqlite3 STRUCTURE_PAN_REP_X.db "SELECT COUNT(*) FROM proteins \
-                                             WHERE genome_name='$REP_A_GENOME' AND gene_callers_id=$REP_A_GENE;")" "0" \
-          "the unclean original representative was replaced by another gene of $GC_A"
 
 INFO "All pangenome structure-database assertions passed."
