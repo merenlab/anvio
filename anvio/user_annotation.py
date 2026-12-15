@@ -71,12 +71,12 @@ def _auto_normalize_id(raw_id):
     """Auto-detect and normalize common protein database ID formats.
 
     Handles:
-      - UniProt  sp|P12345|GENE_SPECIES  → gene name (e.g. RECA)
-      - UniProt  tr|A0A000|GENE_SPECIES  → gene name
-      - NCBI     ref|NP_123.1|           → NP_123  (strip version)
-      - NCBI     gb|AAA12.1|             → AAA12
-      - NCBI     WP_012345678.1          → WP_012345678
-      - Pfam     PF00001.23              → PF00001
+      - UniProt  sp|P12345|GENE_SPECIES  → P12345
+      - UniProt  tr|A0A000|GENE_SPECIES  → A0A000
+      - NCBI     ref|NP_123.1|           → NP_123.1
+      - NCBI     gb|AAA12.1|             → AAA12.1
+      - NCBI     WP_012345678.1          → WP_012345678.1
+      - Pfam     PF00001.23              → PF00001.23
       - PDB      pdb|4HHB|A             → 4HHB_A
       - lcl|id                           → id
       - unknown pipe-delimited           → shortest informative field
@@ -90,16 +90,12 @@ def _auto_normalize_id(raw_id):
         prefix = parts[0].lower()
 
         if prefix in ('sp', 'tr'):
-            # UniProt SwissProt / TrEMBL: extract gene name from GENE_SPECIES token
-            if len(parts) >= 3 and parts[2]:
-                gene_species = parts[2].strip()
-                return gene_species.split('_')[0] if '_' in gene_species else gene_species
+            # Keep the stable accession; the entry name may repeat across species.
             return (parts[1] or raw_id).strip()
 
         if prefix in ('ref', 'gb', 'emb', 'dbj', 'prf', 'pir', 'tpe', 'tpg', 'tpd'):
             acc = (parts[1] if len(parts) > 1 else raw_id).strip()
-            # Strip numeric version suffix (e.g. NP_123456.1 → NP_123456)
-            return re.sub(r'\.\d+$', '', acc) if acc else raw_id
+            return acc or raw_id
 
         if prefix == 'pdb':
             struct = (parts[1] or '').strip()
@@ -115,14 +111,6 @@ def _auto_normalize_id(raw_id):
             if p and 2 <= len(p) <= 25 and re.match(r'^[A-Za-z0-9_.:-]+$', p):
                 return p
         return parts[-1].strip() or raw_id
-
-    # Versioned NCBI-style accessions without pipes (WP_012345678.1, NP_123456.1)
-    if re.match(r'^[A-Z]{1,3}[_]?\d+\.\d+$', raw_id):
-        return re.sub(r'\.\d+$', '', raw_id)
-
-    # Pfam / TIGRFAM version suffixes  PF00001.23 → PF00001
-    if re.match(r'^(?:PF|TIGR)\d+\.\d+$', raw_id):
-        return raw_id.rsplit('.', 1)[0]
 
     return raw_id
 
@@ -180,8 +168,8 @@ class UserAnnotationHMMHits(TablesForHMMHits):
             self.functions_dict[len(self.functions_dict)] = {
                 'gene_callers_id': hit['gene_callers_id'],
                 'source': source,
-                'accession': _normalize_hmm_acc(hit['gene_name'] if accession == '-' else accession),
-                'function': _normalize_hmm_acc(hit['gene_name']),
+                'accession': hit['gene_name'] if accession == '-' else accession,
+                'function': hit['gene_name'],
                 'e_value': hit['e_value'],
             }
 
@@ -380,7 +368,7 @@ class UserAnnotationDBSetup:
             with open(manifest_path, 'w') as f:
                 json.dump(manifest, f, indent=2)
 
-        except (ConfigError, FilesNPathsError, Exception) as e:
+        except (ConfigError, FilesNPathsError) as e:
             failures[name] = str(e)
             self.run.warning(f"Anvi'o could not set up '{name}' and will skip it. Error: {e}")
 
@@ -493,19 +481,20 @@ class UserAnnotationDBSetup:
         return entries
 
 
-    def _copy_hmm_inject_acc(self, src_path, dst_gz_path, models_no_acc):
-        """Copy HMM to dst_gz_path (gzipped), injecting 'ACC  {name}' after NAME for models lacking it."""
-        models_no_acc_set = set(models_no_acc)
+    def _copy_hmm_with_clean_accessions(self, src_path, dst_gz_path, models):
+        """Write prepared accessions into every HMM header while preserving model names."""
+        accessions = {model['name']: model['acc'] for model in models}
         opener_in = gzip.open if src_path.lower().endswith('.gz') else open
 
         with opener_in(src_path, 'rt', encoding='utf-8', errors='replace') as f_in, \
              gzip.open(dst_gz_path, 'wt', encoding='utf-8') as f_out:
             for line in f_in:
-                f_out.write(line)
                 if line.startswith('NAME'):
+                    f_out.write(line)
                     parts = line.split()
-                    if len(parts) >= 2 and parts[1] in models_no_acc_set:
-                        f_out.write(f"ACC  {parts[1]}\n")
+                    f_out.write(f"ACC  {accessions[parts[1]]}\n")
+                elif not line.startswith('ACC'):
+                    f_out.write(line)
 
 
     def _sniff_file_type(self, file_path):
@@ -741,20 +730,25 @@ class UserAnnotationDBSetup:
         hmm_dir = os.path.join(self.output_dir, HMM_SUBDIR, db_name)
         filesnpaths.gen_output_directory(hmm_dir, run=self.run, delete_if_exists=True, dont_warn=True)
 
-        models_no_acc = [m['name'] for m in models if not m['acc']]
+        models_no_acc = [m['name'] for m in models if not m['acc'] or m['acc'] == '-']
         if models_no_acc:
             self.run.warning(
-                f"{len(models_no_acc)} model(s) in '{db_name}' have no ACC line in the HMM profile: "
+                f"{len(models_no_acc)} model(s) in '{db_name}' have missing or placeholder HMM accessions: "
                 f"{', '.join(models_no_acc)}. Anvi'o will use the model name as the accession for these models."
             )
+
+        for model in models:
+            raw_acc = model['acc'] if model['acc'] and model['acc'] != '-' else model['name']
+            model['acc'] = _normalize_hmm_acc(raw_acc)
+            if not model['acc']:
+                self.progress.end()
+                raise ConfigError(f"Model '{model['name']}' has an empty accession after removing its HMM file extension.")
 
         self.progress.update("Writing genes.txt...")
         with open(os.path.join(hmm_dir, 'genes.txt'), 'w') as f:
             f.write('gene\taccession\thmmsource\n')
             for m in models:
-                raw_acc = m['acc'] if m['acc'] else m['name']
-                acc = _normalize_hmm_acc(raw_acc)
-                f.write(f"{m['name']}\t{acc}\tuser-provided\n")
+                f.write(f"{m['name']}\t{m['acc']}\tuser-provided\n")
 
         self.progress.update("Writing metadata files...")
         with open(os.path.join(hmm_dir, 'kind.txt'), 'w') as f:
@@ -771,14 +765,7 @@ class UserAnnotationDBSetup:
 
         self.progress.update("Copying and compressing HMM file...")
         hmm_gz_path = os.path.join(hmm_dir, 'genes.hmm.gz')
-        if models_no_acc:
-            self._copy_hmm_inject_acc(hmm_path, hmm_gz_path, models_no_acc)
-        elif hmm_path.lower().endswith('.gz'):
-            shutil.copy2(hmm_path, hmm_gz_path)
-        else:
-            with open(hmm_path, 'rb') as f_in:
-                with gzip.open(hmm_gz_path, 'wb') as f_out:
-                    shutil.copyfileobj(f_in, f_out)
+        self._copy_hmm_with_clean_accessions(hmm_path, hmm_gz_path, models)
 
         self.progress.end()
 
@@ -902,7 +889,7 @@ class UserAnnotationRunner:
     ==========
     args : argparse.Namespace
         Must contain: contigs_db, annotation_db_dir.
-        Optional: db_names (comma-separated list), num_threads,
+        Optional: db_names (comma-separated list), skip_companion, num_threads,
                   hmmer_program, evalue.
     """
 
@@ -916,6 +903,7 @@ class UserAnnotationRunner:
         self.contigs_db_path = A('contigs_db')
         self.annotation_db_dir = A('annotation_db_dir') or constants.default_user_annotation_data_dir
         self.database = A('database')
+        self.skip_companion = A('skip_companion') or False
         self.num_threads = A('num_threads') or 1
         self.force_overwrite = A('force_overwrite') or False
         self.hmmer_program = A('hmmer_program') or 'hmmscan'
@@ -973,6 +961,10 @@ class UserAnnotationRunner:
             selected = {n: manifest[n] for n in requested}
         else:
             selected = manifest
+
+        if self.skip_companion and not any(entry.get('type') == 'hmm' and entry.get('companion_diamond') for entry in selected.values()):
+            raise ConfigError("--skip-companion was requested, but none of the selected HMM databases has a companion. "
+                              "Remove --skip-companion or select a database that has a companion.")
 
         self._validate_custom_tc_databases(manifest)
 
@@ -1301,7 +1293,7 @@ class UserAnnotationRunner:
 
         # If a companion DIAMOND database was built at setup time, run it now.
         companion = entry.get('companion_diamond')
-        if companion:
+        if companion and not self.skip_companion:
             self.run.warning(None, header=f"COMPANION DIAMOND VALIDATION: {db_name}", lc="cyan")
             self.run_diamond_annotation(db_name, companion)
 
@@ -1419,8 +1411,8 @@ class UserAnnotationRunner:
           - populate the function field with the protein description from the FASTA header
 
         Schema stored per hit:
-          accession = auto-normalized ID  (e.g. gene name, stripped accession)
-          function  = '[DMND] <description or clean_id> [pident: X%, aln_len: Y aa, bitscore: Z]'
+          accession = database accession with version and isoform suffixes preserved
+          function  = FASTA description, or the accession when no description is available
 
         Only the best hit per query (lowest e-value) is kept.
         """
@@ -1475,6 +1467,10 @@ class UserAnnotationRunner:
 
             meta = id_mapping.get(sseqid, {})
             clean_id = meta.get('clean_id', _auto_normalize_id(sseqid))
+            # Legacy mappings may contain entry-name fragments or stripped versions.
+            prefix = sseqid.split('|', 1)[0].lower()
+            if prefix in ('sp', 'tr', 'ref', 'gb', 'emb', 'dbj', 'prf', 'pir', 'tpe', 'tpg', 'tpd') or re.match(r'^(?:[A-Z]{1,3}_?\d+|PF\d+|TIGR\d+)\.\d+$', sseqid):
+                clean_id = _auto_normalize_id(sseqid)
             description = meta.get('description', '')
 
             label = description if description else clean_id

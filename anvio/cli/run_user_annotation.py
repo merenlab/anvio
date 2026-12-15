@@ -58,6 +58,10 @@ def get_args():
                              "given to `anvi-setup-user-annotation-db`) to run. If omitted, all "
                              "databases in the annotation directory are used. Use 'all' to run "
                              "every database explicitly.")
+    groupB.add_argument('--skip-companion', default=False, action='store_true',
+                        help="Skip companion DIAMOND searches for the selected HMM databases. "
+                             "Standalone DIAMOND databases are still searched. Requires at least "
+                             "one selected HMM database with a companion.")
 
     groupC = parser.add_argument_group("PERFORMANCE")
     groupC.add_argument(*anvio.A('num-threads'), **anvio.K('num-threads'))
