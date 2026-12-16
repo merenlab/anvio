@@ -682,7 +682,9 @@ class PangenomeSource(StructureInputSource):
       - all members (default): every gene of every selected gene cluster becomes a protein.
       - representative (--select-representative): a single medoid-like representative gene is picked per
         gene cluster (see utils.get_representative_sequence_from_gene_cluster). The representative is a
-        real gene from the cluster, so it still resolves to a concrete (genome_name, gene_callers_id).
+        real gene from the cluster, so it still resolves to a concrete (genome_name, gene_callers_id). It
+        is a gene with a clean amino acid sequence whenever the cluster has one; if none of its genes is
+        clean, the unclean representative is skipped by the clean-gene check before modelling.
 
     On update, protein_ids are reconciled against the existing proteins table by the natural key
     (genome_name, gene_callers_id) -- which is populated in *both* modes -- so re-running or adding
