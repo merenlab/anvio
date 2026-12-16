@@ -78,6 +78,9 @@ rule anvi_run_trna_taxonomy:
         min_percent_identity=M.get_rule_param(
             "anvi_run_trna_taxonomy", "--min-percent-identity"
         ),
+        min_alignment_fraction=M.get_rule_param(
+            "anvi_run_trna_taxonomy", "--min-alignment-fraction"
+        ),
         max_num_target_sequences=M.get_rule_param(
             "anvi_run_trna_taxonomy", "--max-num-target-sequences"
         ),
@@ -94,7 +97,7 @@ rule anvi_run_trna_taxonomy:
             "TAXONOMY-HITS.txt",
         ),
     shell:
-        "anvi-run-trna-taxonomy -c {params.contigs_db} {params.min_percent_identity} {params.max_num_target_sequences} {params.write_buffer_size} --all-hits-output-file {params.all_hits_output_file} -T {threads} >> {log} 2>&1"
+        "anvi-run-trna-taxonomy -c {params.contigs_db} {params.min_percent_identity} {params.min_alignment_fraction} {params.max_num_target_sequences} {params.write_buffer_size} --all-hits-output-file {params.all_hits_output_file} -T {threads} >> {log} 2>&1"
 
 
 rule anvi_tabulate_trnaseq:
