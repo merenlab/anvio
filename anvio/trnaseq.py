@@ -7690,9 +7690,9 @@ class ResultTabulator(object):
             if do_nonspec:
                 sample_mean_nonspec_covs = mean_nonspec_cov_dict[contig_name]
 
-            contig_spec_covs_dict = {sample_name: iter(covs) for sample_name, covs in spec_covs_dict[contig_name].items()}
+            contig_spec_covs_dict = spec_covs_dict[contig_name]
             if do_nonspec:
-                contig_nonspec_covs_dict = {sample_name: iter(covs) for sample_name, covs in nonspec_covs_dict[contig_name].items()}
+                contig_nonspec_covs_dict = nonspec_covs_dict[contig_name]
             sample_range = range(len(contig_spec_covs_dict))
             spec_contig_output_rows = []
             for sample_name, mean_spec_cov, rel_mean_cov, rel_discriminator_cov in zip(sample_names,
@@ -7762,11 +7762,13 @@ class ResultTabulator(object):
                     feature_ordinal_max_stop = ordinal_extremum
                     for ordinal_index, seq_index in enumerate(range(feature_start_in_seq, feature_stop_in_seq + 1)):
                         if seq_index >= 0:
-                            for sample_num, spec_cov_iter in enumerate(contig_spec_covs_dict.values()):
-                                tabulated_contig_spec_covs[sample_num].append(next(spec_cov_iter))
+                            for sample_num, spec_covs in enumerate(contig_spec_covs_dict.values()):
+                                tabulated_contig_spec_covs[sample_num].append(spec_covs[seq_index])
                             if do_nonspec:
-                                for sample_num, nonspec_cov_iter in enumerate(contig_nonspec_covs_dict.values()):
-                                    tabulated_contig_nonspec_covs[sample_num].append(next(nonspec_cov_iter))
+                                for sample_num, nonspec_covs in enumerate(
+                                    contig_nonspec_covs_dict.values()):
+                                    tabulated_contig_nonspec_covs[sample_num].append(
+                                        nonspec_covs[seq_index])
                             rank = feature_ordinal_start + ordinal_index
                             feature_coord_map[seq_index] = (reverse_ordinal_dict[rank], rank)
                         else:
