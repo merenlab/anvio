@@ -36,9 +36,13 @@ anvi-run-user-annotation -c "$output_dir/CONTIGS.db" \
 python - "$output_dir/CONTIGS.db" <<'PY'
 import sys
 from anvio.dbops import ContigsDatabase
+import anvio.tables as t
 database = ContigsDatabase(sys.argv[1])
 try:
     assert {'MiniHMM_HMM', 'MiniFASTA_DIAMOND'} <= set(database.meta['gene_function_sources'])
+    functions = database.db.get_table_as_dict(t.gene_function_calls_table_name)
+    assert {'MiniHMM_HMM', 'MiniFASTA_DIAMOND'} <= {hit['source'] for hit in functions.values()}
+    assert database.db.get_row_counts_from_table(t.hmm_hits_table_name) == 0
 finally:
     database.disconnect()
 PY
