@@ -7,7 +7,6 @@ protein FASTA files.
 ```
 <annotation_db_dir>/
 ├── manifest.json          # database registry consumed by anvi-run-user-annotation
-├── logs/                  # DIAMOND blastp log files written during anvi-run-user-annotation
 ├── hmm/
 │   └── <db_name>/         # standard anvi'o HMM source directory per HMM database
 │       ├── genes.hmm.gz
@@ -36,7 +35,7 @@ protein FASTA files.
     "noise_cutoff_terms": "--cut_tc",
     "added_on": "2026-05-20",
     "companion_diamond": {
-      "type": "diamond",
+      "type": "fasta",
       "path_format": "relative",
       "source_path": "/original/path/to/sequences.faa",
       "dmnd_path": "diamond/MyHMMs.dmnd",
@@ -45,7 +44,7 @@ protein FASTA files.
     }
   },
   "MyProteins": {
-    "type": "diamond",
+    "type": "fasta",
     "path_format": "relative",
     "source_path": "/original/path/to/proteins.faa",
     "dmnd_path": "diamond/MyProteins.dmnd",
@@ -78,3 +77,7 @@ clean accession, with numeric version suffixes preserved; the original HMM model
 ## Consumed by
 
 %(anvi-run-user-annotation)s
+
+New manifests describe input types as `hmm` or `fasta`. Legacy `diamond` entries are
+accepted as FASTA sources. DIAMOND logs are stored in temporary directories, rather than
+inside this directory; successful runs remove them unless `--debug` is requested.

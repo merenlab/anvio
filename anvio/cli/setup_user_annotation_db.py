@@ -53,7 +53,7 @@ def get_args():
                              ".fas) are both accepted. Lines starting with '#' are treated as comments.")
 
     groupB = parser.add_argument_group("OUTPUT", "Where to store the prepared databases.")
-    groupB.add_argument(*anvio.A('output-dir'), **anvio.K('output-dir', {
+    groupB.add_argument(*anvio.A('annotation-db-dir'), **anvio.K('annotation-db-dir', {
         'required': False,
         'default': constants.default_user_annotation_data_dir,
         'help': "Directory where prepared databases will be stored. "
@@ -62,6 +62,8 @@ def get_args():
 
     groupC = parser.add_argument_group("OPTIONS")
     groupC.add_argument(*anvio.A('num-threads'), **anvio.K('num-threads'))
+    groupC.add_argument(*anvio.A('min-e-value'), **anvio.K('min-e-value', {
+        'help': "Fallback E-value for HMM models without TC/GA/NC cutoffs. Default: %(default)g."}))
     groupC.add_argument(*anvio.A('reset'), **anvio.K('reset',
                         {'help': "Remove the existing output directory and start fresh. Use with caution: "
                                  "all previously prepared databases in the directory will be lost. "

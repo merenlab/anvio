@@ -45,11 +45,14 @@ def get_args():
 
     groupA = parser.add_argument_group("REQUIRED", "The contigs database and the prepared annotation databases.")
     groupA.add_argument(*anvio.A('contigs-db'), **anvio.K('contigs-db'))
-    groupA.add_argument('--annotation-db-dir', metavar='DIR',
-                        default=constants.default_user_annotation_data_dir,
-                        help="Path to the directory created by `anvi-setup-user-annotation-db`. "
-                             "It must contain a manifest.json file that lists the prepared databases. "
-                             "Default: %(default)s")
+    groupA.add_argument(*anvio.A('annotation-db-dir'), **anvio.K('annotation-db-dir', {
+        'default': constants.default_user_annotation_data_dir,
+        'help': "Directory prepared by anvi-setup-user-annotation-db. Default: %(default)s"}))
+    groupA.add_argument(*anvio.A('min-e-value'), **anvio.K('min-e-value', {
+        'default': SUPPRESS,
+        'help': f"E-value for DIAMOND and HMM fallback searches. Embedded TC/GA/NC cutoffs are preserved. "
+                f"When omitted, DIAMOND uses {anvio.K('min-e-value')['default']:g} and HMM sources retain their setup fallback."}))
+
 
     groupB = parser.add_argument_group("DATABASE SELECTION",
                                        "By default all databases in the annotation directory are used. "
@@ -66,22 +69,19 @@ def get_args():
 
     groupC = parser.add_argument_group("PERFORMANCE")
     groupC.add_argument(*anvio.A('num-threads'), **anvio.K('num-threads'))
-    groupC.add_argument(*anvio.A('hmmer-program'), **anvio.K('hmmer-program'))
 
     groupChmm = parser.add_argument_group("HMM OPTIONS", "Applies only to HMM-based databases.")
+    groupChmm.add_argument(*anvio.A('hmmer-program'), **anvio.K('hmmer-program'))
     groupChmm.add_argument('--cut-tc', default=None, metavar='FILE',
                            help="Path to custom trusted cutoffs: database<TAB>model<TAB>seq_tc[<TAB>dom_tc] "
-                                "or database<TAB>model: seq_tc[ dom_tc]. The database column is required. "
+                                "The database column is required; colon syntax is not supported. "
                                 "Domain cutoff defaults to sequence cutoff. Unknown databases and models "
                                 "produce warnings. Other models keep their embedded cutoffs or evalue fallback.")
 
 
     groupD = parser.add_argument_group("DIAMOND OPTIONS", "Applies only to DIAMOND-based databases.")
-    groupD.add_argument('--evalue', default=SUPPRESS, type=float, metavar='FLOAT',
-                        help="E-value cutoff for DIAMOND blastp searches. "
-                             "Default inherits the anvi'o standard: 1e-15. "
-                             "For HMM-based databases the threshold is set at setup time from the "
-                             "profile annotations (TC/GA/NC) and cannot be changed here.")
+    groupD.add_argument('--max-target-seqs', default=SUPPRESS, type=int, metavar='INT',
+                        help="Maximum number of target sequences DIAMOND reports per query gene. Default: 1. Use 0 for all targets.")
     groupD.add_argument('--min-pident', default=None, type=float, metavar='FLOAT',
                         help="Minimum percent identity for DIAMOND hits (0–100). Hits below this "
                              "threshold are discarded before being stored in the gene_functions "

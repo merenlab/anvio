@@ -66,8 +66,8 @@ normalized ID is used instead. The source suffix (`_HMM` or `_DIAMOND`) identifi
 method. `--qcov` filters DIAMOND hits by query coverage.
 
 Malformed DIAMOND rows, non-finite scores, invalid identifiers, and invalid alignment lengths
-raise a configuration error before results are stored. Blank lines are ignored. When E-values
-are equal (including values reported as zero), the highest bit score wins.
+raise a configuration error before results are stored. Blank lines are ignored. Every alignment reported by DIAMOND is imported without an additional best-hit filter,
+including multiple targets per query and multiple HSPs when requested.
 
 Accession cleanup for HMM sources happens at setup time in the copied profile, before HMMER
 runs. Both prepared metadata and HMM headers carry the same accession. There is no SQL or
@@ -79,7 +79,7 @@ fragment or remove its version. Previously stored annotations require `--force-o
 
 Per-model cutoff annotations (TC, GA, NC) embedded in HMM profiles are used **automatically** —
 no flag is required. Each model is assigned to the best available cutoff group (TC > GA > NC >
-evalue fallback `-E 1e-15`). When all models share the same type, a single search is run. When
+E-value fallback chosen at setup). When all models share the same type, a single search is run. When
 types are mixed, the program splits models into homogeneous groups, runs each with its optimal
 flag, then merges all hits under the single `{name}_HMM` source. This is fully transparent.
 
@@ -93,26 +93,22 @@ flag, then merges all hits under the single `{name}_HMM` source. This is fully t
 ### Custom trusted cutoffs (`--cut-tc`)
 
 Override TC values for specific models without changing the rest of the database.
-The first column **must** name the database from `manifest.json`. Global overrides without
-a database column are no longer supported. Use either format (with actual tabs):
+The first column **must** name the database from `manifest.json`. Use a tab-delimited file
+with three or four columns. Global overrides and colon syntax are not supported.
+An optional header and comment lines beginning with `#` are accepted:
 
 {{ codestart }}
-# database<TAB>model<TAB>seq_tc[<TAB>dom_tc]
-HydDB	[NiFe]	34.5
+database	model	seq_tc	dom_tc
+HydDB	[NiFe]	34.5	34.5
 HydDB	[Fe]	54.4	54.4
-
-# database<TAB>model: seq_tc[ dom_tc]
-HydDB	[FeFe]: 15.9
+HydDB	[FeFe]	15.9
 {{ codestop }}
 
-Blank lines and comments starting with `#` are accepted. Malformed rows, duplicate models
-within a database, and non-finite cutoff values raise an error with the affected row.
-Unknown database names produce one warning; unknown models produce a warning only for
-the database named in that row. Overrides for known databases outside `--database` selection
-are left unused without warnings.
-
-Custom cutoff values retain their floating-point precision when written into extracted HMM
-headers; they are not rounded to two decimal places.
+The fourth column defaults to the third when omitted. Malformed rows, duplicate models
+within a database, and non-finite cutoff values raise an error. Unknown database names
+produce one warning; unknown models produce a warning for their named database. Overrides
+for known databases outside `--database` selection are left unused without warnings.
+Custom cutoff values retain their floating-point precision in extracted HMM headers.
 
 **seq_tc vs dom_tc** — HMMER3 `--cut_tc` applies two per-model thresholds:
 
@@ -121,11 +117,11 @@ headers; they are not rounded to two decimal places.
 | `seq_tc` | whole protein | full-sequence score must reach this value |
 | `dom_tc` | individual domain | at least one domain hit within that protein must reach this value |
 
-Both must pass for a hit to be reported. When you supply a single value (e.g. `HydDB<TAB>[FeFe]: 15.9`),
+Both must pass for a hit to be reported. When you supply a single value (e.g. `HydDB<TAB>[FeFe]<TAB>15.9`),
 `dom_tc` inherits the same value. Supply two values when your reference lists them separately:
 
 ```
-HydDB	[FeFe]: 15.9 15.9
+HydDB	[FeFe]	15.9	15.9
 HydDB	ModelA	25.0	22.5
 ```
 
@@ -197,18 +193,21 @@ anvi-run-user-annotation --contigs-db CONTIGS.db \
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--evalue` | `1e-15` (anvio standard) | E-value cutoff for blastp. |
+| `--min-e-value` / `-e` | Shared anvi'o default for FASTA; prepared fallback for HMM | E-value cutoff for DIAMOND and HMM fallback searches; embedded TC/GA/NC remain unchanged. |
+| `--max-target-seqs` | `1` | Number of target sequences DIAMOND reports per query; `0` reports all targets. Every output alignment is stored. |
 | `--min-pident` | none | Minimum percent identity (0–100). Hits below this threshold are discarded. |
 | `--qcov` | none | Minimum query coverage (0–100%%). Hits where the aligned region covers less than this fraction of the query sequence are discarded. |
-| `--max-hsps` | DIAMOND default | Maximum number of HSPs per target per query. |
+| `--max-hsps` | DIAMOND default | Maximum HSPs per target/query pair; `0` reports all alternative HSPs. |
 | `--diamond-sensitivity` | DIAMOND default | Sensitivity mode: `fast`, `mid-sensitive`, `sensitive`, `very-sensitive`, `ultra-sensitive`. |
 
-All DIAMOND flags are independent and can be combined freely. For HMM-based databases the
-threshold is fixed at setup time from the profile annotations and cannot be changed here.
+An explicit `--min-e-value` applies to DIAMOND searches and to HMM models using an E-value
+fallback. When omitted, FASTA searches use the shared anvi'o default and HMM sources retain
+the threshold saved during setup. Embedded TC/GA/NC cutoffs always take priority.
 
 E-values must be finite and greater than zero; percent identity and query coverage must be
-finite and between 0 and 100. Thread counts and `--max-hsps` must be positive integers.
-Explicit DIAMOND options require a selected DIAMOND source (including an enabled companion).
+finite and between 0 and 100. Thread counts must be positive integers. `--max-target-seqs` and `--max-hsps` must be
+nonnegative integers; zero requests all targets or HSPs, respectively.
+DIAMOND-specific options require a selected DIAMOND source (including an enabled companion).
 Likewise, `--hmmer-program` requires a selected HMM source. Inapplicable options and an empty
 `--database` selection raise an error instead of being silently ignored.
 
@@ -231,11 +230,15 @@ anvi-export-functions --contigs-db CONTIGS.db --annotation-sources MyHMMs_HMM,My
 ## Notes
 
 * `--annotation-db-dir` defaults to the anvio standard user-annotation data directory. Use
-  `--output-dir` / `--annotation-db-dir` consistently between setup and run if you use a custom
-  path.
+  `--annotation-db-dir` consistently between setup and run if you use a custom path.
 * Prepared paths are relative to the annotation directory. Move or share the whole directory
   and pass its new location with `--annotation-db-dir`. Keep its internal layout unchanged.
   Legacy manifests using the standard `hmm/` and `diamond/` layout are also resolved at the
   new location. Original input paths are retained only as provenance.
-* DIAMOND blastp logs are written to `<annotation-db-dir>/logs/` for post-run inspection.
-* DIAMOND searches use `--max-target-seqs 1` to keep only the single best hit per gene.
+* DIAMOND logs and intermediate search files are written to a temporary directory, removed
+  after success. Failed runs and `--debug` retain the directory and print its location.
+* `--max-target-seqs` defaults to 1. Increasing it preserves all reported targets; increasing
+  `--max-hsps` also preserves alternative alignments for the same target. Some anvi'o views
+  display only the best annotation even when multiple rows are stored.
+* Use `--min-e-value` instead of the former `--evalue`. The old option and colon cutoff
+  syntax are no longer accepted. Legacy manifest entries with type `diamond` remain readable.

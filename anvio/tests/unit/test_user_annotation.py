@@ -77,8 +77,10 @@ def _silent_progress():
 
 
 def _setup_args(**kwargs):
-    defaults = dict(input_tsv=None, output_dir=None, num_threads=1,
+    defaults = dict(input_tsv=None, annotation_db_dir=None, num_threads=1,
                     reset=False, list=False, remove=None)
+    if 'output_dir' in kwargs:
+        kwargs['annotation_db_dir'] = kwargs.pop('output_dir')
     defaults.update(kwargs)
     return argparse.Namespace(**defaults)
 
@@ -86,7 +88,9 @@ def _setup_args(**kwargs):
 def _runner_args(**kwargs):
     defaults = dict(contigs_db=None, annotation_db_dir=None, database=None,
                     num_threads=1, just_do_it=False, hmmer_program='hmmscan',
-                    evalue=None, min_pident=None, diamond_sensitivity=None)
+                    min_e_value=None, min_pident=None, diamond_sensitivity=None)
+    if 'evalue' in kwargs:
+        kwargs['min_e_value'] = kwargs.pop('evalue')
     defaults.update(kwargs)
     return argparse.Namespace(**defaults)
 
@@ -133,7 +137,7 @@ class TestParseInputTSV(unittest.TestCase):
         tsv = _make_tsv(os.path.join(self.tmp, 't.tsv'),
                         [('MyHMM', F_HMM_ALL_TC)])
         s = self._setup(tsv)
-        entries = s.parse_input_tsv()
+        entries = s._load_sources()
         self.assertIn('MyHMM', entries)
         self.assertEqual(entries['MyHMM']['companion_fasta'], None)
 
@@ -141,7 +145,7 @@ class TestParseInputTSV(unittest.TestCase):
         tsv = _make_tsv(os.path.join(self.tmp, 't.tsv'),
                         [('MyHMM', F_HMM_ALL_TC, F_VALID_FAA)])
         s = self._setup(tsv)
-        entries = s.parse_input_tsv()
+        entries = s._load_sources()
         self.assertIsNotNone(entries['MyHMM']['companion_fasta'])
         self.assertTrue(entries['MyHMM']['companion_fasta'].endswith('valid.faa'))
 
@@ -151,7 +155,7 @@ class TestParseInputTSV(unittest.TestCase):
             f.write('name\tpath\n')
             f.write(f'MyHMM\t{F_HMM_ALL_TC}\n')
         s = self._setup(tsv)
-        entries = s.parse_input_tsv()
+        entries = s._load_sources()
         self.assertNotIn('name', entries)
         self.assertIn('MyHMM', entries)
 
@@ -161,7 +165,7 @@ class TestParseInputTSV(unittest.TestCase):
             f.write('# this is a comment\n')
             f.write(f'MyHMM\t{F_HMM_ALL_TC}\n')
         s = self._setup(tsv)
-        entries = s.parse_input_tsv()
+        entries = s._load_sources()
         self.assertEqual(len(entries), 1)
 
     def test_duplicate_names_raise(self):
@@ -169,14 +173,14 @@ class TestParseInputTSV(unittest.TestCase):
                         [('MyHMM', F_HMM_ALL_TC), ('MyHMM', F_HMM_ALL_GA)])
         s = self._setup(tsv)
         with self.assertRaises(ConfigError):
-            s.parse_input_tsv()
+            s._load_sources()
 
     def test_empty_file_raises(self):
         tsv = os.path.join(self.tmp, 'empty.tsv')
         open(tsv, 'w').close()
         s = self._setup(tsv)
         with self.assertRaises(ConfigError):
-            s.parse_input_tsv()
+            s._load_sources()
 
     def test_line_with_fewer_than_two_fields_raises(self):
         tsv = os.path.join(self.tmp, 't.tsv')
@@ -184,14 +188,14 @@ class TestParseInputTSV(unittest.TestCase):
             f.write('OnlyOneName\n')
         s = self._setup(tsv)
         with self.assertRaises(ConfigError):
-            s.parse_input_tsv()
+            s._load_sources()
 
     def test_windows_line_endings_handled(self):
         tsv = os.path.join(self.tmp, 't.tsv')
         with open(tsv, 'wb') as f:
             f.write(f'MyHMM\t{F_HMM_ALL_TC}\r\n'.encode())
         s = self._setup(tsv)
-        entries = s.parse_input_tsv()
+        entries = s._load_sources()
         self.assertIn('MyHMM', entries)
 
     def test_nonexistent_path_raises(self):
@@ -200,13 +204,13 @@ class TestParseInputTSV(unittest.TestCase):
             f.write('MyHMM\t/does/not/exist.hmm\n')
         s = self._setup(tsv)
         with self.assertRaises(Exception):
-            s.parse_input_tsv()
+            s._load_sources()
 
     def test_multiple_entries_parsed(self):
         tsv = _make_tsv(os.path.join(self.tmp, 't.tsv'),
                         [('HMM1', F_HMM_ALL_TC), ('HMM2', F_HMM_ALL_GA)])
         s = self._setup(tsv)
-        entries = s.parse_input_tsv()
+        entries = s._load_sources()
         self.assertEqual(len(entries), 2)
         self.assertIn('HMM1', entries)
         self.assertIn('HMM2', entries)
@@ -231,7 +235,7 @@ class TestSniffFileType(unittest.TestCase):
         self.assertEqual(self.s._sniff_file_type(F_HMM_ALL_TC), 'hmm')
 
     def test_fasta_file_detected(self):
-        self.assertEqual(self.s._sniff_file_type(F_VALID_FAA), 'diamond')
+        self.assertEqual(self.s._sniff_file_type(F_VALID_FAA), 'fasta')
 
     def test_unknown_content_returns_none(self):
         path = os.path.join(self.tmp, 'garbage.txt')
@@ -249,7 +253,7 @@ class TestSniffFileType(unittest.TestCase):
         path = os.path.join(self.tmp, 'spaced.faa')
         with open(path, 'w') as f:
             f.write('  >seq1\nMKTLLL\n')
-        self.assertEqual(self.s._sniff_file_type(path), 'diamond')
+        self.assertEqual(self.s._sniff_file_type(path), 'fasta')
 
 
 # ===========================================================================
@@ -271,7 +275,7 @@ class TestValidateAndDetectDbType(unittest.TestCase):
         self.assertEqual(self.s.validate_and_detect_db_type(F_HMM_ALL_TC), 'hmm')
 
     def test_fasta_extension_fasta_content_ok(self):
-        self.assertEqual(self.s.validate_and_detect_db_type(F_VALID_FAA), 'diamond')
+        self.assertEqual(self.s.validate_and_detect_db_type(F_VALID_FAA), 'fasta')
 
     def test_fasta_in_hmm_extension_raises(self):
         with self.assertRaises(ConfigError):
@@ -291,7 +295,7 @@ class TestValidateAndDetectDbType(unittest.TestCase):
         path = os.path.join(self.tmp, 'noext')
         with open(path, 'w') as f:
             f.write('>seq1\nMKTLLL\n')
-        self.assertEqual(self.s.validate_and_detect_db_type(path), 'diamond')
+        self.assertEqual(self.s.validate_and_detect_db_type(path), 'fasta')
 
     def test_unrecognised_extension_unrecognised_content_raises(self):
         path = os.path.join(self.tmp, 'mystery.xyz')
@@ -537,6 +541,8 @@ class TestParseDiamondTabularOutput(unittest.TestCase):
         r.just_do_it = False
         r.hmmer_program = 'hmmscan'
         r.evalue = None
+        r.max_target_seqs = 1
+        r.hmm_evalue_override = None
         r.min_pident = None
         r.diamond_sensitivity = None
         return r
@@ -546,12 +552,12 @@ class TestParseDiamondTabularOutput(unittest.TestCase):
         gene_ids = {v['gene_callers_id'] for v in result.values()}
         self.assertEqual(gene_ids, {10, 20})
 
-    def test_best_hit_kept_for_duplicate_query(self):
+    def test_all_reported_targets_are_kept_for_duplicate_query(self):
         # gene 10 appears twice: evalue 1e-50 (target_A) and 1e-20 (target_C)
         # best = lowest evalue = 1e-50 → target_A
         result = self.runner.parse_diamond_tabular_output(F_DIAMOND_TABULAR, 'TestDB')
-        hits = {v['gene_callers_id']: v for v in result.values()}
-        self.assertEqual(hits[10]['accession'], 'target_A')
+        hits = {v['gene_callers_id']: v for v in reversed(list(result.values()))}
+        self.assertEqual({v['accession'] for v in result.values() if v['gene_callers_id'] == 10}, {'target_A', 'target_C'})
 
     def test_source_name_has_diamond_suffix(self):
         result = self.runner.parse_diamond_tabular_output(F_DIAMOND_TABULAR, 'TestDB')
@@ -560,21 +566,21 @@ class TestParseDiamondTabularOutput(unittest.TestCase):
 
     def test_function_uses_normalized_id_without_description(self):
         result = self.runner.parse_diamond_tabular_output(F_DIAMOND_TABULAR, 'TestDB')
-        hits = {v['gene_callers_id']: v for v in result.values()}
+        hits = {v['gene_callers_id']: v for v in reversed(list(result.values()))}
         self.assertEqual(hits[10]['function'], 'target_A')
 
 
     def test_function_uses_mapping_description(self):
         mapping = {'target_A': {'clean_id': 'ProteinA', 'description': 'Reference protein A'}}
         result = self.runner.parse_diamond_tabular_output(F_DIAMOND_TABULAR, 'TestDB', mapping)
-        hits = {v['gene_callers_id']: v for v in result.values()}
+        hits = {v['gene_callers_id']: v for v in reversed(list(result.values()))}
         self.assertEqual(hits[10]['accession'], 'ProteinA')
         self.assertEqual(hits[10]['function'], 'Reference protein A')
 
 
     def test_evalue_stored(self):
         result = self.runner.parse_diamond_tabular_output(F_DIAMOND_TABULAR, 'TestDB')
-        hits = {v['gene_callers_id']: v for v in result.values()}
+        hits = {v['gene_callers_id']: v for v in reversed(list(result.values()))}
         self.assertAlmostEqual(hits[10]['e_value'], 1e-50)
 
     def test_non_integer_query_id_rejected(self):
@@ -739,6 +745,8 @@ class TestRunnerDatabaseSelection(unittest.TestCase):
         r.just_do_it = False
         r.hmmer_program = 'hmmscan'
         r.evalue = None
+        r.max_target_seqs = 1
+        r.hmm_evalue_override = None
         r.min_pident = None
         r.diamond_sensitivity = None
         return r
@@ -866,7 +874,7 @@ class TestSetupDiamondSource(unittest.TestCase):
 
     def test_entry_type_is_diamond(self):
         entry = self.s.setup_diamond_source('TestFAA', F_VALID_FAA)
-        self.assertEqual(entry['type'], 'diamond')
+        self.assertEqual(entry['type'], 'fasta')
 
     def test_num_sequences_counted(self):
         entry = self.s.setup_diamond_source('TestFAA', F_VALID_FAA)
@@ -890,7 +898,9 @@ class TestUserAnnotationRegressions(unittest.TestCase):
         self.runner.num_threads = 1
         self.runner.hmmer_program = 'hmmscan'
         self.runner.skip_companion = False
-        self.runner.evalue = 1e-15
+        self.runner.evalue = anvio.K('min-e-value')['default']
+        self.runner.max_target_seqs = 1
+        self.runner.hmm_evalue_override = None
         self.runner.min_pident = None
         self.runner.qcov = None
         self.runner.max_hsps = None
@@ -903,7 +913,7 @@ class TestUserAnnotationRegressions(unittest.TestCase):
             with self.subTest(name=name):
                 _make_tsv(self.tsv, [(name, F_VALID_FAA)])
                 with self.assertRaises(ConfigError):
-                    self.setup.parse_input_tsv()
+                    self.setup._load_sources()
 
 
     def test_nucleotide_fasta_rejected_with_any_extension(self):
@@ -1052,11 +1062,15 @@ class TestUserAnnotationRegressions(unittest.TestCase):
 
 
     def test_trusted_cutoff_database_column_required(self):
-        for line in ('Model\t25', 'Model: 25', 'DB\tModel\tnan', 'DB\tModel\tinf', 'DB\tModel\tbad'):
+        path = os.path.join(self.tmp.name, 'cutoffs.tsv')
+        for line in ('Model\t25', 'Model: 25', 'DB\tModel\tnan', 'DB\tModel\tinf', 'DB\tModel\tbad', 'DB\t[FeFe]: 15.9'):
+            with open(path, 'w') as f:
+                f.write(line + '\n')
             with self.subTest(line=line), self.assertRaises(ConfigError):
-                self.runner._parse_tc_line(line)
-        self.assertEqual(self.runner._parse_tc_line('DB\tModel\t25\t22'), ('DB', 'Model', 25.0, 22.0))
-        self.assertEqual(self.runner._parse_tc_line('DB\t[FeFe]: 15.9'), ('DB', '[FeFe]', 15.9, 15.9))
+                self.runner._parse_custom_tc_tsv(path)
+        with open(path, 'w') as f:
+            f.write('DB\tModel\t25\t22\n')
+        self.assertEqual(self.runner._parse_custom_tc_tsv(path), {'DB': {'Model': (25.0, 22.0)}})
 
 
     def test_malformed_cutoff_file_reports_row(self):
@@ -1314,7 +1328,7 @@ class TestUserAnnotationDesign(unittest.TestCase):
              mock.patch.object(runner, '_store_functions'), \
              mock.patch.object(runner, 'run_diamond_annotation') as diamond:
             runner.process()
-            diamond.assert_called_once_with('Proteins', {'type': 'diamond', 'dmnd_path': '/standalone.dmnd'})
+            diamond.assert_called_once_with('Proteins', {'type': 'fasta', 'dmnd_path': '/standalone.dmnd'})
 
 
     def test_skip_companion_requires_a_selected_companion(self):
@@ -1386,7 +1400,7 @@ class TestResidualAnnotationBugs(unittest.TestCase):
     def test_invalid_search_parameters_fail_before_searching(self):
         cases = [('evalue', 0), ('evalue', -1), ('evalue', float('nan')),
                  ('min_pident', -1), ('min_pident', 101), ('qcov', float('inf')),
-                 ('qcov', -1), ('max_hsps', 0), ('max_hsps', -1), ('hmmer_program', 'not-hmmer')]
+                 ('qcov', -1), ('max_hsps', -1), ('max_target_seqs', -1), ('hmmer_program', 'not-hmmer')]
         for name, value in cases:
             with self.subTest(name=name, value=value), self.assertRaises(ConfigError):
                 self._runner(**{name: value})
@@ -1401,7 +1415,7 @@ class TestResidualAnnotationBugs(unittest.TestCase):
     def test_search_options_cannot_be_silently_ignored(self):
         _make_manifest(self.out, {'Models': {'type': 'hmm', 'hmm_dir': 'hmm/Models'},
                                   'Proteins': {'type': 'diamond', 'dmnd_path': 'diamond/Proteins.dmnd'}})
-        for flag, value in (('evalue', 1e-10), ('min_pident', 0), ('qcov', 50), ('max_hsps', 1), ('diamond_sensitivity', 'fast')):
+        for flag, value in (('min_pident', 0), ('qcov', 50), ('max_hsps', 1), ('diamond_sensitivity', 'fast')):
             with self.subTest(flag=flag), self.assertRaisesRegex(ConfigError, 'none is selected'):
                 self._runner(database='Models', **{flag: value}).process()
         with self.assertRaisesRegex(ConfigError, 'no HMM database'):
@@ -1417,11 +1431,11 @@ class TestResidualAnnotationBugs(unittest.TestCase):
     def test_tsv_extra_columns_are_rejected_and_header_names_can_be_database_names(self):
         _make_tsv(self.tsv, [('Models', F_HMM_ALL_TC, '', 'ignored')])
         with self.assertRaisesRegex(ConfigError, '2 or 3'):
-            self.setup.parse_input_tsv()
+            self.setup._load_sources()
         for name in ('name', 'db_name', 'database'):
             with self.subTest(name=name):
                 _make_tsv(self.tsv, [(name, F_HMM_ALL_TC)])
-                self.assertIn(name, self.setup.parse_input_tsv())
+                self.assertIn(name, self.setup._load_sources())
 
 
     def test_truncated_hmm_model_is_not_silently_dropped(self):
@@ -1505,13 +1519,13 @@ class TestResidualAnnotationBugs(unittest.TestCase):
                     self._runner().parse_diamond_tabular_output(path, 'Proteins')
 
 
-    def test_diamond_zero_evalue_ties_use_bitscore(self):
+    def test_diamond_ties_preserve_all_reported_alignments(self):
         path = os.path.join(self.tmp.name, 'results.tsv')
         with open(path, 'w') as f:
             f.write('\n1\tweaker\t95\t50\t0\t0\t1\t50\t1\t50\t0\t100\n'
                     '1\tstronger\t95\t50\t0\t0\t1\t50\t1\t50\t0\t200\n')
         hits = self._runner().parse_diamond_tabular_output(path, 'Proteins')
-        self.assertEqual(hits[0]['accession'], 'stronger')
+        self.assertEqual([v['accession'] for v in hits.values()], ['weaker', 'stronger'])
 
 
     def test_cli_metadata_matches_registered_artifacts(self):
@@ -1573,6 +1587,90 @@ class TestResidualAnnotationBugs(unittest.TestCase):
                     store.assert_not_called()
                     self.assertIsNone(runner.run.log_file_path)
                     self.assertIsNone(runner.progress.pid)
+
+
+class TestDeveloperAnnotationChanges(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.out = os.path.join(self.tmp.name, 'annotations')
+        self.tsv = _make_tsv(os.path.join(self.tmp.name, 'sources.tsv'), [('Models', F_HMM_ALL_TC)])
+        _make_manifest(self.out, {})
+
+
+    def _runner(self, **kwargs):
+        args = _runner_args(contigs_db='/unused.db', annotation_db_dir=self.out, **kwargs)
+        with mock.patch('anvio.user_annotation.utils.is_contigs_db'):
+            return UserAnnotationRunner(args, run=_silent_run(), progress=_silent_progress())
+
+
+    def test_defaults_follow_shared_anvio_evalue(self):
+        with mock.patch.dict(anvio.D['min-e-value'][1], {'default': 1e-8}):
+            setup = _make_setup_instance(self.out, self.tsv)
+            self.assertEqual(setup.min_e_value, 1e-8)
+            self.assertEqual(self._runner().evalue, 1e-8)
+            models = setup.parse_hmm_models(F_HMM_NO_CUTOFFS)
+            self.assertEqual(setup.determine_noise_cutoff(models, 'Models')[0], '-E 1e-08')
+
+
+    def test_explicit_run_evalue_changes_only_hmm_fallback(self):
+        runner = self._runner(min_e_value=1e-9)
+        for before, after in (('-E 1e-05', '-E 1e-09'), ('--cut_tc', '--cut_tc'), ('--cut_ga', '--cut_ga')):
+            sources = {'Models': {'noise_cutoff_terms': before}}
+            with self.subTest(before=before), \
+                 mock.patch('anvio.user_annotation.utils.get_HMM_sources_dictionary', return_value=sources), \
+                 mock.patch('anvio.user_annotation.UserAnnotationHMMHits') as collector:
+                collector.return_value.functions_dict = {}
+                runner._run_hmm_annotation_single_cutoff('Models_HMM', '/unused')
+                self.assertEqual(collector.return_value.populate_search_tables.call_args.args[0]['Models_HMM']['noise_cutoff_terms'], after)
+
+
+    def test_native_tsv_reader_handles_repeated_database_with_distinct_models(self):
+        path = os.path.join(self.tmp.name, 'cutoffs.tsv')
+        with open(path, 'w') as f:
+            f.write('# scopes\ndatabase\tmodel\tseq_tc\tdom_tc\nModels\tFirst\t0.004\t0.003\nModels\tSecond\t2\n')
+        self.assertEqual(self._runner()._parse_custom_tc_tsv(path), {'Models': {'First': (0.004, 0.003), 'Second': (2.0, 2.0)}})
+
+
+    def test_legacy_diamond_manifest_is_normalized_to_fasta(self):
+        _make_manifest(self.out, {'Proteins': {'type': 'diamond', 'dmnd_path': 'diamond/Proteins.dmnd'}})
+        self.assertEqual(self._runner().load_manifest()['Proteins']['type'], 'fasta')
+
+
+    def test_parser_keeps_every_hsp_reported_by_diamond(self):
+        path = os.path.join(self.tmp.name, 'hits.tsv')
+        with open(path, 'w') as f:
+            f.write('1\treference\t95\t40\t0\t0\t1\t40\t1\t40\t1e-20\t100\n'
+                    '1\treference\t90\t30\t0\t0\t41\t70\t60\t89\t1e-10\t60\n')
+        hits = self._runner().parse_diamond_tabular_output(path, 'Proteins')
+        self.assertEqual(len(hits), 2)
+        self.assertEqual([entry['e_value'] for entry in hits.values()], [1e-20, 1e-10])
+
+
+    def test_zero_target_and_hsp_limits_are_supported(self):
+        runner = self._runner(max_target_seqs=0, max_hsps=0)
+        self.assertEqual(runner.max_target_seqs, 0)
+        self.assertEqual(runner.max_hsps, 0)
+
+
+    def test_shared_directory_and_standard_evalue_flags(self):
+        from anvio.cli.run_user_annotation import get_args as run_args
+        from anvio.cli.setup_user_annotation_db import get_args as setup_args
+
+        with mock.patch('sys.argv', ['anvi-setup-user-annotation-db', '--annotation-db-dir', self.out, '-e', '1e-8']):
+            args = setup_args()
+            self.assertEqual(args.annotation_db_dir, self.out)
+            self.assertEqual(args.min_e_value, 1e-8)
+        with mock.patch('sys.argv', ['anvi-run-user-annotation', '-c', '/unused.db', '--annotation-db-dir', self.out, '-e', '1e-9']):
+            args = run_args()
+            self.assertEqual(args.annotation_db_dir, self.out)
+            self.assertEqual(args.min_e_value, 1e-9)
+
+
+    def test_setup_checks_writability_before_preparing_sources(self):
+        with mock.patch('anvio.user_annotation.filesnpaths.is_output_dir_writable', side_effect=FilesNPathsError('read only')):
+            with self.assertRaises(FilesNPathsError):
+                _make_setup_instance(self.out, self.tsv)
 
 
 if __name__ == '__main__':

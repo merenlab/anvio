@@ -98,7 +98,7 @@ For each model in an HMM source the program picks the best available cutoff anno
 | `TC` (trusted cutoffs) present | `--cut_tc` |
 | `GA` (gathering thresholds) present | `--cut_ga` |
 | `NC` (noise cutoffs) present | `--cut_nc` |
-| None of the above | `-E 1e-15` (anvio standard evalue) |
+| None of the above | `-E` with the shared anvi'o `--min-e-value` default, or the value supplied during setup |
 
 If all models share the same cutoff type the whole database is searched in one pass. If models
 have **mixed cutoff types**, %(anvi-run-user-annotation)s splits the search into groups and runs
@@ -106,6 +106,12 @@ each group with its optimal cutoff flag, then merges all hits under a single sou
 happens automatically — no manual intervention needed.
 
 If all models lack cutoff annotations a warning is emitted and the evalue fallback is used.
+
+Use `--min-e-value` (`-e`) during setup to choose the fallback for models without TC/GA/NC.
+The value is stored in the prepared HMM source. During annotation, an explicit `--min-e-value`
+overrides the fallback for that run; embedded TC/GA/NC cutoffs remain unchanged. Without an
+override the prepared HMM threshold is preserved. Default values come from anvi'o's shared
+argument definition rather than module-specific constants.
 
 ## DIAMOND ID normalization
 
@@ -164,14 +170,14 @@ Set up to a custom directory:
 
 {{ codestart }}
 anvi-setup-user-annotation-db --input-tsv my_databases.tsv \
-                               --output-dir /path/to/annotation_dbs
+                               --annotation-db-dir /path/to/annotation_dbs
 {{ codestop }}
 
 Reset an existing directory and rebuild from scratch:
 
 {{ codestart }}
 anvi-setup-user-annotation-db --input-tsv my_databases.tsv \
-                               --output-dir /path/to/annotation_dbs \
+                               --annotation-db-dir /path/to/annotation_dbs \
                                --reset
 {{ codestop }}
 
@@ -216,7 +222,7 @@ Remove a single database and delete its prepared files (other databases are unto
 anvi-setup-user-annotation-db --remove MyOldHMMs
 {{ codestop }}
 
-Both commands use the default output directory unless `--output-dir` points elsewhere.
+Both commands use the default output directory unless `--annotation-db-dir` points elsewhere.
 
 `--list` and `--remove` are mutually exclusive. Empty removal names and nonpositive thread
 counts are rejected. Removal refuses paths outside the annotation directory, including
@@ -253,3 +259,9 @@ for HMM entries, the companion DIAMOND database and its mapping.
   FASTA entries.
 * `hmmscan` or `hmmsearch` must be available when later running %(anvi-run-user-annotation)s
   with HMM-based databases.
+
+The setup and runner both use `--annotation-db-dir`; the former `--output-dir` setup option
+is no longer accepted. New manifest entries use input type `fasta`; prepared binary files
+remain DIAMOND databases and the runner also accepts legacy entries with type `diamond`.
+Successful DIAMOND setup logs are removed from temporary storage; failed or `--debug`
+runs retain their temporary directory and print its location.

@@ -24,6 +24,9 @@ MyProteins	/path/to/proteins.faa
 HydDB	/path/to/HydDB.hmm	/path/to/HydDB.faa
 ```
 
+Both the source TSV and trusted-cutoff TSV are read with anvi'o's standard tab-delimited
+reader. Setup and annotation use the same `--annotation-db-dir` flag.
+
 ## Produced by
 
 User (manually created)
