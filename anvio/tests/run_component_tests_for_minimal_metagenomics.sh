@@ -16,6 +16,33 @@ done
 INFO "Generating an EMPTY contigs database"
 anvi-gen-contigs-database -f $files/contigs.fa -o $output_dir/CONTIGS.db -L 1000 --project-name "Contigs DB for anvi'o mini self-test" $thread_controller
 
+INFO "Preparing custom HMM and FASTA annotation sources"
+mkdir -p "$output_dir/USER-ANNOTATION-TEST"
+anvi-get-sequences-for-gene-calls -c "$output_dir/CONTIGS.db" \
+                                --get-aa-sequences \
+                                -o "$output_dir/USER-ANNOTATION-TEST/proteins.faa"
+printf 'name\tpath\nMiniHMM\t%s\nMiniFASTA\t%s\n' \
+       "$(pwd)/$files/example_HMM_file/PF01029.hmm" \
+       "$output_dir/USER-ANNOTATION-TEST/proteins.faa" \
+       > "$output_dir/USER-ANNOTATION-TEST/sources.tsv"
+anvi-setup-user-annotation-db --input-tsv "$output_dir/USER-ANNOTATION-TEST/sources.tsv" \
+                             --annotation-db-dir "$output_dir/USER-ANNOTATION-TEST/data" \
+                             $thread_controller
+
+INFO "Running custom HMM and FASTA annotations"
+anvi-run-user-annotation -c "$output_dir/CONTIGS.db" \
+                         --annotation-db-dir "$output_dir/USER-ANNOTATION-TEST/data" \
+                         $thread_controller
+python - "$output_dir/CONTIGS.db" <<'PY'
+import sys
+from anvio.dbops import ContigsDatabase
+database = ContigsDatabase(sys.argv[1])
+try:
+    assert {'MiniHMM_HMM', 'MiniFASTA_DIAMOND'} <= set(database.meta['gene_function_sources'])
+finally:
+    database.disconnect()
+PY
+
 INFO "Populating search tables in the latest contigs database using default HMM profiles"
 anvi-run-hmms -c $output_dir/CONTIGS.db $thread_controller
 

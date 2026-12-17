@@ -5,6 +5,9 @@ source 00.sh
 SETUP_WITH_OUTPUT_DIR $1 $2 $3
 #####################################
 
+INFO "Testing custom annotation setup, CLI options, and HMM/FASTA searches"
+python ./run_component_tests_for_user_annotation.py
+
 INFO "Reformat the contigs FASTA"
 anvi-script-reformat-fasta $files/contigs.fa -o $output_dir/contigs.fa \
                                              -l 0 \

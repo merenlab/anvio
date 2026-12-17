@@ -44,7 +44,8 @@ def snapshot(path):
 
 
 def main():
-    with tempfile.TemporaryDirectory(prefix='anvio_annotation_design_') as temp:
+    # Short temporary paths also accommodate macOS multiprocess AF_UNIX sockets.
+    with tempfile.TemporaryDirectory(prefix='anvio_ua_', dir='/tmp') as temp:
         root = Path(temp)
         sequence = 'MKTLLLTLVVVTIVCLDLGAVGNGLCYPEHFAFLLPDPQKMADKGEENRMDSSPPAEEES'
         codons = dict(zip('ACDEFGHIKLMNPQRSTVWY',
@@ -76,7 +77,8 @@ def main():
 
         models = []
         for model_name, cutoff, accession in [('ModelTC.hmm', 'TC', 'PF99999.23.hmm.gz'),
-                                              ('ModelGA.hmm', 'GA', None)]:
+                                              ('ModelGA.hmm', 'GA', None),
+                                              ('ModelFallback.hmm', None, 'TF00001.2')]:
             path = root / f'{model_name}.profile'
             subprocess.run(['hmmbuild', '--amino', '-n', model_name, str(path), str(proteins['SwissProt'])], check=True, capture_output=True)
             lines = path.read_text().splitlines(keepends=True)
@@ -84,7 +86,8 @@ def main():
                 name_line = next(i for i, line in enumerate(lines) if line.startswith('NAME'))
                 lines.insert(name_line + 1, f'ACC   {accession}\n')
             hmm_line = next(i for i, line in enumerate(lines) if line.startswith('HMM '))
-            lines.insert(hmm_line, f'{cutoff}    1.0  1.0;\n')
+            if cutoff:
+                lines.insert(hmm_line, f'{cutoff}    1.0  1.0;\n')
             models.append(''.join(lines))
         profiles = root / 'models.hmm.gz'
         with gzip.open(profiles, 'wt') as f:
@@ -94,7 +97,7 @@ def main():
         tsv.write_text(f'Models\t{profiles}\t{proteins["SwissProt"]}\n'
                        + ''.join(f'{name}\t{path}\n' for name, path in proteins.items()))
         prepared = root / 'prepared'
-        setup = UserAnnotationDBSetup(argparse.Namespace(input_tsv=str(tsv), output_dir=str(prepared), num_threads=1),
+        setup = UserAnnotationDBSetup(argparse.Namespace(input_tsv=str(tsv), annotation_db_dir=str(prepared), num_threads=1),
                                        run=quiet_run(), progress=quiet_progress())
         setup.process()
         moved = root / 'moved'
@@ -119,8 +122,8 @@ def main():
                 assert source_hits[0]['accession'] == accession, (name, source_hits)
                 assert source_hits[0]['function'] == f'Description of {name}', (name, source_hits)
             hmm_hits = [hit for hit in hits.values() if hit['source'] == 'Models_HMM']
-            assert {hit['accession'] for hit in hmm_hits} == {'PF99999.23', 'ModelGA'}, hmm_hits
-            assert {hit['function'] for hit in hmm_hits} == {'ModelTC.hmm', 'ModelGA.hmm'}, hmm_hits
+            assert {hit['accession'] for hit in hmm_hits} == {'PF99999.23', 'ModelGA', 'TF00001.2'}, hmm_hits
+            assert {hit['function'] for hit in hmm_hits} == {'ModelTC.hmm', 'ModelGA.hmm', 'ModelFallback.hmm'}, hmm_hits
             assert ('Models_DIAMOND' in sources) == companion, sources
 
         for program in ('hmmscan', 'hmmsearch'):
@@ -180,6 +183,79 @@ def main():
         assert snapshot(path) == before
         assert setup.run.log_file_path is None
         print('PASS: malformed DIAMOND output cannot erase previously stored annotations', flush=True)
+
+        # Exercise the actual programs so metagenomics-full covers argument parsing too.
+        cli_tmp = root / 'cli-tmp'
+        cli_tmp.mkdir()
+        env = os.environ.copy()
+        env['PYTHONPATH'] = str(Path(__file__).resolve().parents[2]) + os.pathsep + env.get('PYTHONPATH', '')
+        env['TMPDIR'] = str(cli_tmp)
+        env['PYTHONDONTWRITEBYTECODE'] = '1'
+
+        def cli(module, *args, fail=False):
+            result = subprocess.run([sys.executable, '-m', 'anvio.cli.' + module, *map(str, args)],
+                                    capture_output=True, text=True, env=env)
+            if fail:
+                assert result.returncode != 0, (module, args, result.stdout, result.stderr)
+            else:
+                assert result.returncode == 0, f"{module} {args}\n{result.stdout}\n{result.stderr}"
+            return result.stdout + result.stderr
+
+        multi = root / 'multi.faa'
+        multi.write_text(f'>sp|P00001|REF_ONE First reference\n{sequence}\n'
+                          f'>sp|P00002|REF_TWO Second reference\n{sequence}\n')
+        cli_sources = root / 'cli-sources.tsv'
+        cli_sources.write_text(f'# CLI sources\nname\tpath\tcompanion_fasta\n'
+                                f'Models\t{profiles}\t{proteins["SwissProt"]}\n'
+                                f'Multi\t{multi}\n')
+        cli_data = root / 'cli-data'
+        cli('setup_user_annotation_db', '--input-tsv', cli_sources, '--annotation-db-dir', cli_data,
+            '--min-e-value', '1e-8')
+        manifest = json.loads((cli_data / 'manifest.json').read_text())
+        assert manifest['Multi']['type'] == 'fasta'
+        assert manifest['Models']['companion_diamond']['type'] == 'fasta'
+        assert '-E 1e-08' in manifest['Models']['cutoff_groups']
+        assert not list(cli_data.rglob('*.log'))
+        print('PASS: setup CLI uses --annotation-db-dir, native TSV parsing, FASTA types and a configurable HMM fallback', flush=True)
+
+        cli_db = root / 'CLI.db'
+        shutil.copy2(base, cli_db)
+        cutoffs = root / 'cutoffs.tsv'
+        cutoffs.write_text('database\tmodel\tseq_tc\tdom_tc\nModels\tModelTC.hmm\t0.004\t0.003\n')
+        terminal_output = cli('run_user_annotation', '-c', cli_db, '--annotation-db-dir', cli_data,
+                              '--min-e-value', '1e-12', '--max-target-seqs', '2', '--cut-tc', cutoffs,
+                              '--hmmer-program', 'hmmsearch')
+        hits, sources = snapshot(cli_db)
+        assert {'Models_HMM', 'Models_DIAMOND', 'Multi_DIAMOND'} <= sources
+        assert len([hit for hit in hits.values() if hit['source'] == 'Multi_DIAMOND']) == 2
+        assert 'TF00001.2' in {hit['accession'] for hit in hits.values() if hit['source'] == 'Models_HMM'}
+        assert terminal_output.count('Eddy') == 1, terminal_output
+        assert terminal_output.count('Buchfink') == 1, terminal_output
+        assert not list(cli_tmp.rglob('*diamond_blastp.log'))
+        assert not (cli_data / 'logs').exists()
+        print('PASS: annotation CLI retains multiple targets, applies HMM fallback overrides, cites each engine once and removes successful logs', flush=True)
+
+        single_db = root / 'SINGLE.db'
+        shutil.copy2(base, single_db)
+        cli('run_user_annotation', '-c', single_db, '--annotation-db-dir', cli_data, '--database', 'Multi')
+        assert len([hit for hit in snapshot(single_db)[0].values() if hit['source'] == 'Multi_DIAMOND']) == 1
+        cli('run_user_annotation', '-c', single_db, '--annotation-db-dir', cli_data, '--database', 'Multi',
+            '--force-overwrite', '--max-target-seqs', '0', '--max-hsps', '0')
+        assert {'P00001', 'P00002'} <= {hit['accession'] for hit in snapshot(single_db)[0].values()}
+        cli('run_user_annotation', '-c', single_db, '--annotation-db-dir', cli_data, '--database', 'Multi',
+            '--force-overwrite', '--debug')
+        assert list(cli_tmp.rglob('*diamond_blastp.log'))
+        print('PASS: default target count remains one; --debug retains logs in temporary storage', flush=True)
+
+        cutoffs.write_text('Models\tModelTC.hmm: 1.0\n')
+        cli('run_user_annotation', '-c', single_db, '--annotation-db-dir', cli_data, '--cut-tc', cutoffs, fail=True)
+        cli('setup_user_annotation_db', '--input-tsv', cli_sources, '--output-dir', root / 'obsolete', fail=True)
+        manifest['Multi']['type'] = 'diamond'
+        (cli_data / 'manifest.json').write_text(json.dumps(manifest))
+        cli('run_user_annotation', '-c', single_db, '--annotation-db-dir', cli_data, '--database', 'Multi',
+            '--force-overwrite')
+        assert 'Multi_DIAMOND' in snapshot(single_db)[1]
+        print('PASS: obsolete colon and output-dir syntax is rejected; legacy DIAMOND manifests remain readable', flush=True)
 
 
 if __name__ == '__main__':
