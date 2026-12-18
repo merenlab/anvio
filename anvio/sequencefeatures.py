@@ -683,6 +683,7 @@ class Palindromes:
         # setup BLAST job
         BLAST_search_tmp_dir = filesnpaths.get_temp_directory_path()
         fasta_file_path = os.path.join(BLAST_search_tmp_dir, 'sequence.fa')
+        log_file_path = os.path.join(BLAST_search_tmp_dir, 'blastn-log.txt')
         with open(fasta_file_path, 'w') as fasta_file:
             fasta_file.write(f'>sequence\n{sequence}\n')
 
@@ -694,8 +695,15 @@ class Palindromes:
                                     -word_size {self.blast_word_size} \
                                     -strand minus"""
 
-        p = subprocess.Popen(search_command, stdout=subprocess.PIPE, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL, shell=True, executable='/bin/bash')
-        BLAST_output = p.communicate()[0]
+        with open(log_file_path, 'w') as log_file:
+            p = subprocess.Popen(search_command, stdout=subprocess.PIPE, stdin=subprocess.PIPE,
+                                 stderr=log_file, shell=True, executable='/bin/bash')
+            BLAST_output = p.communicate()[0]
+
+        if p.returncode:
+            raise ConfigError(f"blastn failed with exit code {p.returncode} while searching for "
+                              f"palindromes. Please check its log file to see what went wrong: "
+                              f"'{log_file_path}'")
 
         # parse the BLAST XML output
         root = ET.fromstring(BLAST_output.decode())
