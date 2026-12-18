@@ -493,7 +493,7 @@ class Palindromes:
         }
 
         self.num_threads = int(A('num_threads')) if A('num_threads') else 1
-        self.blast_word_size = A('blast_word_size') or 10
+        self.blast_word_size = 10 if A('blast_word_size') is None else A('blast_word_size')
 
         self.translate = {'A': 'T', 'T': 'A', 'C': 'G', 'G': 'C'}
 
@@ -542,11 +542,9 @@ class Palindromes:
         except:
             raise ConfigError("Maximum number of mismatches must be an integer.")
 
-        if self.blast_word_size < 4:
-            raise ConfigError("For everyone's sake, we set the minimum value for the minimum word size for BLAST to "
-                              "5. If you need this to change, please let us know (or run the same command with `--debug` "
-                              "flag, find the location of this control, and hack anvi'o by replacing that 4 with something "
-                              "smaller -- anvi'o doesn't mind being hacked).")
+        if not 4 <= self.blast_word_size <= 100:
+            raise ConfigError(f"blastn accepts word sizes from 4 to 100, but `--blast-word-size` "
+                              f"is {self.blast_word_size}.")
 
         if self.min_palindrome_length < 4:
             raise ConfigError("For everyone's sake, we set the minimum value for the minimum palindrome length to "
@@ -683,6 +681,7 @@ class Palindromes:
         # setup BLAST job
         BLAST_search_tmp_dir = filesnpaths.get_temp_directory_path()
         fasta_file_path = os.path.join(BLAST_search_tmp_dir, 'sequence.fa')
+        log_file_path = os.path.join(BLAST_search_tmp_dir, 'blastn-log.txt')
         with open(fasta_file_path, 'w') as fasta_file:
             fasta_file.write(f'>sequence\n{sequence}\n')
 
@@ -694,8 +693,15 @@ class Palindromes:
                                     -word_size {self.blast_word_size} \
                                     -strand minus"""
 
-        p = subprocess.Popen(search_command, stdout=subprocess.PIPE, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL, shell=True, executable='/bin/bash')
-        BLAST_output = p.communicate()[0]
+        with open(log_file_path, 'w') as log_file:
+            p = subprocess.Popen(search_command, stdout=subprocess.PIPE, stdin=subprocess.PIPE,
+                                 stderr=log_file, shell=True, executable='/bin/bash')
+            BLAST_output = p.communicate()[0]
+
+        if p.returncode:
+            raise ConfigError(f"blastn failed with exit code {p.returncode} while searching for "
+                              f"palindromes. Please check its log file to see what went wrong: "
+                              f"'{log_file_path}'")
 
         # parse the BLAST XML output
         root = ET.fromstring(BLAST_output.decode())
