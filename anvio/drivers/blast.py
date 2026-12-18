@@ -136,12 +136,16 @@ class BLAST:
         self.run.warning(None, header="NCBI BLAST SEARCH", lc="green")
         self.run.info("Additional params for BLAST", self.additional_params_for_blast, mc='green')
 
+        # get_blast_results reuses any table at self.search_output_path, so the table goes there
+        # only once the search has succeeded and the table is un-uniqued
+        incomplete_output_path = self.search_output_path + '.incomplete'
+
         cmd_line = [self.search_program,
                     '-query', self.query_fasta,
                     '-db', self.target_fasta,
                     '-evalue', self.evalue,
                     '-outfmt', str(outputfmt),
-                    '-out', self.search_output_path,
+                    '-out', incomplete_output_path,
                     '-num_threads', self.num_threads]
 
         if self.max_target_seqs:
@@ -166,10 +170,13 @@ class BLAST:
         self.progress.end()
 
         self.check_exit_code(exit_code, self.search_program)
-        self.check_output(glob.escape(self.search_output_path), self.search_program)
+        self.check_output(glob.escape(incomplete_output_path), self.search_program)
 
         if self.names_dict:
-            self.ununique_search_results()
+            self.ununique_search_results(incomplete_output_path)
+            os.replace(incomplete_output_path + '.unique', self.search_output_path + '.unique')
+
+        os.replace(incomplete_output_path, self.search_output_path)
 
         self.run.info('BLAST results', self.search_output_path)
 
@@ -211,12 +218,12 @@ class BLAST:
         return(output)
 
 
-    def ununique_search_results(self):
+    def ununique_search_results(self, search_output_path):
         self.run.info('self.names_dict is found', 'Un-uniqueing the tabular output.', quiet=True)
 
         self.progress.new('BLAST')
         self.progress.update('Un-uniqueing the tabular output ...')
 
-        utils.ununique_BLAST_tabular_output(self.search_output_path, self.names_dict)
+        utils.ununique_BLAST_tabular_output(search_output_path, self.names_dict)
 
         self.progress.end()

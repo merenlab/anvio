@@ -145,11 +145,15 @@ class Diamond:
         self.run.warning(None, header="DIAMOND BLASTP", lc="green")
         self.run.info("Additional params for blastp", self.additional_params_for_blastp, mc='green')
 
+        # get_blast_results reuses any table at self.tabular_output_path, so the table goes there
+        # only once the search has succeeded and the table is un-uniqued
+        incomplete_output_path = self.tabular_output_path + '.incomplete'
+
         cmd_line = ['diamond',
                     'blastp',
                     '-q', self.query_fasta,
                     '-d', self.target_fasta,
-                    '-o', self.tabular_output_path,
+                    '-o', incomplete_output_path,
                     '-t', self.tmp_dir,
                     '-p', self.num_threads,
                     '--outfmt', *self.outfmt.split()]
@@ -176,10 +180,13 @@ class Diamond:
         self.progress.end()
 
         self.check_exit_code(exit_code, 'DIAMOND blastp')
-        self.check_output(self.tabular_output_path, 'blastp')
+        self.check_output(incomplete_output_path, 'blastp')
 
         if self.names_dict:
-            self.ununique_search_results()
+            self.ununique_search_results(incomplete_output_path)
+            os.replace(incomplete_output_path + '.unique', self.tabular_output_path + '.unique')
+
+        os.replace(incomplete_output_path, self.tabular_output_path)
 
         self.run.info('Search results', self.tabular_output_path)
 
@@ -298,9 +305,9 @@ class Diamond:
         return(output)
 
 
-    def ununique_search_results(self):
-        # self.tabular_output_path contains information only about unique entries. We will expand it
-        # here so downstream analyses do not need to pay attention to this detail.
+    def ununique_search_results(self, tabular_output_path):
+        # tabular_output_path contains information only about unique entries. We will expand it here
+        # so downstream analyses do not need to pay attention to this detail.
         try:
             int(self.outfmt)
         except:
@@ -315,7 +322,7 @@ class Diamond:
         self.progress.new('DIAMOND')
         self.progress.update('Un-uniqueing the tabular output ...')
 
-        utils.ununique_BLAST_tabular_output(self.tabular_output_path, self.names_dict)
+        utils.ununique_BLAST_tabular_output(tabular_output_path, self.names_dict)
 
         self.progress.end()
 
