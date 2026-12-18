@@ -204,11 +204,6 @@ class BLAST:
 
         self.progress.end()
 
-        # run_command_STDIN returns BLAST's STDERR as part of the output and writes only the command
-        # line to the log file, so, on failure, the output is added to the log the error points to.
-        if exit_code:
-            with open(self.log_file_path, 'a') as log_file:
-                log_file.write(output)
         self.check_exit_code(exit_code, self.search_program)
 
         self.run.info('Search results', '%d lines were returned from STDIN call' % len(output))

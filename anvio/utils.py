@@ -1051,8 +1051,8 @@ def run_command_STDIN(cmdline, log_file_path, input_data, first_line_of_log_is_c
                       remove_log_file_if_exists=True, return_exit_code=False):
     """Uses subprocess.Popen and sends data to your `cmdline` through STDIN.
 
-    Returns the output of the command, including STDERR, or, with `return_exit_code`, a tuple
-    containing the output and the exit code.
+    Returns the STDOUT of the command, or, with `return_exit_code`, a tuple containing the STDOUT
+    and the exit code. STDERR goes to the log file.
     """
     cmdline = format_cmdline(cmdline)
 
@@ -1065,8 +1065,10 @@ def run_command_STDIN(cmdline, log_file_path, input_data, first_line_of_log_is_c
         if first_line_of_log_is_cmdline:
             with open(log_file_path, "a") as log_file: log_file.write('# DATE: %s\n# CMD LINE: %s\n' % (get_date(), ' '.join(cmdline)))
 
-        p = subprocess.Popen(cmdline, stdout=subprocess.PIPE, stdin=subprocess.PIPE, stderr=subprocess.STDOUT)
-        ret_val = p.communicate(input=input_data.encode('utf-8'))[0]
+        with open(log_file_path, 'a') as log_file:
+            p = subprocess.Popen(cmdline, stdout=subprocess.PIPE, stdin=subprocess.PIPE,
+                                 stderr=log_file)
+            ret_val = p.communicate(input=input_data.encode('utf-8'))[0]
 
         if return_exit_code:
             return ret_val.decode(), p.returncode
