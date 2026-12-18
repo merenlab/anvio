@@ -5555,7 +5555,8 @@ class DatabaseMerger(object):
         FEATURE_INDEX_COLS_OF_INTEREST = self.FEATURE_INDEX_COLS_OF_INTEREST
         threshold_feature = self.feature_threshold + '_start'
         # The starts of both strands of the stem are recorded, so pick the start of the 5' strand.
-        is_threshold_feature_stem = True if 'stem' in threshold_feature else False
+        # Single strands, such as `fiveprime_acceptor_stem_sequence`, have one numerical start.
+        is_threshold_feature_stem = self.feature_threshold.endswith('_stem')
         for info_N in df_N.itertuples():
             if info_N.id_info == 'indel_aligned':
                 # Ignore Ni. The coverage of indels themselves is recorded in the parent M, but the
@@ -5606,7 +5607,8 @@ class DatabaseMerger(object):
             if is_threshold_feature_stem:
                 summary_N.feature_threshold_start = int(db_value.split(',')[0]) - length_5prime if isinstance(db_value, str) else -1000
             else:
-                summary_N.feature_threshold_start = -1000 if np.isnan(db_value) else db_value - length_5prime
+                # A column without any value loads as None rather than NaN.
+                summary_N.feature_threshold_start = -1000 if pd.isna(db_value) else int(db_value) - length_5prime
 
             dict_N_summary[summary_N.name] = summary_N
 
