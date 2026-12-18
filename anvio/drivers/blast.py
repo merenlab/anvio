@@ -122,9 +122,9 @@ class BLAST:
         self.check_exit_code(exit_code, 'makeblastdb')
 
         if dbtype == 'prot':
-            expected_output = (output_db_path or self.target_fasta) + '*.phr'
+            expected_output = glob.escape(output_db_path or self.target_fasta) + '*.phr'
         elif dbtype == 'nucl':
-            expected_output = (output_db_path or self.target_fasta) + '*.nhr'
+            expected_output = glob.escape(output_db_path or self.target_fasta) + '*.nhr'
 
         self.check_output(expected_output, 'makeblastdb')
 
@@ -166,7 +166,7 @@ class BLAST:
         self.progress.end()
 
         self.check_exit_code(exit_code, self.search_program)
-        self.check_output(self.search_output_path, self.search_program)
+        self.check_output(glob.escape(self.search_output_path), self.search_program)
 
         if self.names_dict:
             self.ununique_search_results()
