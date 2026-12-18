@@ -1793,7 +1793,7 @@ class PopulateContigsDatabaseWithTaxonomy(TerminologyHelper):
                 blast.evalue = self.evalue
                 blast.min_pct_id = self.min_pct_id
                 blast.num_threads = self.num_threads
-                blast.run.log_file_path = log_file_path
+                blast.log_file_path = log_file_path
 
                 raw_search_output = blast.blast_stdin(fasta_formatted_sequence)
                 raw_search_outputs.append((searched_anticodon, raw_search_output))
