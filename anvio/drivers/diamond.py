@@ -130,9 +130,11 @@ class Diamond:
                     '-d', output_file_path or self.target_fasta,
                     '-p', self.num_threads]
 
-        utils.run_command(cmd_line, self.run.log_file_path)
+        exit_code = utils.run_command(cmd_line, self.run.log_file_path)
 
         self.progress.end()
+
+        self.check_exit_code(exit_code, 'DIAMOND makedb')
 
         expected_output = get_expected_makedb_output_path(output_file_path or self.target_fasta)
 
@@ -176,9 +178,11 @@ class Diamond:
         self.progress.new('DIAMOND')
         self.progress.update('Running blastp (using %d thread(s)) ...' % self.num_threads)
 
-        utils.run_command(cmd_line, self.run.log_file_path)
+        exit_code = utils.run_command(cmd_line, self.run.log_file_path)
 
         self.progress.end()
+
+        self.check_exit_code(exit_code, 'DIAMOND blastp')
 
         self.run.info('Search results', self.tabular_output_path)
 
