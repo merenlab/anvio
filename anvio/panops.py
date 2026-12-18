@@ -955,7 +955,6 @@ class Pangenome(object):
 
         diamond.names_dict = unique_AA_sequences_names_dict
         diamond.additional_params_for_blastp = self.additional_params_for_seq_search
-        diamond.search_output_path = self.get_output_file_path('diamond-search-results')
         diamond.tabular_output_path = self.get_output_file_path('diamond-search-results.txt')
 
         return diamond.get_blast_results()
