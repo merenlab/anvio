@@ -5,8 +5,601 @@ source 00.sh
 SETUP_WITH_OUTPUT_DIR $1 $2 $3
 #####################################
 
-INFO "Testing custom annotation setup, CLI options, and HMM/FASTA searches"
-python ./run_component_tests_for_user_annotation.py
+# Custom annotation follows the same CLI-based component test layout as the rest of this suite.
+# Keep a short, isolated TMPDIR for HMMER worker sockets on macOS and retained DIAMOND logs.
+(
+ua_dir="$(cd "$output_dir" && pwd)/USER-ANNOTATION-TEST"
+mkdir -p "$ua_dir"
+ua_tmp=$(mktemp -d /tmp/anvio-ua.XXXXXX)
+trap 'rm -rf "$ua_tmp"' EXIT
+export TMPDIR="$ua_tmp"
+ua_real_diamond=$(command -v diamond)
+
+# Compare both annotations and registered empty sources after rejected or failed operations.
+ua_snapshot() {
+    python - "$1" <<'UA_SNAPSHOT'
+import json
+import sys
+import anvio.dbops as dbops
+import anvio.tables as t
+import anvio.terminal as terminal
+
+database = dbops.ContigsDatabase(sys.argv[1], run=terminal.Run(verbose=False))
+try:
+    rows = database.db.get_table_as_dict(t.gene_function_calls_table_name)
+    print(json.dumps({'hits': rows, 'sources': sorted(database.meta['gene_function_sources'] or [])}, sort_keys=True))
+finally:
+    database.disconnect()
+UA_SNAPSHOT
+}
+
+INFO "Preparing custom annotation test inputs"
+python - "$ua_dir" <<'UA_INPUTS'
+import gzip
+import random
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+sequence = 'MKTLLLTLVVVTIVCLDLGAVGNGLCYPEHFAFLLPDPQKMADKGEENRMDSSPPAEEES'
+(root / 'identifiers.tsv').write_text('')
+codons = dict(zip('ACDEFGHIKLMNPQRSTVWY',
+                  'GCT TGT GAT GAA TTT GGT CAT ATT AAA CTG ATG AAT CCT CAA CGT TCT ACT GTT TGG TAT'.split()))
+for name, identifier, accession in (
+        ('SwissProt', 'sp|P12345|RECA_ECOLI', 'P12345'),
+        ('TrEMBL', 'tr|A0A000|ATPA_OTHER', 'A0A000'),
+        ('RefSeq', 'ref|NP_123456.1|', 'NP_123456.1'),
+        ('WP', 'WP_012345678.1', 'WP_012345678.1'),
+        ('Pfam', 'PF00001.23', 'PF00001.23'),
+        ('TIGR', 'TIGR00001.1', 'TIGR00001.1'),
+        ('Isoform', 'sp|P12345-2|OTHER_SPECIES', 'P12345-2'),
+        ('PDB', 'pdb|4HHB|A', '4HHB_A'),
+        ('Local', 'lcl|reference.1', 'reference.1')):
+    (root / f'{name}.faa').write_text(f'>{identifier} Description of {name}\n{sequence}\n')
+    with open(root / 'identifiers.tsv', 'a') as f:
+        f.write(f'{name}\t{identifier}\t{accession}\n')
+(root / 'multi.faa').write_text(''.join(f'>sp|P{i:05}|REF_{i} Reference {i}\n{sequence}\n' for i in range(1, 8)))
+# Two domains in reversed order yield two distinct, real HSPs rather than a single alignment.
+rng = random.Random(1)
+second = ''.join(rng.choices('ACDEFGHIKLMNPQRSTVWY', k=100))
+(root / 'domains.faa').write_text(f'>domains Domain rearrangement\n{second}{"G" * 80}{sequence}\n')
+for name, protein in (('base', sequence), ('domains', sequence + second)):
+    dna = ''.join(codons[aa] for aa in protein)
+    (root / f'{name}-contigs.fa').write_text(f'>contig\n{dna}\n')
+    (root / f'{name}-genes.tsv').write_text(
+        'gene_callers_id\tcontig\tstart\tstop\tdirection\tpartial\tcall_type\tsource\tversion\taa_sequence\n'
+        f'1\tcontig\t0\t{len(dna)}\tf\t0\t1\texternal\t1\t{protein}\n')
+(root / 'nucleotide.faa').write_text('>nucleotide\nACGTACGTNNACGT\n')
+(root / 'nucleotide.fna').write_text(f'>protein\n{sequence}\n')
+with gzip.open(root / 'nucleotide.faa.gz', 'wt') as f:
+    f.write('>nucleotide\nACGTACGTNNACGT\n')
+(root / 'invalid.faa').write_text('>protein\nMKT12LL\n')
+(root / 'invalid.fa').write_text('not a FASTA\n')
+(root / 'duplicate.faa').write_text(f'>reference\n{sequence}\n>reference\n{sequence}\n')
+(root / 'fasta.hmm').write_text(f'>protein\n{sequence}\n')
+(root / 'empty.hmm').touch()
+fields = ['1', 'sp|P12345|RECA_ECOLI', '95', '40', '0', '0', '1', '40', '1', '40', '1e-20', '100', str(len(sequence))]
+(root / 'bad-output-0.tsv').write_text('malformed DIAMOND row\n')
+for i, (index, value) in enumerate(((0, 'not-an-id'), (2, 'nan'), (2, '101'), (3, '0'), (10, '-1'), (11, 'inf'), (12, '0')), 1):
+    row = list(fields)
+    row[index] = value
+    (root / f'bad-output-{i}.tsv').write_text('\t'.join(row) + '\n')
+UA_INPUTS
+
+anvi-gen-contigs-database -f "$ua_dir/base-contigs.fa" \
+                         --external-gene-calls "$ua_dir/base-genes.tsv" \
+                         --skip-predict-frame -o "$ua_dir/BASE.db" $thread_controller
+anvi-gen-contigs-database -f "$ua_dir/domains-contigs.fa" \
+                         --external-gene-calls "$ua_dir/domains-genes.tsv" \
+                         --skip-predict-frame -o "$ua_dir/DOMAINS.db" $thread_controller
+for model in TC GA NC Fallback; do
+    hmmbuild --amino -n "Model${model}.hmm" "$ua_dir/Model${model}.profile" "$ua_dir/SwissProt.faa" \
+             > "$ua_dir/hmmbuild-${model}.log" 2>&1
+done
+python - "$ua_dir" <<'UA_MODELS'
+import gzip
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+models = []
+for kind, accession in (('TC', 'PF99999.23.hmm.gz'), ('GA', None), ('NC', 'NC00001.1'), ('Fallback', 'TF00001.2')):
+    lines = (root / f'Model{kind}.profile').read_text().splitlines(keepends=True)
+    if accession:
+        index = next(i for i, line in enumerate(lines) if line.startswith('NAME'))
+        lines.insert(index + 1, f'ACC   {accession}\n')
+    index = next(i for i, line in enumerate(lines) if line.startswith('HMM '))
+    if kind != 'Fallback':
+        lines.insert(index, f'{kind}    1.0  1.0;\n')
+    if kind == 'TC':
+        lines.insert(index, 'GA    1.0  1.0;\nNC    1.0  1.0;\n')
+    models.append(''.join(lines))
+with gzip.open(root / 'models.hmm.gz', 'wt') as f:
+    f.write(''.join(models))
+(root / 'plain_profiles').write_text(''.join(models))
+(root / 'duplicate.hmm').write_text(models[0] * 2)
+(root / 'no-name.hmm').write_text(''.join(line for line in models[0].splitlines(keepends=True) if not line.startswith('NAME')))
+(root / 'truncated.hmm').write_text(''.join(models) + 'HMMER3/f\nNAME Unfinished\n')
+(root / 'hmm.faa').write_text(models[0])
+rows = [f'Models\t{root / "models.hmm.gz"}\t{root / "SwissProt.faa"}\n']
+for line in (root / 'identifiers.tsv').read_text().splitlines():
+    name = line.split('\t')[0]
+    rows.append(f'{name}\t{root / (name + ".faa")}\n')
+(root / 'sources.tsv').write_text(''.join(rows))
+(root / 'cli-sources.tsv').write_text('# sources\nname\tpath\tcompanion_fasta\n' + rows[0] + f'Multi\t{root / "multi.faa"}\n')
+(root / 'cutoffs.tsv').write_text('database\tmodel\tseq_tc\tdom_tc\nModels\tModelTC.hmm\t0.004\t15.9123456789\n')
+UA_MODELS
+
+INFO "Setting up custom annotations with relative paths and moving the prepared directory"
+(
+    cd "$ua_dir"
+    anvi-setup-user-annotation-db --input-tsv sources.tsv --annotation-db-dir prepared $thread_controller
+)
+mv "$ua_dir/prepared" "$ua_dir/moved"
+for program in hmmscan hmmsearch; do
+    INFO "Testing custom annotation accessions, descriptions and mixed cutoffs with $program"
+    cp "$ua_dir/BASE.db" "$ua_dir/${program}.db"
+    anvi-run-user-annotation -c "$ua_dir/${program}.db" --annotation-db-dir "$ua_dir/moved" \
+                             --hmmer-program "$program" --cut-tc "$ua_dir/cutoffs.tsv" $thread_controller
+    python - "$ua_dir" "$program" <<'UA_IDENTIFIERS'
+import sys
+from pathlib import Path
+import anvio.dbops as dbops
+import anvio.tables as t
+import anvio.terminal as terminal
+
+root, program = Path(sys.argv[1]), sys.argv[2]
+database = dbops.ContigsDatabase(str(root / f'{program}.db'), run=terminal.Run(verbose=False))
+try:
+    hits = list(database.db.get_table_as_dict(t.gene_function_calls_table_name).values())
+    for line in (root / 'identifiers.tsv').read_text().splitlines():
+        name, identifier, accession = line.split('\t')
+        rows = [hit for hit in hits if hit['source'] == f'{name}_DIAMOND']
+        assert len(rows) == 1 and rows[0]['accession'] == accession, rows
+        assert rows[0]['function'] == f'Description of {name}', rows
+    rows = [hit for hit in hits if hit['source'] == 'Models_HMM']
+    assert {hit['accession'] for hit in rows} == {'PF99999.23', 'ModelGA', 'NC00001.1', 'TF00001.2'}, rows
+    assert {hit['function'] for hit in rows} == {'ModelTC.hmm', 'ModelGA.hmm', 'ModelNC.hmm', 'ModelFallback.hmm'}, rows
+    assert 'Models_DIAMOND' in database.meta['gene_function_sources']
+    assert database.db.get_row_counts_from_table(t.hmm_hits_table_name) == 0
+    assert database.db.get_row_counts_from_table(t.hmm_hits_info_table_name) == 0
+finally:
+    database.disconnect()
+UA_IDENTIFIERS
+done
+
+INFO "Testing old ID mappings without losing stable accessions or versions"
+python - "$ua_dir" <<'UA_OLD_IDS'
+import json
+import sys
+from pathlib import Path
+root = Path(sys.argv[1])
+for line in (root / 'identifiers.tsv').read_text().splitlines():
+    name, identifier, accession = line.split('\t')
+    if name in ('PDB', 'Local'):
+        continue
+    path = root / 'moved/diamond' / f'{name}_id_mapping.json'
+    mapping = json.loads(path.read_text())
+    mapping[identifier]['clean_id'] = 'obsolete_id'
+    path.write_text(json.dumps(mapping))
+UA_OLD_IDS
+anvi-run-user-annotation -c "$ua_dir/hmmsearch.db" --annotation-db-dir "$ua_dir/moved" \
+                         --database SwissProt,TrEMBL,RefSeq,WP,Pfam,TIGR,Isoform --force-overwrite $thread_controller
+anvi-export-functions -c "$ua_dir/hmmsearch.db" -o "$ua_dir/legacy-functions.tsv"
+for accession in P12345 A0A000 NP_123456.1 WP_012345678.1 PF00001.23 TIGR00001.1 P12345-2; do
+    ASSERT_FILE_CONTAINS "$ua_dir/legacy-functions.tsv" "$accession"
+done
+if grep -q obsolete_id "$ua_dir/legacy-functions.tsv"; then exit 1; fi
+
+INFO "Skipping a missing companion while still searching standalone protein databases"
+cp "$ua_dir/BASE.db" "$ua_dir/SKIP.db"
+mv "$ua_dir/moved/diamond/Models.dmnd" "$ua_dir/moved/diamond/Models.hidden"
+anvi-run-user-annotation -c "$ua_dir/SKIP.db" --annotation-db-dir "$ua_dir/moved" \
+                         --database Models,SwissProt --skip-companion $thread_controller
+anvi-export-functions -c "$ua_dir/SKIP.db" -o "$ua_dir/skip-functions.tsv"
+ASSERT_FILE_CONTAINS "$ua_dir/skip-functions.tsv" Models_HMM
+ASSERT_FILE_CONTAINS "$ua_dir/skip-functions.tsv" SwissProt_DIAMOND
+if grep -q Models_DIAMOND "$ua_dir/skip-functions.tsv"; then exit 1; fi
+mv "$ua_dir/moved/diamond/Models.hidden" "$ua_dir/moved/diamond/Models.dmnd"
+anvi-run-user-annotation -c "$ua_dir/SKIP.db" --annotation-db-dir "$ua_dir/moved" --database Models $thread_controller
+anvi-export-functions -c "$ua_dir/SKIP.db" -o "$ua_dir/resumed-functions.tsv"
+ASSERT_FILE_CONTAINS "$ua_dir/resumed-functions.tsv" Models_DIAMOND
+
+INFO "Testing the shared directory flag, standard E-value, FASTA types and prepared HMM metadata"
+anvi-setup-user-annotation-db --input-tsv "$ua_dir/cli-sources.tsv" --annotation-db-dir "$ua_dir/data" \
+                             --min-e-value 1e-8 $thread_controller
+printf 'Plain\t%s\n' "$ua_dir/plain_profiles" > "$ua_dir/plain.tsv"
+anvi-setup-user-annotation-db --input-tsv "$ua_dir/plain.tsv" --annotation-db-dir "$ua_dir/plain-data" $thread_controller
+python - "$ua_dir" <<'UA_METADATA'
+import gzip
+import json
+import sys
+from pathlib import Path
+import anvio
+import anvio.utils as utils
+
+root = Path(sys.argv[1])
+manifest = json.loads((root / 'data/manifest.json').read_text())
+assert manifest['Multi']['type'] == manifest['Models']['companion_diamond']['type'] == 'fasta'
+assert manifest['Models']['cutoff_groups'] == {'--cut_tc': ['ModelTC.hmm'], '--cut_ga': ['ModelGA.hmm'], '--cut_nc': ['ModelNC.hmm'], '-E 1e-08': ['ModelFallback.hmm']}
+hmm = root / 'data' / manifest['Models']['hmm_dir']
+metadata = utils.get_TAB_delimited_file_as_dictionary(str(hmm / 'genes.txt'))
+assert metadata['ModelTC.hmm']['accession'] == 'PF99999.23'
+assert metadata['ModelGA.hmm']['accession'] == 'ModelGA'
+for filename, value in (('kind.txt', 'user_annotation'), ('target.txt', 'AA:GENE')):
+    assert (hmm / filename).read_text().strip() == value
+assert (hmm / 'reference.txt').is_file()
+with gzip.open(hmm / 'genes.hmm.gz', 'rt') as f:
+    content = f.read()
+assert 'PF99999.23.hmm' not in content and 'ModelTC.hmm' in content
+plain = json.loads((root / 'plain-data/manifest.json').read_text())
+assert f"-E {anvio.K('min-e-value')['default']}" in plain['Plain']['cutoff_groups']
+assert not list((root / 'data').rglob('*.log'))
+UA_METADATA
+
+INFO "Testing annotation options, multiple targets, one citation per engine and successful log cleanup"
+cp "$ua_dir/BASE.db" "$ua_dir/CLI.db"
+anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" \
+                         --min-e-value 1e-12 --max-target-seqs 2 --cut-tc "$ua_dir/cutoffs.tsv" \
+                         --hmmer-program hmmsearch $thread_controller > "$ua_dir/annotation.log" 2>&1
+[ "$(grep -c Eddy "$ua_dir/annotation.log")" -eq 1 ]
+[ "$(grep -c Buchfink "$ua_dir/annotation.log")" -eq 1 ]
+[ -z "$(find "$ua_tmp" -name '*diamond_blastp.log' -print)" ]
+[ ! -d "$ua_dir/data/logs" ]
+anvi-export-functions -c "$ua_dir/CLI.db" -o "$ua_dir/functions.tsv"
+[ "$(grep -c Multi_DIAMOND "$ua_dir/functions.tsv")" -eq 2 ]
+ASSERT_FILE_CONTAINS "$ua_dir/functions.tsv" TF00001.2
+cp "$ua_dir/BASE.db" "$ua_dir/SINGLE.db"
+anvi-run-user-annotation -c "$ua_dir/SINGLE.db" --annotation-db-dir "$ua_dir/data" --database Multi $thread_controller
+anvi-export-functions -c "$ua_dir/SINGLE.db" -o "$ua_dir/single.tsv"
+[ "$(grep -c Multi_DIAMOND "$ua_dir/single.tsv")" -eq 1 ]
+for targets in 8 0; do
+    anvi-run-user-annotation -c "$ua_dir/SINGLE.db" --annotation-db-dir "$ua_dir/data" --database Multi \
+                             --force-overwrite --max-target-seqs "$targets" --max-hsps 0 $thread_controller
+    anvi-export-functions -c "$ua_dir/SINGLE.db" -o "$ua_dir/targets-${targets}.tsv"
+    [ "$(grep -c Multi_DIAMOND "$ua_dir/targets-${targets}.tsv")" -eq 7 ]
+done
+anvi-run-user-annotation -c "$ua_dir/SINGLE.db" --annotation-db-dir "$ua_dir/data" --database Multi \
+                         --force-overwrite --debug $thread_controller > "$ua_dir/debug.log" 2>&1
+[ -n "$(find "$ua_tmp" -name '*diamond_blastp.log' -print)" ]
+
+INFO "Testing multiple real DIAMOND HSPs for one query and target"
+printf 'Domains\t%s\n' "$ua_dir/domains.faa" > "$ua_dir/domains.tsv"
+anvi-setup-user-annotation-db --input-tsv "$ua_dir/domains.tsv" --annotation-db-dir "$ua_dir/domains-data" $thread_controller
+anvi-run-user-annotation -c "$ua_dir/DOMAINS.db" --annotation-db-dir "$ua_dir/domains-data" $thread_controller
+anvi-export-functions -c "$ua_dir/DOMAINS.db" -o "$ua_dir/one-hsp.tsv"
+[ "$(grep -c Domains_DIAMOND "$ua_dir/one-hsp.tsv")" -eq 1 ]
+anvi-run-user-annotation -c "$ua_dir/DOMAINS.db" --annotation-db-dir "$ua_dir/domains-data" \
+                         --force-overwrite --max-hsps 0 $thread_controller
+anvi-export-functions -c "$ua_dir/DOMAINS.db" -o "$ua_dir/all-hsps.tsv"
+[ "$(grep -c Domains_DIAMOND "$ua_dir/all-hsps.tsv")" -eq 2 ]
+
+INFO "Rejecting malformed source TSVs and database names"
+printf '# no sources\n' > "$ua_dir/bad-sources.tsv"
+EXPECT_FAIL "a source TSV with no entries" anvi-setup-user-annotation-db --input-tsv "$ua_dir/bad-sources.tsv" --annotation-db-dir "$ua_dir/invalid-data"
+for name in 'Bad,Name' 'Bad Name' 'Bad/Name' 9Name Bad.Name Bad-Name; do
+    printf '%s\t%s\n' "$name" "$ua_dir/SwissProt.faa" > "$ua_dir/bad-sources.tsv"
+    EXPECT_FAIL "an invalid database name" anvi-setup-user-annotation-db --input-tsv "$ua_dir/bad-sources.tsv" --annotation-db-dir "$ua_dir/invalid-data"
+done
+for content in OnlyName "Missing	/this/input/does/not/exist" \
+               "Duplicate	$ua_dir/SwissProt.faa\nDuplicate	$ua_dir/SwissProt.faa" \
+               "Models	$ua_dir/models.hmm.gz		extra"; do
+    printf '%b\n' "$content" > "$ua_dir/bad-sources.tsv"
+    EXPECT_FAIL "an invalid TSV row or repeated database" anvi-setup-user-annotation-db --input-tsv "$ua_dir/bad-sources.tsv" --annotation-db-dir "$ua_dir/invalid-data"
+done
+python - "$ua_dir" <<'UA_BAD_SOURCES'
+import sys
+from pathlib import Path
+root = Path(sys.argv[1])
+files = ['nucleotide.faa', 'nucleotide.fna', 'nucleotide.faa.gz', 'invalid.faa', 'invalid.fa', 'duplicate.faa',
+         'fasta.hmm', 'empty.hmm', 'duplicate.hmm', 'no-name.hmm', 'truncated.hmm', 'hmm.faa']
+rows = [f'Bad{i}\t{root / filename}\n' for i, filename in enumerate(files)]
+rows += [f'BadCompanion\t{root / "models.hmm.gz"}\t{root / "nucleotide.faa"}\n',
+         f'UnexpectedCompanion\t{root / "SwissProt.faa"}\t{root / "SwissProt.faa"}\n',
+         f'Valid\t{root / "SwissProt.faa"}\n']
+(root / 'bad-sources.tsv').write_text(''.join(rows))
+(root / 'header-names.tsv').write_bytes((f'# comments\r\nname\t{root / "SwissProt.faa"}\r\ndb_name\t{root / "SwissProt.faa"}\r\ndatabase\t{root / "SwissProt.faa"}\r\n').encode())
+UA_BAD_SOURCES
+anvi-setup-user-annotation-db --input-tsv "$ua_dir/bad-sources.tsv" --annotation-db-dir "$ua_dir/invalid-data" \
+                             $thread_controller > "$ua_dir/partial-setup.log" 2>&1
+ASSERT_FILE_CONTAINS "$ua_dir/partial-setup.log" '14 database(s) failed'
+anvi-setup-user-annotation-db --input-tsv "$ua_dir/header-names.tsv" --annotation-db-dir "$ua_dir/invalid-data" $thread_controller
+python - "$ua_dir/invalid-data/manifest.json" <<'UA_PARTIAL'
+import json
+import sys
+with open(sys.argv[1]) as f:
+    assert set(json.load(f)) == {'Valid', 'name', 'db_name', 'database'}
+UA_PARTIAL
+
+INFO "Rejecting invalid run options before modifying stored annotations"
+ua_snapshot "$ua_dir/CLI.db" > "$ua_dir/before.json"
+for value in 0 -1 nan inf; do
+    EXPECT_FAIL "an invalid E-value" anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --min-e-value "$value"
+done
+for flag in --num-threads --max-target-seqs --max-hsps --qcov; do
+    EXPECT_FAIL "an invalid numeric option" anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" "$flag" -1
+done
+EXPECT_FAIL "a zero thread count" anvi-setup-user-annotation-db --input-tsv "$ua_dir/cli-sources.tsv" --annotation-db-dir "$ua_dir/data" --num-threads 0
+EXPECT_FAIL "a nonfinite setup threshold" anvi-setup-user-annotation-db --input-tsv "$ua_dir/cli-sources.tsv" --annotation-db-dir "$ua_dir/data" --min-e-value nan
+EXPECT_FAIL "identity above 100 percent" anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --min-pident 101
+for selection in Missing ' , '; do
+    EXPECT_FAIL "an invalid database selection" anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --database "$selection"
+done
+EXPECT_FAIL "a companion flag without companions" anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --database Multi --skip-companion
+EXPECT_FAIL "HMMER options for a protein database" anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --database Multi --hmmer-program hmmsearch
+EXPECT_FAIL "DIAMOND options with HMM-only selection" anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --database Models --skip-companion --max-target-seqs 2
+EXPECT_FAIL "an unsupported HMMER program" anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --hmmer-program invalid
+EXPECT_FAIL "obsolete output directory syntax" anvi-setup-user-annotation-db --input-tsv "$ua_dir/cli-sources.tsv" --output-dir "$ua_dir/obsolete"
+EXPECT_FAIL "obsolete E-value syntax" anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --evalue 1e-10
+EXPECT_FAIL "a missing contigs database" anvi-run-user-annotation -c "$ua_dir/missing.db" --annotation-db-dir "$ua_dir/data"
+EXPECT_FAIL "a missing annotation directory" anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/missing"
+
+INFO "Rejecting malformed trusted cutoffs and reporting the original row numbers"
+for content in '' 'Model\t25' 'Models\tModelTC.hmm: 25' 'Models\tModelTC.hmm\tnan' \
+               'Models\tModelTC.hmm\tinf' 'Models\tModelTC.hmm\tbad' \
+               'Models\tModelTC.hmm\t1\nModels\tModelTC.hmm\t2'; do
+    printf '%b\n' "$content" > "$ua_dir/bad-cutoffs.tsv"
+    EXPECT_FAIL "malformed or duplicate trusted cutoffs" anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --cut-tc "$ua_dir/bad-cutoffs.tsv"
+done
+printf '# comment\nModels\tModelTC.hmm\t25\nbad row\n' > "$ua_dir/bad-cutoffs.tsv"
+EXPECT_FAIL "a malformed cutoff at row 3" anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --cut-tc "$ua_dir/bad-cutoffs.tsv" > "$ua_dir/bad-cutoffs.log" 2>&1
+ASSERT_FILE_CONTAINS "$ua_dir/bad-cutoffs.log" 'row 3'
+cp "$ua_dir/data/manifest.json" "$ua_dir/manifest.json"
+for content in '{' '[]' '{"Models": null}' '{"Models": {"type": "hmm"}}'; do
+    printf '%s\n' "$content" > "$ua_dir/data/manifest.json"
+    EXPECT_FAIL "a malformed manifest" anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data"
+done
+mv "$ua_dir/data/manifest.json" "$ua_dir/bad-manifest.json"
+EXPECT_FAIL "a missing manifest" anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data"
+cp "$ua_dir/manifest.json" "$ua_dir/data/manifest.json"
+ua_snapshot "$ua_dir/CLI.db" > "$ua_dir/after.json"
+cmp "$ua_dir/before.json" "$ua_dir/after.json"
+
+INFO "Preserving existing annotations after missing files or corrupt DIAMOND databases and mappings"
+mv "$ua_dir/data/diamond/Multi.dmnd" "$ua_dir/Multi.dmnd"
+EXPECT_FAIL "a missing DIAMOND database during overwrite" anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --database Multi --force-overwrite
+ua_snapshot "$ua_dir/CLI.db" > "$ua_dir/after.json"
+cmp "$ua_dir/before.json" "$ua_dir/after.json"
+printf 'invalid DIAMOND database\n' > "$ua_dir/data/diamond/Multi.dmnd"
+EXPECT_FAIL "a failing DIAMOND search" anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --database Multi --force-overwrite > "$ua_dir/failed-diamond.log" 2>&1
+ASSERT_FILE_CONTAINS "$ua_dir/failed-diamond.log" 'DIAMOND search output retained'
+ua_snapshot "$ua_dir/CLI.db" > "$ua_dir/after.json"
+cmp "$ua_dir/before.json" "$ua_dir/after.json"
+mv "$ua_dir/Multi.dmnd" "$ua_dir/data/diamond/Multi.dmnd"
+cp "$ua_dir/data/diamond/Multi_id_mapping.json" "$ua_dir/mapping.json"
+for content in '{' '[]'; do
+    printf '%s\n' "$content" > "$ua_dir/data/diamond/Multi_id_mapping.json"
+    EXPECT_FAIL "an invalid ID mapping" anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --database Multi --force-overwrite
+    ua_snapshot "$ua_dir/CLI.db" > "$ua_dir/after.json"
+    cmp "$ua_dir/before.json" "$ua_dir/after.json"
+done
+cp "$ua_dir/mapping.json" "$ua_dir/data/diamond/Multi_id_mapping.json"
+
+# This temporary executable is an input fixture for a misbehaving external tool, not a test runner.
+INFO "Rejecting malformed external output without losing previous annotations"
+mkdir -p "$ua_dir/diamond-fixture"
+cat > "$ua_dir/diamond-fixture/diamond" <<'UA_DIAMOND_FIXTURE'
+#!/bin/bash
+if [ "$1" != blastp ]; then exec "$UA_REAL_DIAMOND" "$@"; fi
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = -o ]; then cp "$UA_REPORTED_OUTPUT" "$2"; exit 0; fi
+    shift
+done
+exit 1
+UA_DIAMOND_FIXTURE
+chmod +x "$ua_dir/diamond-fixture/diamond"
+ua_snapshot "$ua_dir/hmmsearch.db" > "$ua_dir/ids-before.json"
+for reported in "$ua_dir"/bad-output-*.tsv; do
+    EXPECT_FAIL "malformed DIAMOND output" env PATH="$ua_dir/diamond-fixture:$PATH" \
+        UA_REAL_DIAMOND="$ua_real_diamond" UA_REPORTED_OUTPUT="$reported" \
+        anvi-run-user-annotation -c "$ua_dir/hmmsearch.db" --annotation-db-dir "$ua_dir/moved" --database SwissProt --force-overwrite
+    ua_snapshot "$ua_dir/hmmsearch.db" > "$ua_dir/ids-after.json"
+    cmp "$ua_dir/ids-before.json" "$ua_dir/ids-after.json"
+done
+
+INFO "Preserving annotations when a later HMM cutoff group fails"
+cp -R "$ua_dir/data" "$ua_dir/interrupted-data"
+python - "$ua_dir/interrupted-data/hmm/Models/genes.hmm.gz" <<'UA_INTERRUPT'
+import gzip
+import sys
+with gzip.open(sys.argv[1], 'rt') as f:
+    content = f.read()
+models = content.split('//\n')
+for i, model in enumerate(models):
+    if 'ModelGA.hmm' in model:
+        models[i] = '\n'.join('LENG  0' if line.startswith('LENG') else line for line in model.split('\n'))
+with gzip.open(sys.argv[1], 'wt') as f:
+    f.write('//\n'.join(models))
+UA_INTERRUPT
+EXPECT_FAIL "a failed second HMM cutoff group" anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/interrupted-data" \
+    --database Models --skip-companion --force-overwrite > "$ua_dir/interrupted.log" 2>&1
+ASSERT_FILE_CONTAINS "$ua_dir/interrupted.log" "Running cutoff group '--cut_tc'"
+ASSERT_FILE_CONTAINS "$ua_dir/interrupted.log" "Running cutoff group '--cut_ga'"
+ua_snapshot "$ua_dir/CLI.db" > "$ua_dir/after.json"
+cmp "$ua_dir/before.json" "$ua_dir/after.json"
+[ -z "$(find "$ua_tmp" -name 'anvio_user_annotation_*' -print)" ]
+
+INFO "Applying runtime thresholds only to HMM fallback models"
+anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --database Models \
+                         --skip-companion --force-overwrite --min-e-value 1e-300 $thread_controller
+anvi-export-functions -c "$ua_dir/CLI.db" -o "$ua_dir/strict.tsv"
+for model in ModelTC.hmm ModelGA.hmm ModelNC.hmm; do ASSERT_FILE_CONTAINS "$ua_dir/strict.tsv" "$model"; done
+if grep -q ModelFallback.hmm "$ua_dir/strict.tsv"; then exit 1; fi
+cmp "$ua_dir/manifest.json" "$ua_dir/data/manifest.json"
+
+INFO "Registering empty sources after successful searches with no hits"
+python - "$ua_dir/no-hits.tsv" <<'UA_NO_HITS'
+import sys
+from pathlib import Path
+Path(sys.argv[1]).write_text(''.join(f'Models\tModel{kind}.hmm\t1000000\n' for kind in ('TC', 'GA', 'NC', 'Fallback')))
+UA_NO_HITS
+anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --database Models \
+                         --skip-companion --force-overwrite --cut-tc "$ua_dir/no-hits.tsv" $thread_controller
+anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --database Multi \
+                         --force-overwrite --min-e-value 1e-300 $thread_controller
+python - "$ua_dir/CLI.db" <<'UA_EMPTY'
+import sys
+import anvio.dbops as dbops
+import anvio.tables as t
+import anvio.terminal as terminal
+
+database = dbops.ContigsDatabase(sys.argv[1], run=terminal.Run(verbose=False))
+try:
+    hits = database.db.get_table_as_dict(t.gene_function_calls_table_name)
+    assert {'Models_HMM', 'Models_DIAMOND', 'Multi_DIAMOND'} <= set(database.meta['gene_function_sources'])
+    assert {hit['source'] for hit in hits.values()} == {'Models_DIAMOND'}
+    assert not any(source.startswith('uatmp') for source in database.meta['gene_function_sources'])
+finally:
+    database.disconnect()
+UA_EMPTY
+
+INFO "Testing database-scoped trusted-cutoff warnings and optional domain cutoffs"
+python - "$ua_dir/data/manifest.json" "$ua_dir/warning-cutoffs.tsv" <<'UA_WARNINGS'
+import json
+import sys
+from pathlib import Path
+path = Path(sys.argv[1])
+manifest = json.loads(path.read_text())
+manifest['Unselected'] = manifest['Models']
+path.write_text(json.dumps(manifest))
+Path(sys.argv[2]).write_text('database\tmodel\tseq_tc\tdom_tc\nModels\tModelTC.hmm\t0.004\t0.003\nModels\tModelGA.hmm\t2\nModels\tMisspelledModel\t1\nMissingA\tUnknownA\t1\nMissingB\tUnknownB\t1\nUnselected\tUnselectedModel\t1\n')
+UA_WARNINGS
+anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --database Models --skip-companion \
+                         --force-overwrite --cut-tc "$ua_dir/warning-cutoffs.tsv" $thread_controller > "$ua_dir/warnings.log" 2>&1
+[ "$(grep -c 'Unknown database names in --cut-tc:' "$ua_dir/warnings.log")" -eq 1 ]
+[ "$(grep -c 'were not found among the models' "$ua_dir/warnings.log")" -eq 1 ]
+ASSERT_FILE_CONTAINS "$ua_dir/warnings.log" 'MissingA, MissingB'
+ASSERT_FILE_CONTAINS "$ua_dir/warnings.log" MisspelledModel
+if grep -q UnselectedModel "$ua_dir/warnings.log"; then exit 1; fi
+cp "$ua_dir/manifest.json" "$ua_dir/data/manifest.json"
+
+INFO "Reading legacy database types and paths after moving annotation directories"
+for prefix in old-output /old/location; do
+    python - "$ua_dir/manifest.json" "$ua_dir/data/manifest.json" "$prefix" <<'UA_LEGACY'
+import json
+import sys
+from pathlib import Path
+manifest = json.loads(Path(sys.argv[1]).read_text())
+manifest['Multi']['type'] = 'diamond'
+for entry in list(manifest.values()) + [manifest['Models']['companion_diamond']]:
+    entry.pop('path_format', None)
+    for key in ('hmm_dir', 'dmnd_path', 'dmnd_base', 'id_mapping_path'):
+        if key in entry:
+            entry[key] = str(Path(sys.argv[3]) / entry[key])
+Path(sys.argv[2]).write_text(json.dumps(manifest))
+UA_LEGACY
+    anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --force-overwrite $thread_controller
+    anvi-export-functions -c "$ua_dir/CLI.db" -o "$ua_dir/legacy-paths.tsv"
+    for source in Models_HMM Models_DIAMOND Multi_DIAMOND; do ASSERT_FILE_CONTAINS "$ua_dir/legacy-paths.tsv" "$source"; done
+done
+cp "$ua_dir/manifest.json" "$ua_dir/data/manifest.json"
+
+INFO "Listing databases, skipping registered entries and rejecting conflicting management flags"
+anvi-setup-user-annotation-db --annotation-db-dir "$ua_dir/data" --list > "$ua_dir/list.log" 2>&1
+for name in Models Multi; do ASSERT_FILE_CONTAINS "$ua_dir/list.log" "$name"; done
+anvi-setup-user-annotation-db --annotation-db-dir "$ua_dir/data" --input-tsv "$ua_dir/cli-sources.tsv" $thread_controller
+cmp "$ua_dir/manifest.json" "$ua_dir/data/manifest.json"
+ua_snapshot "$ua_dir/CLI.db" > "$ua_dir/before.json"
+anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" $thread_controller
+ua_snapshot "$ua_dir/CLI.db" > "$ua_dir/after.json"
+cmp "$ua_dir/before.json" "$ua_dir/after.json"
+EXPECT_FAIL "list combined with remove" anvi-setup-user-annotation-db --annotation-db-dir "$ua_dir/data" --list --remove Models
+EXPECT_FAIL "an empty removal name" anvi-setup-user-annotation-db --annotation-db-dir "$ua_dir/data" --remove ''
+EXPECT_FAIL "an unknown removal name" anvi-setup-user-annotation-db --annotation-db-dir "$ua_dir/data" --remove Missing
+EXPECT_FAIL "list combined with setup" anvi-setup-user-annotation-db --annotation-db-dir "$ua_dir/data" --list --input-tsv "$ua_dir/cli-sources.tsv"
+EXPECT_FAIL "remove combined with reset" anvi-setup-user-annotation-db --annotation-db-dir "$ua_dir/data" --remove Models --reset
+cmp "$ua_dir/manifest.json" "$ua_dir/data/manifest.json"
+
+INFO "Removing companion databases and mappings without changing other entries"
+cp -R "$ua_dir/data" "$ua_dir/removable"
+anvi-setup-user-annotation-db --annotation-db-dir "$ua_dir/removable" --remove Models
+[ ! -d "$ua_dir/removable/hmm/Models" ]
+[ ! -f "$ua_dir/removable/diamond/Models.dmnd" ]
+[ ! -f "$ua_dir/removable/diamond/Models_id_mapping.json" ]
+[ -f "$ua_dir/removable/diamond/Multi.dmnd" ]
+anvi-setup-user-annotation-db --annotation-db-dir "$ua_dir/removable" --remove Multi
+[ -z "$(find "$ua_dir/removable/diamond" -type f -print)" ]
+python - "$ua_dir/removable/manifest.json" <<'UA_REMOVED'
+import json
+import sys
+with open(sys.argv[1]) as f:
+    assert json.load(f) == {}
+UA_REMOVED
+anvi-setup-user-annotation-db --annotation-db-dir "$ua_dir/removable" --list
+
+INFO "Protecting input files from reset and external paths from removal"
+cp -R "$ua_dir/data" "$ua_dir/guarded"
+cp "$ua_dir/models.hmm.gz" "$ua_dir/guarded/input.hmm.gz"
+cp "$ua_dir/SwissProt.faa" "$ua_dir/guarded/input.faa"
+cp "$ua_dir/cli-sources.tsv" "$ua_dir/guarded/sources.tsv"
+printf 'Nested\t%s\n' "$ua_dir/guarded/input.hmm.gz" > "$ua_dir/nested-model.tsv"
+printf 'Nested\t%s\t%s\n' "$ua_dir/models.hmm.gz" "$ua_dir/guarded/input.faa" > "$ua_dir/nested-companion.tsv"
+for source in "$ua_dir/guarded/sources.tsv" "$ua_dir/nested-model.tsv" "$ua_dir/nested-companion.tsv"; do
+    EXPECT_FAIL "reset would delete an input" anvi-setup-user-annotation-db --annotation-db-dir "$ua_dir/guarded" --input-tsv "$source" --reset
+    cmp "$ua_dir/manifest.json" "$ua_dir/guarded/manifest.json"
+    [ -f "$ua_dir/guarded/input.hmm.gz" ]
+    [ -f "$ua_dir/guarded/input.faa" ]
+    [ -f "$ua_dir/guarded/sources.tsv" ]
+done
+printf 'preserve this file\n' > "$ua_dir/outside.dmnd"
+ln -s "$ua_dir/outside.dmnd" "$ua_dir/guarded/outside.dmnd"
+for external in "$ua_dir/outside.dmnd" "$ua_dir/guarded/outside.dmnd"; do
+    python - "$ua_dir/manifest.json" "$ua_dir/guarded/manifest.json" "$external" <<'UA_EXTERNAL'
+import json
+import sys
+from pathlib import Path
+manifest = json.loads(Path(sys.argv[1]).read_text())
+manifest['External'] = {'type': 'fasta', 'path_format': 'absolute', 'dmnd_path': sys.argv[3]}
+Path(sys.argv[2]).write_text(json.dumps(manifest))
+UA_EXTERNAL
+    cp "$ua_dir/guarded/manifest.json" "$ua_dir/unsafe-manifest.json"
+    EXPECT_FAIL "a manifest path outside the annotation directory" anvi-setup-user-annotation-db --annotation-db-dir "$ua_dir/guarded" --remove External
+    cmp "$ua_dir/unsafe-manifest.json" "$ua_dir/guarded/manifest.json"
+    ASSERT_FILE_CONTAINS "$ua_dir/outside.dmnd" 'preserve this file'
+done
+anvi-setup-user-annotation-db --annotation-db-dir "$ua_dir/guarded" --input-tsv "$ua_dir/cli-sources.tsv" --reset $thread_controller
+[ ! -f "$ua_dir/guarded/input.hmm.gz" ]
+[ ! -f "$ua_dir/guarded/input.faa" ]
+[ ! -f "$ua_dir/guarded/sources.tsv" ]
+[ ! -L "$ua_dir/guarded/outside.dmnd" ]
+[ -f "$ua_dir/outside.dmnd" ]
+python - "$ua_dir/guarded/manifest.json" <<'UA_RESET'
+import json
+import sys
+with open(sys.argv[1]) as f:
+    assert set(json.load(f)) == {'Models', 'Multi'}
+UA_RESET
+
+INFO "Ensuring setup programming errors propagate and restore the caller's logger"
+python - "$ua_dir" <<'UA_PROGRAMMING_ERROR'
+import argparse
+import sys
+from pathlib import Path
+from unittest import mock
+import anvio.terminal as terminal
+from anvio.user_annotation import UserAnnotationDBSetup
+
+root = Path(sys.argv[1])
+(root / 'broken-setup.tsv').write_text(f'Broken\t{root / "SwissProt.faa"}\n')
+run, progress = terminal.Run(verbose=False), terminal.Progress(verbose=False)
+original_log = str(root / 'caller.log')
+run.log_file_path = original_log
+setup = UserAnnotationDBSetup(argparse.Namespace(input_tsv=str(root / 'broken-setup.tsv'),
+                                                 annotation_db_dir=str(root / 'broken-setup'), num_threads=1),
+                             run=run, progress=progress)
+with mock.patch('anvio.user_annotation.Diamond.makedb', side_effect=KeyError('Simulated programming error')):
+    try:
+        setup.process()
+    except KeyError:
+        pass
+    else:
+        raise AssertionError('Setup hid a programming error')
+assert run.log_file_path == original_log and progress.pid is None
+UA_PROGRAMMING_ERROR
+
+INFO "Custom annotation component tests passed"
+)
+# End custom annotation component tests.
 
 INFO "Reformat the contigs FASTA"
 anvi-script-reformat-fasta $files/contigs.fa -o $output_dir/contigs.fa \
