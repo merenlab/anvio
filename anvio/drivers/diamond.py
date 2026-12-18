@@ -111,6 +111,13 @@ class Diamond:
                                "errors may disappear if you were to setup your search databases from scratch." % (process, self.run.log_file_path))
 
 
+    def check_exit_code(self, exit_code, program):
+        if exit_code:
+            raise ConfigError(f"{program} failed with exit code {exit_code}, and its output may be "
+                              f"incomplete. Please check the log file to see what went wrong: "
+                              f"'{self.run.log_file_path}'")
+
+
     def makedb(self, output_file_path=None):
         self.run.warning(None, header="DIAMOND MAKEDB", lc="green")
         self.progress.new('DIAMOND')
@@ -237,9 +244,14 @@ class Diamond:
 
         self.run.info('DIAMOND blastp stdin cmd', ' '.join([str(p) for p in cmd_line]), quiet=(not anvio.DEBUG))
 
-        output = utils.run_command_STDIN(cmd_line, self.run.log_file_path, '>seq\n%s' % sequence,remove_log_file_if_exists=False)
+        output, exit_code = utils.run_command_STDIN(cmd_line, self.run.log_file_path,
+                                                    '>seq\n%s' % sequence,
+                                                    remove_log_file_if_exists=False,
+                                                    return_exit_code=True)
 
         self.progress.end()
+
+        self.check_exit_code(exit_code, 'DIAMOND blastp')
 
         self.run.info('Diamond blastp results', '%d lines were returned from STDIN call' % len(output))
 
@@ -273,9 +285,13 @@ class Diamond:
         self.progress.new('DIAMOND')
         self.progress.update('running blastp (using %d thread(s)) ...' % self.num_threads)
 
-        output = utils.run_command_STDIN(cmd_line, self.run.log_file_path, multisequence,remove_log_file_if_exists=False)
+        output, exit_code = utils.run_command_STDIN(cmd_line, self.run.log_file_path, multisequence,
+                                                    remove_log_file_if_exists=False,
+                                                    return_exit_code=True)
 
         self.progress.end()
+
+        self.check_exit_code(exit_code, 'DIAMOND blastp')
 
         self.run.info('Diamond blastp results', '%d lines were returned from STDIN call' % len(output))
         return(output)
