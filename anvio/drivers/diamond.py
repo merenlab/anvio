@@ -63,7 +63,6 @@ class Diamond:
         if not self.target_fasta:
             self.target_fasta = self.query_fasta
 
-        self.search_output_path = 'diamond-search-results'
         self.tabular_output_path = 'diamond-search-results.txt'
 
         if not self.run.log_file_path:
@@ -77,7 +76,7 @@ class Diamond:
 
 
     def get_blast_results(self):
-        force_makedb, force_blastp, force_view = False, False, False
+        force_makedb, force_blastp = False, False
 
         if self.overwrite_output_destinations:
             force_makedb = True
@@ -86,18 +85,12 @@ class Diamond:
             self.run.warning("Notice: A diamond database is found in the output directory, and will be used!")
         else:
             self.makedb()
-            force_blastp, force_view = True, True
+            force_blastp = True
 
         if os.path.exists(self.tabular_output_path) and not force_blastp:
             self.run.warning("Notice: A DIAMOND search result is found in the output directory: skipping BLASTP!")
         else:
             self.blastp()
-            force_view = True
-
-        if os.path.exists(self.tabular_output_path) and not force_view:
-            self.run.warning("Notice: A DIAMOND tabular output is found in the output directory. Anvi'o will not generate another one!")
-        else:
-            self.view()
 
         return self.tabular_output_path
 
@@ -183,6 +176,10 @@ class Diamond:
         self.progress.end()
 
         self.check_exit_code(exit_code, 'DIAMOND blastp')
+        self.check_output(self.tabular_output_path, 'blastp')
+
+        if self.names_dict:
+            self.ununique_search_results()
 
         self.run.info('Search results', self.tabular_output_path)
 
@@ -301,46 +298,26 @@ class Diamond:
         return(output)
 
 
-    def view(self):
-        self.run.warning(None, header="DIAMOND VIEW", lc="green")
+    def ununique_search_results(self):
+        # self.tabular_output_path contains information only about unique entries. We will expand it
+        # here so downstream analyses do not need to pay attention to this detail.
+        try:
+            int(self.outfmt)
+        except:
+            if not self.outfmt.startswith("6 qseqid sseqid"):
+                raise ConfigError("drivers.diamond :: You can't supply a names_dict when running "
+                                  "blastp(...) unless your outfmt starts with '6 qseqid sseqid'. "
+                                  "Update utils.ununique_BLAST_tabular_output to fix this problem. "
+                                  "If you're a user, please report this on github.")
+
+        self.run.info('self.names_dict is found', 'Un-uniqueing the tabular output', quiet=True)
+
         self.progress.new('DIAMOND')
-        self.progress.update('generating tabular output (using %d thread(s)) ...' % self.num_threads)
+        self.progress.update('Un-uniqueing the tabular output ...')
 
-        cmd_line = ['diamond',
-                    'view',
-                    '-a', self.search_output_path + '.daa',
-                    '-o', self.tabular_output_path,
-                    '-p', self.num_threads,
-                    '--outfmt', *self.outfmt.split()]
-
-        self.run.info('Command line', ' '.join([str(x) for x in cmd_line]), quiet=True)
-
-        utils.run_command(cmd_line, self.run.log_file_path)
-
-        self.check_output(self.tabular_output_path, 'view')
-
-        if self.names_dict:
-            # if we are here, this means the self.tabular_output_path contains information only about unique
-            # entries. We will expand it here so downstream analyses do not need to pay attention to this
-            # detail.
-            self.run.info('self.names_dict is found', 'Un-uniqueing the tabular output', quiet=True)
-            self.progress.update('Un-uniqueing the tabular output ...')
-
-            try:
-                int(self.outfmt)
-            except:
-                if not self.outfmt.startswith("6 qseqid sseqid"):
-                    self.progress.end()
-                    raise ConfigError("drivers.diamond :: You can't supply a names_dict when running "
-                                      "view(...) unless your outfmt starts with '6 qseqid sseqid'. Update "
-                                      "utils.ununique_BLAST_tabular_output to fix this problem. If you're a "
-                                      "user, please report this on github.")
-
-            utils.ununique_BLAST_tabular_output(self.tabular_output_path, self.names_dict)
+        utils.ununique_BLAST_tabular_output(self.tabular_output_path, self.names_dict)
 
         self.progress.end()
-
-        self.run.info('Diamond %s tabular output file' % ('un-uniqued' if self.names_dict else ''), self.tabular_output_path)
 
 
     def view_as_dataframe(self, results_path):

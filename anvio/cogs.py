@@ -424,13 +424,11 @@ class COGs:
 
         diamond.target_fasta = self.available_db_search_program_targets['diamond']
         self.run.log_file_path = self.log_file_path or os.path.join(self.temp_dir_path, 'log.txt')
-        diamond.search_output_path = os.path.join(self.temp_dir_path, 'diamond-search-results')
         diamond.tabular_output_path = os.path.join(self.temp_dir_path, 'diamond-search-results.txt')
 
         diamond.max_target_seqs = 1
 
         diamond.blastp()
-        diamond.view()
 
         return diamond.tabular_output_path
 
