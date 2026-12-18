@@ -1047,8 +1047,13 @@ def start_command(cmdline, log_file_path, stdout=subprocess.PIPE, stderr=subproc
         raise ConfigError("The command failed for the following reason: '%s' ('%s')" % (e, cmdline))
 
 
-def run_command_STDIN(cmdline, log_file_path, input_data, first_line_of_log_is_cmdline=True, remove_log_file_if_exists=True):
-    """Uses subprocess.Popen and sends data to your `cmdline` through STDIN"""
+def run_command_STDIN(cmdline, log_file_path, input_data, first_line_of_log_is_cmdline=True,
+                      remove_log_file_if_exists=True, return_exit_code=False):
+    """Uses subprocess.Popen and sends data to your `cmdline` through STDIN.
+
+    Returns the output of the command, including STDERR, or, with `return_exit_code`, a tuple
+    containing the output and the exit code.
+    """
     cmdline = format_cmdline(cmdline)
 
     filesnpaths.is_output_file_writable(log_file_path)
@@ -1062,6 +1067,10 @@ def run_command_STDIN(cmdline, log_file_path, input_data, first_line_of_log_is_c
 
         p = subprocess.Popen(cmdline, stdout=subprocess.PIPE, stdin=subprocess.PIPE, stderr=subprocess.STDOUT)
         ret_val = p.communicate(input=input_data.encode('utf-8'))[0]
+
+        if return_exit_code:
+            return ret_val.decode(), p.returncode
+
         return ret_val.decode()
     except OSError as e:
         raise ConfigError("command was failed for the following reason: '%s' ('%s')" % (e, cmdline))
