@@ -5605,7 +5605,8 @@ class DatabaseMerger(object):
             if is_threshold_feature_stem:
                 summary_N.feature_threshold_start = int(db_value.split(',')[0]) - length_5prime if isinstance(db_value, str) else -1000
             else:
-                summary_N.feature_threshold_start = -1000 if np.isnan(db_value) else db_value - length_5prime
+                # A column without any value loads as None rather than NaN.
+                summary_N.feature_threshold_start = -1000 if pd.isna(db_value) else int(db_value) - length_5prime
 
             dict_N_summary[summary_N.name] = summary_N
 
