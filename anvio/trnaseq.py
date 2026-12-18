@@ -2417,16 +2417,18 @@ class TRNASeqDataset(object):
             # Reaching this point means that there are multiple Tf with "complete profiles" in the
             # cluster.
 
-            # If the two shortest Tf with complete feature profiles differ by the
-            # post-transcriptionally added 5'-G of tRNA-His, then they should both be maintained as
-            # separate Tf.
+            # If the two shortest Tf with complete feature profiles differ by the 5'-G of tRNA-His
+            # (G-1), the Tf with G-1 represents an Nf that also holds the Tf lacking it only when it
+            # has more reads. Otherwise, it is consolidated into the Tf lacking G-1, like other
+            # longer Tf with complete profiles.
             if seqs_Tf[complete_profile_indices[-2]].has_His_G:
                 if seqs_Tf[complete_profile_indices[-1]].string == seqs_Tf[complete_profile_indices[-2]].string[1: ]:
 
                     if len(complete_profile_indices) == 2:
                         assert complete_profile_indices[-2] == 0
-                        dict_Tf_His[seqs_Tf[1].name] = seqs_Tf
-                        continue
+                        if seqs_Tf[0].read_count > seqs_Tf[1].read_count:
+                            dict_Tf_His[seqs_Tf[1].name] = seqs_Tf
+                            continue
 
                     # Perhaps more than two Tf in the cluster have "complete" profiles, though this
                     # has not been checked. In this case, consolidate the Tf, retaining the profile
