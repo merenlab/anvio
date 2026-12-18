@@ -191,43 +191,6 @@ class Diamond:
         self.run.info('Search results', self.tabular_output_path)
 
 
-    def blastp_stdout(self):
-        self.run.warning(None, header="DIAMOND BLASTP STDOUT", lc="green")
-        self.run.info("Additional params for blastp", self.additional_params_for_blastp, mc='green')
-
-        cmd_line = ['diamond',
-                    'blastp',
-                    '-q', self.query_fasta,
-                    '-d', self.target_fasta,
-                    '-p', self.num_threads,
-                    '--outfmt', *self.outfmt.split()]
-
-        if self.max_target_seqs:
-            cmd_line.extend(['--max-target-seqs', self.max_target_seqs])
-
-        if self.min_pct_id:
-            cmd_line.extend(['--id', self.min_pct_id])
-
-        if self.evalue:
-            cmd_line.extend(['--evalue', self.evalue])
-
-        if self.additional_params_for_blastp:
-            cmd_line.extend(self.additional_params_for_blastp.split())
-
-        self.run.info('Command line', ' '.join([str(p) for p in cmd_line]), quiet=(not anvio.DEBUG))
-
-
-        shell_cmd_line=' '.join(str(x) for x in cmd_line)
-        out_bytes, ret_code = utils.get_command_output_from_shell(shell_cmd_line)
-
-        try:
-            decode_out=out_bytes.decode("utf-8")
-        except:
-            decode_out=out_bytes
-
-        return(decode_out)
-
-
     def blastp_stdin(self, sequence):
         self.run.warning(None, header="DIAMOND BLASTP STDIN", lc="green")
         self.run.info("Additional params for blastp", self.additional_params_for_blastp, mc='green')
