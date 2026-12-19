@@ -76,6 +76,7 @@ Nb: N with subs but not indels
 Nqf: Nf with full profile but no subs (only important as queries in finding indels)
 Nq: Nqf or Nc queried against Nb targets to find indels
 Ni: N with indels and optionally subs
+Nu: N that is not part of M, unlike Nb and Ni (only used in `anvi-merge-trnaseq`)
 
 T: Trimmed seq
 --------------
@@ -5029,6 +5030,7 @@ class NormalizedSequenceSummary(object):
         'name',
         'sample_id',
         'string',
+        'string_without_his_position_0',
         'anticodon_string',
         'feature_dict',
         'feature_threshold_start',
@@ -5202,6 +5204,10 @@ class DatabaseMerger(object):
         'deletion_nonspecific_coverages',
         'consensus_sequence'
     ]
+
+    # The longest N of a seed are only removed when the shorter N contradicting their 5' end have at
+    # least this many times the coverage of the N supporting it.
+    CONTRADICTION_COVERAGE_RATIO = 1.0
 
     def __init__(self, args=None, run=terminal.Run(), progress=terminal.Progress()):
         self.run = run
@@ -5603,7 +5609,15 @@ class DatabaseMerger(object):
                         # N/A in string columns where the feature is a stem load as `None`.
                         feature_dict[feature_index_col] = -1000
 
+            # N that differ only by the 5'-G of tRNA-His join one seed through this string.
+            if feature_dict['trna_his_position_0_start'] == 0:
+                summary_N.string_without_his_position_0 = summary_N.string[1: ]
+            else:
+                summary_N.string_without_his_position_0 = summary_N.string
+
             db_value = getattr(info_N, threshold_feature)
+            # Unlike feature indices, the threshold start is not shifted when N joins a longer seed,
+            # as it only records whether the profile of N reaches the threshold feature.
             if is_threshold_feature_stem:
                 summary_N.feature_threshold_start = int(db_value.split(',')[0]) - length_5prime if isinstance(db_value, str) else -1000
             else:
@@ -5715,7 +5729,6 @@ class DatabaseMerger(object):
                     # convenience, replace it with np.nan.
                     new_feature_dict[feature] = np.nan
         summary_N.feature_dict = new_feature_dict
-        summary_N.feature_threshold_start + elongation_length
 
 
     def form_seeds(self):
@@ -5728,6 +5741,10 @@ class DatabaseMerger(object):
         shared identically (not as a subsequence) between samples, then N from the samples and any M
         that N are part of are combined into a single seed. The seed sequence is that of the longest
         N and need not be found in every sample.
+
+        N that differ only by the 5'-G of tRNA-His count as identical, so one seed holds the forms
+        of the tRNA with and without the G, and the G starts the seed. Whether the seed keeps the G
+        is left to the coverage of the two forms in remove_contradicted_fiveprime_ends.
 
         It is a heuristic to exactly match N, rather than to check whether one N is a 3' subsequence
         of the other, or to instead compare underlying trimmed sequences making up N. This heuristic
@@ -5750,8 +5767,9 @@ class DatabaseMerger(object):
                 # Process Nu.
                 string_Nu = summary_Nu.string
                 try:
-                    # Nu has already been found in another dataset.
-                    seed = string_N_seed_dict[string_Nu]
+                    # Nu, or Nu with or without the 5'-G of tRNA-His, has already been found in
+                    # another dataset.
+                    seed = string_N_seed_dict[summary_Nu.string_without_his_position_0]
                 except KeyError:
                     # Create a new seed based on Nu.
                     seed = SeedSequence()
@@ -5760,16 +5778,26 @@ class DatabaseMerger(object):
                     seed.meets_feature_threshold = True if summary_Nu.feature_threshold_start >= 0 else False
                     seed.summaries_Nu = [summary_Nu]
                     seed.summaries_M = []
-                    string_N_seed_dict[string_Nu] = seed
+                    string_N_seed_dict[summary_Nu.string_without_his_position_0] = seed
                     continue
 
                 if len(string_Nu) < len(seed.string):
                     # Nu is shorter than the existing seed. This implies that the seed was formed
-                    # from a longer M in another dataset. Extend Nu coverage arrays the needed
-                    # amount at the 5' end. (Note: It is impossible here for Nu to be longer than
-                    # the seed.)
+                    # from a longer M in another dataset, or from N with the 5'-G of tRNA-His that
+                    # Nu lacks. Extend Nu coverage arrays the needed amount at the 5' end.
                     elongation_5prime = np.zeros(len(seed.string) - len(string_Nu), int)
                     self.elongate_normalized_sequence_fiveprime(summary_Nu, elongation_5prime)
+                elif len(string_Nu) > len(seed.string):
+                    # Nu has the 5'-G of tRNA-His that the seed lacks, so the seed takes the
+                    # sequence of Nu, as it would that of a longer M.
+                    elongation_5prime = np.zeros(len(string_Nu) - len(seed.string), int)
+                    for other_summary_Nu in seed.summaries_Nu:
+                        self.elongate_normalized_sequence_fiveprime(other_summary_Nu, elongation_5prime)
+                    for summary_M in seed.summaries_M:
+                        self.elongate_modified_sequence_fiveprime(summary_M, elongation_5prime)
+                    seed.name = summary_Nu.name + '_' + sample_id
+                    seed.string = string_Nu
+                    seed.meets_feature_threshold = True if summary_Nu.feature_threshold_start >= 0 else False
                 seed.summaries_Nu.append(summary_Nu)
 
             for summary_M in summaries_M:
@@ -5779,7 +5807,7 @@ class DatabaseMerger(object):
                 for summary_Nb in summary_M.summaries_Nb:
                     try:
                         # Nb is represented in another dataset.
-                        seed = string_N_seed_dict[summary_Nb.string]
+                        seed = string_N_seed_dict[summary_Nb.string_without_his_position_0]
                     except KeyError:
                         continue
                     seed_dict[seed.name] = seed
@@ -5799,7 +5827,7 @@ class DatabaseMerger(object):
                     else:
                         seed.meets_feature_threshold = False
                     for summary_Nb in summary_M.summaries_Nb:
-                        string_N_seed_dict[summary_Nb.string] = seed
+                        string_N_seed_dict[summary_Nb.string_without_his_position_0] = seed
                     continue
 
                 if len(seed_dict) == 1:
@@ -5828,7 +5856,7 @@ class DatabaseMerger(object):
                             seed.meets_feature_threshold = False
                     seed.summaries_M.append(summary_M)
                     for summary_Nb in summary_M.summaries_Nb:
-                        string_N_seed_dict[summary_Nb.string] = seed
+                        string_N_seed_dict[summary_Nb.string_without_his_position_0] = seed
                     continue
 
                 # To reach this point, M must map to >1 seed.
@@ -5911,10 +5939,10 @@ class DatabaseMerger(object):
                 new_seed.summaries_M.append(summary_M)
 
                 for summary_Nu in new_seed.summaries_Nu:
-                    string_N_seed_dict[summary_Nu.string] = new_seed
+                    string_N_seed_dict[summary_Nu.string_without_his_position_0] = new_seed
                 for summary_M in new_seed.summaries_M:
                     for summary_Nb in summary_M.summaries_Nb:
-                        string_N_seed_dict[summary_Nb.string] = new_seed
+                        string_N_seed_dict[summary_Nb.string_without_his_position_0] = new_seed
 
         self.progress.update_pid(pid)
         self.progress.update("...")
@@ -5926,11 +5954,6 @@ class DatabaseMerger(object):
 
         self.progress.update_pid(pid)
         self.progress.update("Checking feature profiles")
-        # Reads with extra 5' nts beyond the acceptor stem sometimes generate false positive tRNA
-        # feature profiles. These erroneous profiles shoehorn the 5' extra nts into the profile
-        # through nt accommodation in variable-length sections of the profile, such as the D loop.
-        # Make sure there are no N shorter than the seed sequence that have a full-length profile.
-
         # The algorithm requires seq summaries sorted in descending order of seq length.
         for seed in seeds:
             seed.summaries_Nu = sorted([summary_Nu for summary_Nu in seed.summaries_Nu],
@@ -5941,170 +5964,11 @@ class DatabaseMerger(object):
                 summary_M.summaries_Nb = sorted([summary_Nb for summary_Nb in summary_M.summaries_Nb],
                                                 key=lambda summary_Nb: -len(summary_Nb.string))
 
-        names_seeds_with_conflict = set()
-        seed_indices_below_feature_threshold = []
-        for seed_index, seed in enumerate(seeds):
-            while True:
-                # Remove the longest N (Nu or Nb) with inconsistent full-length profiles until only
-                # N with consistent full-length profiles remain. Exit the while loop at that point.
-                seed_length = len(seed.string)
-                longest_Nu_indices = []
-                longest_Nb_indices = []
-                # Get the feature profile of the first N with the same seq as the seed plus a
-                # full-length profile.
-                seed_features = None
-                # The following variable is used for a specific circumstance. Nu are searched before
-                # M. An Nu the same length as the seed with a full-length profile may not be found
-                # while a shorter Nu with a full-length profile is found, apparently a conflict.
-                # However, an M the same length as the seed with a full-length profile and a
-                # tRNA-His 5'-G can subsequently explain the full-length profile of the shorter Nu.
-                check_His_G = False
-                # Search for a conflict between the full-length profile of a shorter seq and the
-                # seed profile.
-                found_conflict = False
-
-                for index_Nu, summary_Nu in enumerate(seed.summaries_Nu):
-                    if len(summary_Nu.string) == seed_length:
-                        longest_Nu_indices.append(index_Nu)
-                        if seed_features:
-                            # Only record the first qualifying profile.
-                            pass
-                        elif summary_Nu.feature_dict['fiveprime_acceptor_stem_sequence_start'] >= -10:
-                            # Extrapolated acceptor stems, e.g., with starts of -1, can be
-                            # discredited.
-                            seed_features = tuple(summary_Nu.feature_dict.values())
-                        else:
-                            # The seed does not have a full-length profile, so stop looking.
-                            break
-                    elif summary_Nu.feature_dict['fiveprime_acceptor_stem_sequence_start'] >= 0:
-                        # A shorter N than the seed was assigned a full-length profile. This
-                        # indicates a conflict (with one exception involving tRNA-His 5'-G), and the
-                        # longest N will be removed from the seed.
-                        if seed_features:
-                            if seed_features[0] == 0:
-                                if (summary_Nu.feature_dict['fiveprime_acceptor_stem_sequence_start'] == 1
-                                    and ANTICODON_AA_DICT[summary_Nu.anticodon_string] == 'His'):
-                                    # The longest N was also assigned a full-length profile and only
-                                    # differs from the shorter profile by a 5'-G at the end of
-                                    # tRNA-His, so a conflict was not found.
-                                    break
-                        if (not seed_features
-                            and summary_Nu.feature_dict['fiveprime_acceptor_stem_sequence_start'] == 1
-                            and ANTICODON_AA_DICT[summary_Nu.anticodon_string] == 'His'):
-                            check_His_G = True
-                        found_conflict = True
-                        break
-
-                for index_M, summary_M in enumerate(seed.summaries_M):
-                    if len(summary_M.consensus_string) == seed_length:
-                        for index_Nb, summary_Nb in enumerate(summary_M.summaries_Nb):
-                            # Each M consists of Nb which may be of varying lengths.
-                            if len(summary_Nb.string) == seed_length:
-                                longest_Nb_indices.append((index_M, index_Nb))
-                                if seed_features:
-                                    pass
-                                if summary_Nb.feature_dict['fiveprime_acceptor_stem_sequence_start'] >= -10:
-                                    seed_features = tuple(summary_Nb.feature_dict.values())
-                                    if check_His_G:
-                                        if seed_features[0] == 0:
-                                            found_conflict = False
-                                else:
-                                    # The seed does not have a full-length profile, so stop
-                                    # searching M.
-                                    break
-                        else:
-                            continue
-                        # To reach this point, it was found that the seed does not have a
-                        # full-length profile, so stop searching.
-                        break
-                    else:
-                        for summary_Nb in summary_M.summaries_Nb:
-                            if summary_Nb.feature_dict['fiveprime_acceptor_stem_sequence_start'] >= 0:
-                                if seed_features:
-                                    if seed_features[0] == 0:
-                                        if (summary_Nb.feature_dict['fiveprime_acceptor_stem_sequence_start'] == 1
-                                            and ANTICODON_AA_DICT[summary_Nb.anticodon_string] == 'His'):
-                                            break
-                                found_conflict = True
-                                break
-
-                if not found_conflict:
-                    try:
-                        max_length_Nu = len(seed.summaries_Nu[0].string)
-                    except IndexError:
-                        max_length_Nu = 0
-                    try:
-                        max_length_M = len(seed.summaries_M[0].consensus_string)
-                    except IndexError:
-                        max_length_M = 0
-                    if not max_length_Nu:
-                        selected_summary = seed.summaries_M[0].summaries_Nb[0]
-                    elif not max_length_M:
-                        selected_summary = seed.summaries_Nu[0]
-                    else:
-                        if max_length_Nu >= max_length_M:
-                            selected_summary = seed.summaries_Nu[0]
-                        else:
-                            selected_summary = seed.summaries_M[0].summaries_Nb[0]
-                    seed.feature_dict = selected_summary.feature_dict
-
-                    if selected_summary.feature_threshold_start < 0:
-                        seed.meets_feature_threshold = False
-                        seed_indices_below_feature_threshold.append(seed_index)
-                    break
-                names_seeds_with_conflict.add(seed.name)
-
-                # Remove the longest Nu from the seed.
-                for longest_Nu_index in longest_Nu_indices[::-1]:
-                    seed.summaries_Nu.pop(longest_Nu_index)
-
-                altered_M_indices = set()
-                for longest_Nb_index in longest_Nb_indices[::-1]:
-                    seed.summaries_M[longest_Nb_index[0]].summaries_Nb.pop(longest_Nb_index[1])
-                altered_M_indices = set([longest_Nb_index[0] for longest_Nb_index in longest_Nb_indices])
-
-                # If all Nb are removed from an M, then remove M from the seed.
-                altered_M_summaries = []
-                if longest_Nb_indices:
-                    empty_M_indices = []
-                    for index_M, summary_M in enumerate(seed.summaries_M):
-                        if not summary_M.summaries_Nb:
-                            empty_M_indices.append(index_M)
-                        elif index_M in altered_M_indices:
-                            altered_M_summaries.append(summary_M)
-                    for empty_M_index in empty_M_indices[::-1]:
-                        seed.summaries_M.pop(empty_M_index)
-
-                # Find the new length of the seed.
-                max_length_Nu = 0
-                if seed.summaries_Nu:
-                    max_length_Nu = len(seed.summaries_Nu[0].string)
-                max_length_M = 0
-                for summary_M in seed.summaries_M:
-                    length_M = len(summary_M.summaries_Nb[0].string)
-                    if length_M > max_length_M:
-                        max_length_M = length_M
-                new_seed_length = max(max_length_Nu, max_length_M)
-                seed_length_diff = seed_length - new_seed_length
-
-                # Adjust the following attributes of Nu, M, and Nb summary objects that depend upon
-                # seed length: coverage array lengths, feature indices, threshold feature start,
-                # indel information (some indels may now be removed from M).
-                for summary_Nu in seed.summaries_Nu:
-                    self.shorten_normalized_sequence_fiveprime(summary_Nu, seed_length_diff)
-
-                for summary_M in seed.summaries_M:
-                    self.shorten_modified_sequence_fiveprime(summary_M, seed_length_diff)
-
-                if max_length_Nu >= max_length_M:
-                    seed.string = seed.summaries_Nu[0].string
-                    selected_summary = seed.summaries_Nu[0]
-                else:
-                    seed.string = seed.summaries_M[0].consensus_string
-                    selected_summary = seed.summaries_M[0].summaries_Nb[0]
-                seed.feature_dict = selected_summary.feature_dict
-        for seed_index in seed_indices_below_feature_threshold[::-1]:
-            seeds.pop(seed_index)
+        names_trimmed_seeds = set()
+        for seed in seeds:
+            if self.remove_contradicted_fiveprime_ends(seed):
+                names_trimmed_seeds.add(seed.name)
+        seeds = [seed for seed in seeds if seed.meets_feature_threshold]
 
 
         self.progress.update_pid(pid)
@@ -6208,7 +6072,129 @@ class DatabaseMerger(object):
         self.set_sample_indels()
 
         self.progress.end()
-        self.run.info("Candidate seeds with feature conflicts", len(names_seeds_with_conflict), nl_before=1, nl_after=1)
+        self.run.info("Candidate seeds trimmed for feature conflicts", len(names_trimmed_seeds),
+                      nl_before=1, nl_after=1)
+
+
+    def remove_contradicted_fiveprime_ends(self, seed):
+        """Remove the longest normalized sequences (N) of a seed, or trim the 5'-G of tRNA-His from
+        them, while shorter N with enough coverage contradict their 5' end, then set the feature
+        profile of the seed and whether it meets the feature threshold. Nu, M, and the Nb of each M
+        must be sorted in descending order of length.
+
+        Reads with extra 5' nts beyond the acceptor stem sometimes generate false positive tRNA
+        feature profiles. These erroneous profiles shoehorn the 5' extra nts into the profile
+        through nt accommodation in variable-length sections of the profile, such as the D loop. A
+        shorter N with a correct profile then places the 5' end of the tRNA, nt 1 or the 5'-G of
+        tRNA-His, after the first nt of the seed, as N are aligned at their 3' ends.
+
+        Shorter N can be artifacts too. A modification-induced deletion, for example, can make a
+        read's profile place the 5' end of the tRNA too far 3'. Coverage therefore settles the
+        conflict. N are aligned at their 3' ends, so the profile of each shorter N implies where in
+        the seed the tRNA starts. If that start is the first nt of the seed, the shorter N agrees
+        with the longest N. This includes reads missing nt 1, whose profiles still infer where nt 1
+        would be. If that start falls further into the seed, the shorter N implies that the longest
+        N carry extra 5' nts, and it contradicts them. The longest N are removed only if the
+        coverage of the contradicting N is at least CONTRADICTION_COVERAGE_RATIO times that of the
+        longest N and the agreeing N together.
+
+        N lacking only the 5'-G of tRNA-His contradict longest N with it like any other shorter N:
+        the tRNA-His of some lineages lack the 5'-G, and reads of other tRNAs with an extra 5' G and
+        a misread anticodon, as in tRNA-Gln, can be profiled as tRNA-His. Longest N with the 5'-G
+        are not removed when contradicted, but trimmed of the G, which keeps their reads in the seed
+        with the G as an extra 5' nt.
+
+        Returns
+        =======
+        bool
+            True if N were removed from the seed or trimmed.
+        """
+        removed_N = False
+        while True:
+            seed_length = len(seed.string)
+            summaries_N = seed.summaries_Nu + [summary_Nb for summary_M in seed.summaries_M
+                                               for summary_Nb in summary_M.summaries_Nb]
+            longest_summaries_N = [summary_N for summary_N in summaries_N
+                                   if len(summary_N.string) == seed_length]
+
+            supporting_cov = sum([summary_N.mean_spec_cov for summary_N in longest_summaries_N])
+            contradicting_cov = 0
+            for summary_N in summaries_N:
+                if len(summary_N.string) == seed_length:
+                    continue
+                feature_dict = summary_N.feature_dict
+                # Missing features have impossibly negative indices.
+                fiveprime_start = feature_dict['trna_his_position_0_start']
+                if fiveprime_start < 0:
+                    fiveprime_start = feature_dict['fiveprime_acceptor_stem_sequence_start']
+                if fiveprime_start == 0:
+                    supporting_cov += summary_N.mean_spec_cov
+                elif fiveprime_start > 0:
+                    contradicting_cov += summary_N.mean_spec_cov
+
+            required_cov = self.CONTRADICTION_COVERAGE_RATIO * supporting_cov
+            if not contradicting_cov or contradicting_cov < required_cov:
+                break
+
+            removed_N = True
+            # N with the 5'-G of tRNA-His stay in the seed with strings lacking it, and the cut
+            # below removes the G from their coverage.
+            trimmed_summaries_N = [summary_N for summary_N in longest_summaries_N
+                                   if summary_N.feature_dict['trna_his_position_0_start'] == 0]
+            for summary_N in trimmed_summaries_N:
+                summary_N.string = summary_N.string[1: ]
+            seed.summaries_Nu = [summary_Nu for summary_Nu in seed.summaries_Nu
+                                 if len(summary_Nu.string) < seed_length]
+            for summary_M in seed.summaries_M:
+                summaries_Nb = []
+                for summary_Nb in summary_M.summaries_Nb:
+                    if len(summary_Nb.string) < seed_length:
+                        summaries_Nb.append(summary_Nb)
+                        continue
+                    # The coverage of M also includes that of Ni, which are not tracked, so remove
+                    # the coverage of the Nb rather than summing that of the remaining Nb.
+                    for nt in UNAMBIG_NTS:
+                        summary_M.spec_nt_covs_dict[nt] -= summary_Nb.spec_nt_covs_dict[nt]
+                        summary_M.nonspec_nt_covs_dict[nt] -= summary_Nb.nonspec_nt_covs_dict[nt]
+                summary_M.summaries_Nb = summaries_Nb
+            seed.summaries_M = [summary_M for summary_M in seed.summaries_M
+                                if summary_M.summaries_Nb]
+
+            # Adjust the attributes of Nu, M, and Nb summary objects that depend upon seed length:
+            # coverage array lengths, feature indices, indel information (some indels may now be
+            # removed from M).
+            max_length_Nu = len(seed.summaries_Nu[0].string) if seed.summaries_Nu else 0
+            max_length_M = max([len(summary_M.summaries_Nb[0].string)
+                                for summary_M in seed.summaries_M], default=0)
+            new_seed_length = max(max_length_Nu, max_length_M)
+            cut_length = seed_length - new_seed_length
+            for summary_Nu in seed.summaries_Nu:
+                self.shorten_normalized_sequence_fiveprime(summary_Nu, cut_length)
+            for summary_M in seed.summaries_M:
+                self.shorten_modified_sequence_fiveprime(summary_M, cut_length)
+            for summary_N in trimmed_summaries_N:
+                # The G is now an extra 5' nt of the reads, outside the profile and mean coverage.
+                summary_N.feature_dict['trna_his_position_0_start'] = -1000
+                summary_N.feature_dict['trna_his_position_0_stop'] = -1000
+                summary_N.mean_spec_cov = summary_N.spec_covs.mean()
+
+            if max_length_Nu == new_seed_length:
+                seed.string = seed.summaries_Nu[0].string
+            else:
+                # Consensus sequences of M now span the seed even where their Nb do not, so take one
+                # from an M with an Nb spanning the seed.
+                for summary_M in seed.summaries_M:
+                    if len(summary_M.summaries_Nb[0].string) == new_seed_length:
+                        seed.string = summary_M.consensus_string
+                        break
+
+        # The seed takes the profile of its first longest N, Nu before Nb.
+        first_longest_summary_N = longest_summaries_N[0]
+        seed.feature_dict = first_longest_summary_N.feature_dict
+        if first_longest_summary_N.feature_threshold_start < 0:
+            seed.meets_feature_threshold = False
+
+        return removed_N
 
 
     def elongate_modified_sequence_fiveprime(self, summary_M, elongation_5prime):
@@ -6238,7 +6224,6 @@ class DatabaseMerger(object):
             except TypeError:
                 new_feature_dict[feature] = (feature_index[0] - reduction_5prime, feature_index[1] - reduction_5prime)
         summary_N.feature_dict = new_feature_dict
-        summary_N.feature_threshold_start -= reduction_5prime
 
         summary_N.spec_covs = summary_N.spec_covs[reduction_5prime: ]
         summary_N.nonspec_covs = summary_N.nonspec_covs[reduction_5prime: ]
@@ -6258,15 +6243,15 @@ class DatabaseMerger(object):
             self.shorten_normalized_sequence_fiveprime(summary_Nb, reduction_5prime)
 
         sub_positions = summary_M.sub_positions - reduction_5prime
-        summary_M.sub_positions = sub_positions[np.where(sub_positions >= 0)[0][0]: ]
+        summary_M.sub_positions = sub_positions[sub_positions >= 0]
 
         # The following indel adjustments are very crude because Ni are not currently tracked.
         if summary_M.insert_starts.size:
             insert_starts = summary_M.insert_starts - reduction_5prime
-            new_insert_starts = np.where(insert_starts >= 0)[0]
-            summary_M.insert_starts = new_insert_starts
-            if new_insert_starts.size:
-                first_retained_insert_index = new_insert_starts[0]
+            retained_insert_indices = np.where(insert_starts >= 0)[0]
+            summary_M.insert_starts = insert_starts[retained_insert_indices]
+            if retained_insert_indices.size:
+                first_retained_insert_index = retained_insert_indices[0]
                 summary_M.insert_strings = summary_M.insert_strings[first_retained_insert_index: ]
                 summary_M.spec_insert_covs = summary_M.spec_insert_covs[first_retained_insert_index: ]
                 summary_M.nonspec_insert_covs = summary_M.nonspec_insert_covs[first_retained_insert_index: ]
@@ -6277,10 +6262,10 @@ class DatabaseMerger(object):
 
         if summary_M.del_starts.size:
             del_starts = summary_M.del_starts - reduction_5prime
-            new_del_starts = np.where(del_starts >= 0)[0]
-            summary_M.del_starts = new_del_starts
-            if new_del_starts.size:
-                first_retained_del_index = new_del_starts[0]
+            retained_del_indices = np.where(del_starts >= 0)[0]
+            summary_M.del_starts = del_starts[retained_del_indices]
+            if retained_del_indices.size:
+                first_retained_del_index = retained_del_indices[0]
                 summary_M.del_lengths = summary_M.del_lengths[first_retained_del_index: ]
                 summary_M.spec_del_covs = summary_M.spec_del_covs[first_retained_del_index: ]
                 summary_M.nonspec_del_covs = summary_M.nonspec_del_covs[first_retained_del_index: ]
@@ -6289,14 +6274,13 @@ class DatabaseMerger(object):
                 summary_M.spec_del_covs = np.zeros(0, dtype=int)
                 summary_M.nonspec_del_covs = np.zeros(0, dtype=int)
 
-        # Find the nt coverages of M from the Nb remaining in M.
-        seq_length = summary_M.spec_nt_covs_dict['A'].size - reduction_5prime
-        summary_M.spec_nt_covs_dict = spec_nt_covs_dict = {nt: np.zeros(seq_length, int) for nt in UNAMBIG_NTS}
-        summary_M.nonspec_nt_covs_dict = nonspec_nt_covs_dict = {nt: np.zeros(seq_length, int) for nt in UNAMBIG_NTS}
-        for summary_Nb in summary_M.summaries_Nb:
-            for nt in UNAMBIG_NTS:
-                spec_nt_covs_dict[nt] += summary_Nb.spec_nt_covs_dict[nt]
-                nonspec_nt_covs_dict[nt] += summary_Nb.nonspec_nt_covs_dict[nt]
+        # The nt coverages of M include those of Ni, so cut them rather than summing those of the
+        # remaining Nb. The coverages of Nb removed from M have already been subtracted.
+        spec_nt_covs_dict = summary_M.spec_nt_covs_dict
+        nonspec_nt_covs_dict = summary_M.nonspec_nt_covs_dict
+        for nt in UNAMBIG_NTS:
+            spec_nt_covs_dict[nt] = spec_nt_covs_dict[nt][reduction_5prime: ]
+            nonspec_nt_covs_dict[nt] = nonspec_nt_covs_dict[nt][reduction_5prime: ]
         summary_M.spec_covs = sum(spec_nt_covs_dict.values())
         summary_M.nonspec_covs = sum(nonspec_nt_covs_dict.values())
 
