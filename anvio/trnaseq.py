@@ -6194,15 +6194,15 @@ class DatabaseMerger(object):
             self.shorten_normalized_sequence_fiveprime(summary_Nb, reduction_5prime)
 
         sub_positions = summary_M.sub_positions - reduction_5prime
-        summary_M.sub_positions = sub_positions[np.where(sub_positions >= 0)[0][0]: ]
+        summary_M.sub_positions = sub_positions[sub_positions >= 0]
 
         # The following indel adjustments are very crude because Ni are not currently tracked.
         if summary_M.insert_starts.size:
             insert_starts = summary_M.insert_starts - reduction_5prime
-            new_insert_starts = np.where(insert_starts >= 0)[0]
-            summary_M.insert_starts = new_insert_starts
-            if new_insert_starts.size:
-                first_retained_insert_index = new_insert_starts[0]
+            retained_insert_indices = np.where(insert_starts >= 0)[0]
+            summary_M.insert_starts = insert_starts[retained_insert_indices]
+            if retained_insert_indices.size:
+                first_retained_insert_index = retained_insert_indices[0]
                 summary_M.insert_strings = summary_M.insert_strings[first_retained_insert_index: ]
                 summary_M.spec_insert_covs = summary_M.spec_insert_covs[first_retained_insert_index: ]
                 summary_M.nonspec_insert_covs = summary_M.nonspec_insert_covs[first_retained_insert_index: ]
@@ -6213,10 +6213,10 @@ class DatabaseMerger(object):
 
         if summary_M.del_starts.size:
             del_starts = summary_M.del_starts - reduction_5prime
-            new_del_starts = np.where(del_starts >= 0)[0]
-            summary_M.del_starts = new_del_starts
-            if new_del_starts.size:
-                first_retained_del_index = new_del_starts[0]
+            retained_del_indices = np.where(del_starts >= 0)[0]
+            summary_M.del_starts = del_starts[retained_del_indices]
+            if retained_del_indices.size:
+                first_retained_del_index = retained_del_indices[0]
                 summary_M.del_lengths = summary_M.del_lengths[first_retained_del_index: ]
                 summary_M.spec_del_covs = summary_M.spec_del_covs[first_retained_del_index: ]
                 summary_M.nonspec_del_covs = summary_M.nonspec_del_covs[first_retained_del_index: ]
