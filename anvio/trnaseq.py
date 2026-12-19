@@ -5605,6 +5605,8 @@ class DatabaseMerger(object):
                         feature_dict[feature_index_col] = -1000
 
             db_value = getattr(info_N, threshold_feature)
+            # Unlike feature indices, the threshold start is not shifted when N joins a longer seed,
+            # as it only records whether the profile of N reaches the threshold feature.
             if is_threshold_feature_stem:
                 summary_N.feature_threshold_start = int(db_value.split(',')[0]) - length_5prime if isinstance(db_value, str) else -1000
             else:
@@ -5715,7 +5717,6 @@ class DatabaseMerger(object):
                     # convenience, replace it with np.nan.
                     new_feature_dict[feature] = np.nan
         summary_N.feature_dict = new_feature_dict
-        summary_N.feature_threshold_start + elongation_length
 
 
     def form_seeds(self):
@@ -6174,7 +6175,6 @@ class DatabaseMerger(object):
             except TypeError:
                 new_feature_dict[feature] = (feature_index[0] - reduction_5prime, feature_index[1] - reduction_5prime)
         summary_N.feature_dict = new_feature_dict
-        summary_N.feature_threshold_start -= reduction_5prime
 
         summary_N.spec_covs = summary_N.spec_covs[reduction_5prime: ]
         summary_N.nonspec_covs = summary_N.nonspec_covs[reduction_5prime: ]
