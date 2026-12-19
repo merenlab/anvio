@@ -2418,16 +2418,18 @@ class TRNASeqDataset(object):
             # Reaching this point means that there are multiple Tf with "complete profiles" in the
             # cluster.
 
-            # If the two shortest Tf with complete feature profiles differ by the
-            # post-transcriptionally added 5'-G of tRNA-His, then they should both be maintained as
-            # separate Tf.
+            # If the two shortest Tf with complete feature profiles differ by the 5'-G of tRNA-His
+            # (G-1), the Tf with G-1 represents an Nf that also holds the Tf lacking it only when it
+            # has more reads. Otherwise, it is consolidated into the Tf lacking G-1, like other
+            # longer Tf with complete profiles.
             if seqs_Tf[complete_profile_indices[-2]].has_His_G:
                 if seqs_Tf[complete_profile_indices[-1]].string == seqs_Tf[complete_profile_indices[-2]].string[1: ]:
 
                     if len(complete_profile_indices) == 2:
                         assert complete_profile_indices[-2] == 0
-                        dict_Tf_His[seqs_Tf[1].name] = seqs_Tf
-                        continue
+                        if seqs_Tf[0].read_count > seqs_Tf[1].read_count:
+                            dict_Tf_His[seqs_Tf[1].name] = seqs_Tf
+                            continue
 
                     # Perhaps more than two Tf in the cluster have "complete" profiles, though this
                     # has not been checked. In this case, consolidate the Tf, retaining the profile
@@ -5559,7 +5561,8 @@ class DatabaseMerger(object):
         FEATURE_INDEX_COLS_OF_INTEREST = self.FEATURE_INDEX_COLS_OF_INTEREST
         threshold_feature = self.feature_threshold + '_start'
         # The starts of both strands of the stem are recorded, so pick the start of the 5' strand.
-        is_threshold_feature_stem = True if 'stem' in threshold_feature else False
+        # Single strands, such as `fiveprime_acceptor_stem_sequence`, have one numerical start.
+        is_threshold_feature_stem = self.feature_threshold.endswith('_stem')
         for info_N in df_N.itertuples():
             if info_N.id_info == 'indel_aligned':
                 # Ignore Ni. The coverage of indels themselves is recorded in the parent M, but the
@@ -5618,7 +5621,8 @@ class DatabaseMerger(object):
             if is_threshold_feature_stem:
                 summary_N.feature_threshold_start = int(db_value.split(',')[0]) - length_5prime if isinstance(db_value, str) else -1000
             else:
-                summary_N.feature_threshold_start = -1000 if np.isnan(db_value) else db_value - length_5prime
+                # A column without any value loads as None rather than NaN.
+                summary_N.feature_threshold_start = -1000 if pd.isna(db_value) else int(db_value) - length_5prime
 
             dict_N_summary[summary_N.name] = summary_N
 

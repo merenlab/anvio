@@ -63,7 +63,6 @@ class Diamond:
         if not self.target_fasta:
             self.target_fasta = self.query_fasta
 
-        self.search_output_path = 'diamond-search-results'
         self.tabular_output_path = 'diamond-search-results.txt'
 
         if not self.run.log_file_path:
@@ -77,7 +76,7 @@ class Diamond:
 
 
     def get_blast_results(self):
-        force_makedb, force_blastp, force_view = False, False, False
+        force_makedb, force_blastp = False, False
 
         if self.overwrite_output_destinations:
             force_makedb = True
@@ -86,18 +85,12 @@ class Diamond:
             self.run.warning("Notice: A diamond database is found in the output directory, and will be used!")
         else:
             self.makedb()
-            force_blastp, force_view = True, True
+            force_blastp = True
 
         if os.path.exists(self.tabular_output_path) and not force_blastp:
             self.run.warning("Notice: A DIAMOND search result is found in the output directory: skipping BLASTP!")
         else:
             self.blastp()
-            force_view = True
-
-        if os.path.exists(self.tabular_output_path) and not force_view:
-            self.run.warning("Notice: A DIAMOND tabular output is found in the output directory. Anvi'o will not generate another one!")
-        else:
-            self.view()
 
         return self.tabular_output_path
 
@@ -109,6 +102,13 @@ class Diamond:
                                "Please check the log file here: '%s'. IT IS VERY LIKELY to get these kinds of errors if the version of "
                                "DIAMOND installed on your system differs from the one you had used to first setup your databases. Some "
                                "errors may disappear if you were to setup your search databases from scratch." % (process, self.run.log_file_path))
+
+
+    def check_exit_code(self, exit_code, program):
+        if exit_code:
+            raise ConfigError(f"{program} failed with exit code {exit_code}, and its output may be "
+                              f"incomplete. Please check the log file to see what went wrong: "
+                              f"'{self.run.log_file_path}'")
 
 
     def makedb(self, output_file_path=None):
@@ -123,9 +123,11 @@ class Diamond:
                     '-d', output_file_path or self.target_fasta,
                     '-p', self.num_threads]
 
-        utils.run_command(cmd_line, self.run.log_file_path)
+        exit_code = utils.run_command(cmd_line, self.run.log_file_path)
 
         self.progress.end()
+
+        self.check_exit_code(exit_code, 'DIAMOND makedb')
 
         expected_output = get_expected_makedb_output_path(output_file_path or self.target_fasta)
 
@@ -143,11 +145,15 @@ class Diamond:
         self.run.warning(None, header="DIAMOND BLASTP", lc="green")
         self.run.info("Additional params for blastp", self.additional_params_for_blastp, mc='green')
 
+        # get_blast_results reuses any table at self.tabular_output_path, so the table goes there
+        # only once the search has succeeded and the table is un-uniqued
+        incomplete_output_path = self.tabular_output_path + '.incomplete'
+
         cmd_line = ['diamond',
                     'blastp',
                     '-q', self.query_fasta,
                     '-d', self.target_fasta,
-                    '-o', self.tabular_output_path,
+                    '-o', incomplete_output_path,
                     '-t', self.tmp_dir,
                     '-p', self.num_threads,
                     '--outfmt', *self.outfmt.split()]
@@ -169,48 +175,20 @@ class Diamond:
         self.progress.new('DIAMOND')
         self.progress.update('Running blastp (using %d thread(s)) ...' % self.num_threads)
 
-        utils.run_command(cmd_line, self.run.log_file_path)
+        exit_code = utils.run_command(cmd_line, self.run.log_file_path)
 
         self.progress.end()
 
+        self.check_exit_code(exit_code, 'DIAMOND blastp')
+        self.check_output(incomplete_output_path, 'blastp')
+
+        if self.names_dict:
+            self.ununique_search_results(incomplete_output_path)
+            os.replace(incomplete_output_path + '.unique', self.tabular_output_path + '.unique')
+
+        os.replace(incomplete_output_path, self.tabular_output_path)
+
         self.run.info('Search results', self.tabular_output_path)
-
-
-    def blastp_stdout(self):
-        self.run.warning(None, header="DIAMOND BLASTP STDOUT", lc="green")
-        self.run.info("Additional params for blastp", self.additional_params_for_blastp, mc='green')
-
-        cmd_line = ['diamond',
-                    'blastp',
-                    '-q', self.query_fasta,
-                    '-d', self.target_fasta,
-                    '-p', self.num_threads,
-                    '--outfmt', *self.outfmt.split()]
-
-        if self.max_target_seqs:
-            cmd_line.extend(['--max-target-seqs', self.max_target_seqs])
-
-        if self.min_pct_id:
-            cmd_line.extend(['--id', self.min_pct_id])
-
-        if self.evalue:
-            cmd_line.extend(['--evalue', self.evalue])
-
-        if self.additional_params_for_blastp:
-            cmd_line.extend(self.additional_params_for_blastp.split())
-
-        self.run.info('Command line', ' '.join([str(p) for p in cmd_line]), quiet=(not anvio.DEBUG))
-
-
-        shell_cmd_line=' '.join(str(x) for x in cmd_line)
-        out_bytes, ret_code = utils.get_command_output_from_shell(shell_cmd_line)
-
-        try:
-            decode_out=out_bytes.decode("utf-8")
-        except:
-            decode_out=out_bytes
-
-        return(decode_out)
 
 
     def blastp_stdin(self, sequence):
@@ -237,9 +215,14 @@ class Diamond:
 
         self.run.info('DIAMOND blastp stdin cmd', ' '.join([str(p) for p in cmd_line]), quiet=(not anvio.DEBUG))
 
-        output = utils.run_command_STDIN(cmd_line, self.run.log_file_path, '>seq\n%s' % sequence,remove_log_file_if_exists=False)
+        output, exit_code = utils.run_command_STDIN(cmd_line, self.run.log_file_path,
+                                                    '>seq\n%s' % sequence,
+                                                    remove_log_file_if_exists=False,
+                                                    return_exit_code=True)
 
         self.progress.end()
+
+        self.check_exit_code(exit_code, 'DIAMOND blastp')
 
         self.run.info('Diamond blastp results', '%d lines were returned from STDIN call' % len(output))
 
@@ -273,54 +256,38 @@ class Diamond:
         self.progress.new('DIAMOND')
         self.progress.update('running blastp (using %d thread(s)) ...' % self.num_threads)
 
-        output = utils.run_command_STDIN(cmd_line, self.run.log_file_path, multisequence,remove_log_file_if_exists=False)
+        output, exit_code = utils.run_command_STDIN(cmd_line, self.run.log_file_path, multisequence,
+                                                    remove_log_file_if_exists=False,
+                                                    return_exit_code=True)
 
         self.progress.end()
+
+        self.check_exit_code(exit_code, 'DIAMOND blastp')
 
         self.run.info('Diamond blastp results', '%d lines were returned from STDIN call' % len(output))
         return(output)
 
 
-    def view(self):
-        self.run.warning(None, header="DIAMOND VIEW", lc="green")
+    def ununique_search_results(self, tabular_output_path):
+        # tabular_output_path contains information only about unique entries. We will expand it here
+        # so downstream analyses do not need to pay attention to this detail.
+        try:
+            int(self.outfmt)
+        except:
+            if not self.outfmt.startswith("6 qseqid sseqid"):
+                raise ConfigError("drivers.diamond :: You can't supply a names_dict when running "
+                                  "blastp(...) unless your outfmt starts with '6 qseqid sseqid'. "
+                                  "Update utils.ununique_BLAST_tabular_output to fix this problem. "
+                                  "If you're a user, please report this on github.")
+
+        self.run.info('self.names_dict is found', 'Un-uniqueing the tabular output', quiet=True)
+
         self.progress.new('DIAMOND')
-        self.progress.update('generating tabular output (using %d thread(s)) ...' % self.num_threads)
+        self.progress.update('Un-uniqueing the tabular output ...')
 
-        cmd_line = ['diamond',
-                    'view',
-                    '-a', self.search_output_path + '.daa',
-                    '-o', self.tabular_output_path,
-                    '-p', self.num_threads,
-                    '--outfmt', *self.outfmt.split()]
-
-        self.run.info('Command line', ' '.join([str(x) for x in cmd_line]), quiet=True)
-
-        utils.run_command(cmd_line, self.run.log_file_path)
-
-        self.check_output(self.tabular_output_path, 'view')
-
-        if self.names_dict:
-            # if we are here, this means the self.tabular_output_path contains information only about unique
-            # entries. We will expand it here so downstream analyses do not need to pay attention to this
-            # detail.
-            self.run.info('self.names_dict is found', 'Un-uniqueing the tabular output', quiet=True)
-            self.progress.update('Un-uniqueing the tabular output ...')
-
-            try:
-                int(self.outfmt)
-            except:
-                if not self.outfmt.startswith("6 qseqid sseqid"):
-                    self.progress.end()
-                    raise ConfigError("drivers.diamond :: You can't supply a names_dict when running "
-                                      "view(...) unless your outfmt starts with '6 qseqid sseqid'. Update "
-                                      "utils.ununique_BLAST_tabular_output to fix this problem. If you're a "
-                                      "user, please report this on github.")
-
-            utils.ununique_BLAST_tabular_output(self.tabular_output_path, self.names_dict)
+        utils.ununique_BLAST_tabular_output(tabular_output_path, self.names_dict)
 
         self.progress.end()
-
-        self.run.info('Diamond %s tabular output file' % ('un-uniqued' if self.names_dict else ''), self.tabular_output_path)
 
 
     def view_as_dataframe(self, results_path):

@@ -1793,7 +1793,7 @@ class PopulateContigsDatabaseWithTaxonomy(TerminologyHelper):
                 blast.evalue = self.evalue
                 blast.min_pct_id = self.min_pct_id
                 blast.num_threads = self.num_threads
-                blast.run.log_file_path = log_file_path
+                blast.log_file_path = log_file_path
 
                 raw_search_output = blast.blast_stdin(fasta_formatted_sequence)
                 raw_search_outputs.append((searched_anticodon, raw_search_output))
@@ -1803,7 +1803,7 @@ class PopulateContigsDatabaseWithTaxonomy(TerminologyHelper):
         hits_per_gene = {}
         for searched_item_name, raw_search_output in raw_search_outputs:
             for blastp_hit in raw_search_output.split('\n'):
-                if len(blastp_hit) and not blastp_hit.startswith('Query'):
+                if len(blastp_hit):
                     fields = blastp_hit.split('\t')
 
                     # A short alignment of a tRNA sequence can reach a higher percent identity than
