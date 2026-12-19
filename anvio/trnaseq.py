@@ -6111,8 +6111,17 @@ class DatabaseMerger(object):
             seed.summaries_Nu = [summary_Nu for summary_Nu in seed.summaries_Nu
                                  if len(summary_Nu.string) < seed_length]
             for summary_M in seed.summaries_M:
-                summary_M.summaries_Nb = [summary_Nb for summary_Nb in summary_M.summaries_Nb
-                                          if len(summary_Nb.string) < seed_length]
+                summaries_Nb = []
+                for summary_Nb in summary_M.summaries_Nb:
+                    if len(summary_Nb.string) < seed_length:
+                        summaries_Nb.append(summary_Nb)
+                        continue
+                    # The coverage of M also includes that of Ni, which are not tracked, so remove
+                    # the coverage of the Nb rather than summing that of the remaining Nb.
+                    for nt in UNAMBIG_NTS:
+                        summary_M.spec_nt_covs_dict[nt] -= summary_Nb.spec_nt_covs_dict[nt]
+                        summary_M.nonspec_nt_covs_dict[nt] -= summary_Nb.nonspec_nt_covs_dict[nt]
+                summary_M.summaries_Nb = summaries_Nb
             seed.summaries_M = [summary_M for summary_M in seed.summaries_M
                                 if summary_M.summaries_Nb]
 
@@ -6225,14 +6234,13 @@ class DatabaseMerger(object):
                 summary_M.spec_del_covs = np.zeros(0, dtype=int)
                 summary_M.nonspec_del_covs = np.zeros(0, dtype=int)
 
-        # Find the nt coverages of M from the Nb remaining in M.
-        seq_length = summary_M.spec_nt_covs_dict['A'].size - reduction_5prime
-        summary_M.spec_nt_covs_dict = spec_nt_covs_dict = {nt: np.zeros(seq_length, int) for nt in UNAMBIG_NTS}
-        summary_M.nonspec_nt_covs_dict = nonspec_nt_covs_dict = {nt: np.zeros(seq_length, int) for nt in UNAMBIG_NTS}
-        for summary_Nb in summary_M.summaries_Nb:
-            for nt in UNAMBIG_NTS:
-                spec_nt_covs_dict[nt] += summary_Nb.spec_nt_covs_dict[nt]
-                nonspec_nt_covs_dict[nt] += summary_Nb.nonspec_nt_covs_dict[nt]
+        # The nt coverages of M include those of Ni, so cut them rather than summing those of the
+        # remaining Nb. The coverages of Nb removed from M have already been subtracted.
+        spec_nt_covs_dict = summary_M.spec_nt_covs_dict
+        nonspec_nt_covs_dict = summary_M.nonspec_nt_covs_dict
+        for nt in UNAMBIG_NTS:
+            spec_nt_covs_dict[nt] = spec_nt_covs_dict[nt][reduction_5prime: ]
+            nonspec_nt_covs_dict[nt] = nonspec_nt_covs_dict[nt][reduction_5prime: ]
         summary_M.spec_covs = sum(spec_nt_covs_dict.values())
         summary_M.nonspec_covs = sum(nonspec_nt_covs_dict.values())
 
