@@ -76,6 +76,7 @@ Nb: N with subs but not indels
 Nqf: Nf with full profile but no subs (only important as queries in finding indels)
 Nq: Nqf or Nc queried against Nb targets to find indels
 Ni: N with indels and optionally subs
+Nu: N that is not part of M, unlike Nb and Ni (only used in `anvi-merge-trnaseq`)
 
 T: Trimmed seq
 --------------
@@ -5027,6 +5028,7 @@ class NormalizedSequenceSummary(object):
         'name',
         'sample_id',
         'string',
+        'string_without_his_position_0',
         'anticodon_string',
         'feature_dict',
         'feature_threshold_start',
@@ -5604,6 +5606,12 @@ class DatabaseMerger(object):
                         # N/A in string columns where the feature is a stem load as `None`.
                         feature_dict[feature_index_col] = -1000
 
+            # N that differ only by the 5'-G of tRNA-His join one seed through this string.
+            if feature_dict['trna_his_position_0_start'] == 0:
+                summary_N.string_without_his_position_0 = summary_N.string[1: ]
+            else:
+                summary_N.string_without_his_position_0 = summary_N.string
+
             db_value = getattr(info_N, threshold_feature)
             # Unlike feature indices, the threshold start is not shifted when N joins a longer seed,
             # as it only records whether the profile of N reaches the threshold feature.
@@ -5730,6 +5738,10 @@ class DatabaseMerger(object):
         that N are part of are combined into a single seed. The seed sequence is that of the longest
         N and need not be found in every sample.
 
+        N that differ only by the 5'-G of tRNA-His count as identical, so one seed holds the forms
+        of the tRNA with and without the G, and the G starts the seed. Whether the seed keeps the G
+        is left to the coverage of the two forms in remove_contradicted_fiveprime_ends.
+
         It is a heuristic to exactly match N, rather than to check whether one N is a 3' subsequence
         of the other, or to instead compare underlying trimmed sequences making up N. This heuristic
         should not distort sample merging for the more abundant tRNA species, in particular, as
@@ -5751,8 +5763,9 @@ class DatabaseMerger(object):
                 # Process Nu.
                 string_Nu = summary_Nu.string
                 try:
-                    # Nu has already been found in another dataset.
-                    seed = string_N_seed_dict[string_Nu]
+                    # Nu, or Nu with or without the 5'-G of tRNA-His, has already been found in
+                    # another dataset.
+                    seed = string_N_seed_dict[summary_Nu.string_without_his_position_0]
                 except KeyError:
                     # Create a new seed based on Nu.
                     seed = SeedSequence()
@@ -5761,16 +5774,26 @@ class DatabaseMerger(object):
                     seed.meets_feature_threshold = True if summary_Nu.feature_threshold_start >= 0 else False
                     seed.summaries_Nu = [summary_Nu]
                     seed.summaries_M = []
-                    string_N_seed_dict[string_Nu] = seed
+                    string_N_seed_dict[summary_Nu.string_without_his_position_0] = seed
                     continue
 
                 if len(string_Nu) < len(seed.string):
                     # Nu is shorter than the existing seed. This implies that the seed was formed
-                    # from a longer M in another dataset. Extend Nu coverage arrays the needed
-                    # amount at the 5' end. (Note: It is impossible here for Nu to be longer than
-                    # the seed.)
+                    # from a longer M in another dataset, or from N with the 5'-G of tRNA-His that
+                    # Nu lacks. Extend Nu coverage arrays the needed amount at the 5' end.
                     elongation_5prime = np.zeros(len(seed.string) - len(string_Nu), int)
                     self.elongate_normalized_sequence_fiveprime(summary_Nu, elongation_5prime)
+                elif len(string_Nu) > len(seed.string):
+                    # Nu has the 5'-G of tRNA-His that the seed lacks, so the seed takes the
+                    # sequence of Nu, as it would that of a longer M.
+                    elongation_5prime = np.zeros(len(string_Nu) - len(seed.string), int)
+                    for other_summary_Nu in seed.summaries_Nu:
+                        self.elongate_normalized_sequence_fiveprime(other_summary_Nu, elongation_5prime)
+                    for summary_M in seed.summaries_M:
+                        self.elongate_modified_sequence_fiveprime(summary_M, elongation_5prime)
+                    seed.name = summary_Nu.name + '_' + sample_id
+                    seed.string = string_Nu
+                    seed.meets_feature_threshold = True if summary_Nu.feature_threshold_start >= 0 else False
                 seed.summaries_Nu.append(summary_Nu)
 
             for summary_M in summaries_M:
@@ -5780,7 +5803,7 @@ class DatabaseMerger(object):
                 for summary_Nb in summary_M.summaries_Nb:
                     try:
                         # Nb is represented in another dataset.
-                        seed = string_N_seed_dict[summary_Nb.string]
+                        seed = string_N_seed_dict[summary_Nb.string_without_his_position_0]
                     except KeyError:
                         continue
                     seed_dict[seed.name] = seed
@@ -5800,7 +5823,7 @@ class DatabaseMerger(object):
                     else:
                         seed.meets_feature_threshold = False
                     for summary_Nb in summary_M.summaries_Nb:
-                        string_N_seed_dict[summary_Nb.string] = seed
+                        string_N_seed_dict[summary_Nb.string_without_his_position_0] = seed
                     continue
 
                 if len(seed_dict) == 1:
@@ -5829,7 +5852,7 @@ class DatabaseMerger(object):
                             seed.meets_feature_threshold = False
                     seed.summaries_M.append(summary_M)
                     for summary_Nb in summary_M.summaries_Nb:
-                        string_N_seed_dict[summary_Nb.string] = seed
+                        string_N_seed_dict[summary_Nb.string_without_his_position_0] = seed
                     continue
 
                 # To reach this point, M must map to >1 seed.
@@ -5912,10 +5935,10 @@ class DatabaseMerger(object):
                 new_seed.summaries_M.append(summary_M)
 
                 for summary_Nu in new_seed.summaries_Nu:
-                    string_N_seed_dict[summary_Nu.string] = new_seed
+                    string_N_seed_dict[summary_Nu.string_without_his_position_0] = new_seed
                 for summary_M in new_seed.summaries_M:
                     for summary_Nb in summary_M.summaries_Nb:
-                        string_N_seed_dict[summary_Nb.string] = new_seed
+                        string_N_seed_dict[summary_Nb.string_without_his_position_0] = new_seed
 
         self.progress.update_pid(pid)
         self.progress.update("...")
@@ -6050,10 +6073,10 @@ class DatabaseMerger(object):
 
 
     def remove_contradicted_fiveprime_ends(self, seed):
-        """Remove the longest normalized sequences (N) of a seed while shorter N with enough
-        coverage contradict their 5' end, then set the feature profile of the seed and whether it
-        meets the feature threshold. Nu, M, and the Nb of each M must be sorted in descending order
-        of length.
+        """Remove the longest normalized sequences (N) of a seed, or trim the 5'-G of tRNA-His from
+        them, while shorter N with enough coverage contradict their 5' end, then set the feature
+        profile of the seed and whether it meets the feature threshold. Nu, M, and the Nb of each M
+        must be sorted in descending order of length.
 
         Reads with extra 5' nts beyond the acceptor stem sometimes generate false positive tRNA
         feature profiles. These erroneous profiles shoehorn the 5' extra nts into the profile
@@ -6073,12 +6096,14 @@ class DatabaseMerger(object):
 
         N lacking only the 5'-G of tRNA-His contradict longest N with it like any other shorter N:
         the tRNA-His of some lineages lack the 5'-G, and reads of other tRNAs with an extra 5' G and
-        a misread anticodon, as in tRNA-Gln, can be profiled as tRNA-His.
+        a misread anticodon, as in tRNA-Gln, can be profiled as tRNA-His. Longest N with the 5'-G
+        are not removed when contradicted, but trimmed of the G, which keeps their reads in the seed
+        with the G as an extra 5' nt.
 
         Returns
         =======
         bool
-            True if N were removed from the seed.
+            True if N were removed from the seed or trimmed.
         """
         removed_N = False
         while True:
@@ -6108,6 +6133,12 @@ class DatabaseMerger(object):
                 break
 
             removed_N = True
+            # N with the 5'-G of tRNA-His stay in the seed with strings lacking it, and the cut
+            # below removes the G from their coverage.
+            trimmed_summaries_N = [summary_N for summary_N in longest_summaries_N
+                                   if summary_N.feature_dict['trna_his_position_0_start'] == 0]
+            for summary_N in trimmed_summaries_N:
+                summary_N.string = summary_N.string[1: ]
             seed.summaries_Nu = [summary_Nu for summary_Nu in seed.summaries_Nu
                                  if len(summary_Nu.string) < seed_length]
             for summary_M in seed.summaries_M:
@@ -6137,6 +6168,11 @@ class DatabaseMerger(object):
                 self.shorten_normalized_sequence_fiveprime(summary_Nu, cut_length)
             for summary_M in seed.summaries_M:
                 self.shorten_modified_sequence_fiveprime(summary_M, cut_length)
+            for summary_N in trimmed_summaries_N:
+                # The G is now an extra 5' nt of the reads, outside the profile and mean coverage.
+                summary_N.feature_dict['trna_his_position_0_start'] = -1000
+                summary_N.feature_dict['trna_his_position_0_stop'] = -1000
+                summary_N.mean_spec_cov = summary_N.spec_covs.mean()
 
             if max_length_Nu == new_seed_length:
                 seed.string = seed.summaries_Nu[0].string
