@@ -4184,10 +4184,10 @@ class TRNASeqDataset(object):
         counts_5prime_indels = []
         # Count the number of indels that occur to the 5' rather than 3' side of the closest sub.
         count_5prime_indels = 0
-        for indel_config in indel_configs:
+        for _, M_insert_starts, _, _, M_del_starts, del_lengths in indel_configs:
             # Analyze insertions.
             sum_sub_dist = 0
-            for insert_start_pos, insert_length in zip(indel_config[2], indel_config[3]):
+            for insert_start_pos in M_insert_starts:
                 insert_midpoint_pos = insert_start_pos + 0.5
                 sub_index = bisect_left(sub_positions, insert_midpoint_pos)
                 if sub_index == 0:
@@ -4207,7 +4207,7 @@ class TRNASeqDataset(object):
                         sum_sub_dist += sub_dist_5prime
 
             # Analyze deletions.
-            for del_start_pos, del_length in zip(indel_config[4], indel_config[5]):
+            for del_start_pos, del_length in zip(M_del_starts, del_lengths):
                 del_midpoint_pos = del_start_pos + (del_length - 1) / 2
                 sub_index = bisect_left(sub_positions, del_midpoint_pos)
                 if sub_index == 0:
