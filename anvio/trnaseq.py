@@ -604,18 +604,21 @@ class TrimmedIndelSequence(TrimmedSequence):
 
     __slots__ = (
         'name',
+        'from_nonspec_T',
         'read_3prime_terminus_count_dict',
         'uniq_with_xtra_5prime_count',
         'read_with_xtra_5prime_count',
         'long_5prime_extension_dict'
     )
 
-    def __init__(self, string, seqs_U):
+    def __init__(self, string, seqs_U, from_nonspec_T=False):
         represent_U = get_representative_unique_sequence(seqs_U)
         super().__init__(string, seqs_U)
         self.name = name = represent_U.name
         for seq_U in seqs_U:
             seq_U.name_T = name
+        # A Ti formed from a T that other N also hold is nonspecific, like the T in those N.
+        self.from_nonspec_T = from_nonspec_T
 
         self.read_3prime_terminus_count_dict = get_read_threeprime_terminus_count_dict(seqs_U)
 
@@ -963,7 +966,7 @@ class NormalizedIndelSequence(NormalizedSequence):
         for seq_Ti, start_Ti_in_Ni in zip(seqs_T, self.starts_T_in_N):
             read_count = seq_Ti.read_count
             orig_U = dict_Ui[seq_Ti.names_U[0]].orig_U
-            if len(seq_Ti.names_N) == 1:
+            if len(seq_Ti.names_N) == 1 and not seq_Ti.from_nonspec_T:
                 spec_read_count += read_count
                 if seq_Ti.read_with_xtra_5prime_count:
                     spec_read_xtra_5prime_count += seq_Ti.read_with_xtra_5prime_count
@@ -4270,7 +4273,7 @@ class TRNASeqDataset(object):
         length_M = seq_M.length
 
         # Relate Tip strings to lists of Uip objects.
-        dict_Uip_in_Tip = defaultdict(list)
+        dict_Uip_in_Tip = defaultdict(lambda: {False: [], True: []})
         # Relate Ni strings to Tim objects.
         dict_Uim_Tim_in_Ni = defaultdict(list)
         # Relate Ti strings to their start positions in Ni.
@@ -4304,33 +4307,39 @@ class TRNASeqDataset(object):
                                  dict_Ti_strings_from_T_name,
                                  excluded_Ti_strings)
 
-        # 3' dereplicate Tip to form Ni clusters and then Ni objects.
-        seqs_Tip = []
+        # 3' dereplicate Tip strings to form Ni clusters and then Ni objects. A string can have a Tip
+        # from specific T and a Tip from nonspecific T.
+        seqs_Tip_of_strings = []
         dict_Ti = self.dict_Ti
         dict_Ui = self.dict_Ui
-        for string_Tip, seqs_Uip in dict_Uip_in_Tip.items():
+        for string_Tip, dict_Uip_by_specificity in dict_Uip_in_Tip.items():
             if string_Tip in excluded_Ti_strings:
                 # Different Tip strings were found to originate from the same T.
                 pass
             else:
-                seq_Tip = TrimmedIndelSequence(string_Tip, seqs_Uip)
-                seqs_Tip.append(seq_Tip)
-                dict_Ti[seq_Tip.name] = seq_Tip
-                for seq_Uip in seqs_Uip:
-                    dict_Ui[seq_Uip.name] = seq_Uip
+                seqs_Tip = []
+                for from_nonspec_T, seqs_Uip in dict_Uip_by_specificity.items():
+                    if not seqs_Uip:
+                        continue
+                    seq_Tip = TrimmedIndelSequence(string_Tip, seqs_Uip, from_nonspec_T)
+                    seqs_Tip.append(seq_Tip)
+                    dict_Ti[seq_Tip.name] = seq_Tip
+                    for seq_Uip in seqs_Uip:
+                        dict_Ui[seq_Uip.name] = seq_Uip
+                seqs_Tip_of_strings.append(seqs_Tip)
 
-        names_Tip = [seq_Tip.name for seq_Tip in seqs_Tip]
-        reverse_Tip_strings = [seq_Tip.string[::-1] for seq_Tip in seqs_Tip]
-        extras_Tip = [(seq_Tip, dict_Ti_start_in_Ni[seq_Tip.string]) for seq_Tip in seqs_Tip]
+        names_Tip = [seqs_Tip[0].name for seqs_Tip in seqs_Tip_of_strings]
+        reverse_Tip_strings = [seqs_Tip[0].string[::-1] for seqs_Tip in seqs_Tip_of_strings]
+        extras_Tip = [(seqs_Tip, dict_Ti_start_in_Ni[seqs_Tip[0].string]) for seqs_Tip in seqs_Tip_of_strings]
         clusters = Dereplicator(names_Tip, reverse_Tip_strings, extras=extras_Tip).prefix_dereplicate()
         names_Ni = []
         dict_Ni = self.dict_Ni
         for cluster in clusters:
             seqs_Tip = []
             starts_Tip_in_Ni = []
-            for extra in cluster.member_extras:
-                seqs_Tip.append(extra[0])
-                starts_Tip_in_Ni.append(extra[1])
+            for seqs_Tip_of_string, start_Tip_in_Ni in cluster.member_extras:
+                seqs_Tip += seqs_Tip_of_string
+                starts_Tip_in_Ni += [start_Tip_in_Ni] * len(seqs_Tip_of_string)
             string_Ni = seqs_Tip[0].string
             index_Ni = strings_Ni.index(string_Ni)
             xtra_5prime_Nq = xtra_5primes_Nq[index_Ni]
@@ -4409,6 +4418,7 @@ class TRNASeqDataset(object):
                 # each.
                 xtra_3prime_T = xtra_3prime_Nq
             string_Ti = string_T[xtra_5prime_T: len(string_T) - xtra_3prime_T]
+            from_nonspec_T = len(seq_T.names_N) > 1
 
             # It is required that the same T generate the same Ti in alignments to different M.
             # Conflicting Ti strings from the same T are recorded and their Ti objects later purged.
@@ -4451,14 +4461,14 @@ class TRNASeqDataset(object):
 
                 length_3prime_U = xtra_3prime_T + seq_U.length_3prime_terminus
                 seq_Uip = UniqueIndelSequence(seq_U, length_3prime_U, length_5prime_U)
-                dict_Uip_in_Tip[string_Ti].append(seq_Uip)
+                dict_Uip_in_Tip[string_Ti][from_nonspec_T].append(seq_Uip)
             else:
                 # This point is reached for Tp.
                 continue
 
             # This point is reached for Tm. Since this is a mapped sequence, Tim is a mirror of Uim
             # and the string is not trimmed.
-            seq_Tim = TrimmedIndelSequence(seq_Ui.string, [seq_Ui])
+            seq_Tim = TrimmedIndelSequence(seq_Ui.string, [seq_Ui], from_nonspec_T)
             dict_Uim_Tim_in_Ni[string_Ni].append((seq_Ui, seq_Tim, start_Ti_in_Ni))
 
 
