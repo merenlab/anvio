@@ -698,7 +698,7 @@ def get_alignments_with_indels(align_record, query_align, target_align, edit_pos
         if target_align[edit_pos] == '-': # insertion
             if del_length:
                 # The insertion is the next edit after a del. The del is recorded here.
-                query_align_del_start = del_pos_in_align - running_query_gap_count + 1
+                query_align_del_start = del_pos_in_align - running_query_gap_count
                 target_align_del_start = del_pos_in_align - running_target_gap_count - del_length + 1
                 del_extensions = []
                 for indel_config_dict in indel_configs:
@@ -766,7 +766,7 @@ def get_alignments_with_indels(align_record, query_align, target_align, edit_pos
                 # insertion. The prior insertion is recorded here.
                 if edit_pos - insert_pos_in_align > 1:
                     query_align_insert_start = insert_pos_in_align - running_query_gap_count - insert_length + 1
-                    target_align_insert_start = insert_pos_in_align - running_target_gap_count + 1
+                    target_align_insert_start = insert_pos_in_align - running_target_gap_count
                     insert_extensions = []
                     for indel_config_dict in indel_configs:
                         if indel_config_dict['query_align_insert_starts']:
@@ -836,7 +836,7 @@ def get_alignments_with_indels(align_record, query_align, target_align, edit_pos
             if insert_length:
                 # The del is the next edit after an insertion. The insertion is recorded here.
                 query_align_insert_start = insert_pos_in_align - running_query_gap_count - insert_length + 1
-                target_align_insert_start = insert_pos_in_align - running_target_gap_count + 1
+                target_align_insert_start = insert_pos_in_align - running_target_gap_count
                 insert_extensions = []
                 for indel_config_dict in indel_configs:
                     if indel_config_dict['query_align_insert_starts']:
@@ -902,7 +902,7 @@ def get_alignments_with_indels(align_record, query_align, target_align, edit_pos
                 # A distinct del rather than an insertion or mismatch is the next edit after a del.
                 # The prior del is recorded here.
                 if edit_pos - del_pos_in_align > 1:
-                    query_align_del_start = del_pos_in_align - running_query_gap_count + 1
+                    query_align_del_start = del_pos_in_align - running_query_gap_count
                     target_align_del_start = del_pos_in_align - running_target_gap_count - del_length + 1
                     del_extensions = []
                     for indel_config_dict in indel_configs:
@@ -974,7 +974,7 @@ def get_alignments_with_indels(align_record, query_align, target_align, edit_pos
         if insert_length:
             # The last edit was an insertion.
             query_align_insert_start = insert_pos_in_align - running_query_gap_count - insert_length + 1
-            target_align_insert_start = insert_pos_in_align - running_target_gap_count + 1
+            target_align_insert_start = insert_pos_in_align - running_target_gap_count
             insert_extensions = []
             for indel_config_dict in indel_configs:
                 if indel_config_dict['query_align_insert_starts']:
@@ -1035,7 +1035,7 @@ def get_alignments_with_indels(align_record, query_align, target_align, edit_pos
             indel_configs.extend(alt_configs)
         elif del_length:
             # The last edit was a deletion.
-            query_align_del_start = del_pos_in_align - running_query_gap_count + 1
+            query_align_del_start = del_pos_in_align - running_query_gap_count
             target_align_del_start = del_pos_in_align - running_target_gap_count - del_length + 1
             del_extensions = []
             for indel_config_dict in indel_configs:
