@@ -4601,12 +4601,18 @@ class TRNASeqDataset(object):
                 spec_reads_Ntrna += seq_Tm.read_count
             else:
                 nonspec_reads_Ntrna += seq_Tm.read_count
-
-        for seq_Ti in self.dict_Ti.values():
-            if len(seq_Ti.names_N) == 1:
-                spec_reads_Ntrna += seq_Ti.read_count
+        # The reads of Ti were counted in the T that Ti are made from, except for reads from Nc found
+        # to have indels. Count each of these once.
+        dict_Ti = self.dict_Ti
+        dict_Uc_nontrna = self.dict_Uc_nontrna
+        for seq_Ui in self.dict_Ui.values():
+            if seq_Ui.name not in dict_Uc_nontrna:
+                continue
+            seq_Ti = dict_Ti[seq_Ui.name_T]
+            if len(seq_Ti.names_N) == 1 and not seq_Ti.from_nonspec_T:
+                spec_reads_Ntrna += seq_Ui.read_count
             else:
-                nonspec_reads_Ntrna += seq_Ti.read_count
+                nonspec_reads_Ntrna += seq_Ui.read_count
         trna_reads = spec_reads_Ntrna + nonspec_reads_Ntrna
 
         # Define Nfu to be Nf not in M.
