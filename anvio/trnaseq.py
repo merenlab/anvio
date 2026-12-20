@@ -4182,9 +4182,9 @@ class TRNASeqDataset(object):
         the more 5' indel."""
         sum_sub_distances = []
         counts_5prime_indels = []
-        # Count the number of indels that occur to the 5' rather than 3' side of the closest sub.
-        count_5prime_indels = 0
         for _, M_insert_starts, _, _, M_del_starts, del_lengths in indel_configs:
+            # Count the number of indels that occur to the 5' rather than 3' side of the closest sub.
+            count_5prime_indels = 0
             # Analyze insertions.
             sum_sub_dist = 0
             for insert_start_pos in M_insert_starts:
@@ -4238,6 +4238,7 @@ class TRNASeqDataset(object):
                     # If multiple indel configurations somehow have both the same distance of indels
                     # from subs AND the same count of indels to the 5' side of the closest
                     # subs, then the first configuration is selected.
+                    max_5prime_indel_count = count_5prime_indels
                     selected_config_index = config_index
             config_index += 1
 
