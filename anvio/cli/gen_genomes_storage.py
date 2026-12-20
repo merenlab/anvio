@@ -25,6 +25,9 @@ __resources__ = [("A tutorial on pangenomics", "http://merenlab.org/2016/11/08/p
 def main():
     args = get_args()
 
+    if args.return_all_function_hits_for_each_gene:
+        anvio.RETURN_ALL_FUNCTIONS_FROM_SOURCE_FOR_EACH_GENE = True
+
     try:
         genome_descriptions = genomedescriptions.GenomeDescriptions(args)
         genome_descriptions.load_genomes_descriptions()
@@ -56,6 +59,10 @@ def get_args():
     groupC = parser.add_argument_group("PRO STUFF", "Things you may not have to change. But you never know (unless you read the help).")
     groupC.add_argument(*anvio.A('gene-caller'), **anvio.K('gene-caller'))
     groupC.add_argument(*anvio.A('skip-checking-genome-hashes'), **anvio.K('skip-checking-genome-hashes'))
+    groupC.add_argument(*anvio.A('return-all-function-hits-for-each-gene'), **anvio.K('return-all-function-hits-for-each-gene', {
+        'help': "Keep all hits per gene for each shared annotation source, separated by '!!!'. "
+                "Leave this flag off for workflows that expect one accession per gene and source."
+    }))
 
     groupD = parser.add_argument_group("OUTPUT", "Give it a nice name. Must end with '-GENOMES.db'. This is primarily due to the fact\
                                                   that there are other .db files used throughout anvi'o and it would be better to\
