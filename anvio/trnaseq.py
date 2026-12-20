@@ -6274,10 +6274,11 @@ class DatabaseMerger(object):
                         summaries_Nb.append(summary_Nb)
                         continue
                     # The coverage of M also includes that of Ni, which are not tracked, so remove
-                    # the coverage of the Nb rather than summing that of the remaining Nb.
+                    # the coverage of the Nb rather than summing that of the remaining Nb. M counts
+                    # each read once, and nonspecific reads of the Nb can be in the remaining
+                    # members, so only specific coverage is removed.
                     for nt in UNAMBIG_NTS:
                         summary_M.spec_nt_covs_dict[nt] -= summary_Nb.spec_nt_covs_dict[nt]
-                        summary_M.nonspec_nt_covs_dict[nt] -= summary_Nb.nonspec_nt_covs_dict[nt]
                 summary_M.summaries_Nb = summaries_Nb
             seed.summaries_M = [summary_M for summary_M in seed.summaries_M
                                 if summary_M.summaries_Nb]
