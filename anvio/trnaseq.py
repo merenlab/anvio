@@ -4144,7 +4144,7 @@ class TRNASeqDataset(object):
                         [align_del_start_Nq + align_start_in_Nq for align_del_start_Nq
                          in map(int, align_del_starts_Nq.split(','))]))
                     indel_config.append(tuple(
-                        [align_del_start_Nb + align_start_in_Nb for align_del_start_Nb
+                        [align_del_start_Nb + align_start_in_Nb + start_Nb_in_M for align_del_start_Nb
                          in map(int, align_del_starts_Nb.split(','))]))
                     indel_config.append(del_lengths)
                 else:
