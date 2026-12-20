@@ -224,15 +224,12 @@ class Agglomerator:
                         # as it mapped to another agglomerated sequence.
                         continue
 
-                    try:
-                        prev_ref_priority = processed_ref_dict[query_name]
-                    except KeyError:
-                        # No sequences aligned to the query sequence.
-                        continue
-
-                    # In the next iteration, the current query sequence will be investigated as a reference.
+                    # In the next iteration, the current query sequence will be investigated as a
+                    # reference, unless no sequences aligned to it, in which case it only joins the
+                    # cluster.
                     presently_processed_ref_names.append(query_name)
-                    if agglom_ref_priority < prev_ref_priority:
+                    query_is_ref = query_name in processed_ref_dict
+                    if query_is_ref and agglom_ref_priority < processed_ref_dict[query_name]:
                         processed_ref_dict[query_name] = agglom_ref_priority
 
                     # Get the mismatches between the query and the current reference,
@@ -323,13 +320,14 @@ class Agglomerator:
                     agglom_aligned_query.alignments.append(agglom_alignment)
                     agglom_aligned_ref.alignments.append(agglom_alignment)
 
-                    next_remapping_items.append(
-                        (query_name,
-                         aligned_ref_dict[query_name],
-                         alignment_start_in_agglom_ref,
-                         dict(agglom_ref_mismatch_dict.items()),
-                         [mismatch_tuple for mismatch_tuple in query_mismatches_to_agglom_ref])
-                    )
+                    if query_is_ref:
+                        next_remapping_items.append(
+                            (query_name,
+                             aligned_ref_dict[query_name],
+                             alignment_start_in_agglom_ref,
+                             dict(agglom_ref_mismatch_dict.items()),
+                             [mismatch_tuple for mismatch_tuple in query_mismatches_to_agglom_ref])
+                        )
 
                 for next_remapping_item in next_remapping_items[::-1]:
                     remapping_stack.append(next_remapping_item)
