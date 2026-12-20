@@ -1287,10 +1287,8 @@ class ModifiedSequence(object):
                             sub_index += 1
                         except StopIteration:
                             break
-                    nt_pos_M += 1
-                    continue
 
-                # To make it to this point, the position is not an indel.
+                # To make it to this point, the position is not an insertion.
                 if nt_pos_M == next_M_sub_pos:
                     spec_cov_Ni = spec_covs_Ni[nt_pos_Ni]
                     nonspec_cov_Ni = nonspec_covs_Ni[nt_pos_Ni]
