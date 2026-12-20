@@ -4718,12 +4718,18 @@ class TRNASeqDataset(object):
                 )
                 rows.append(row)
 
+        trnaseq_db = dbops.TRNASeqDatabase(self.trnaseq_db_path, quiet=True)
+        # Overwrite the existing table if starting from a checkpoint.
+        if self.load_checkpoint:
+            trnaseq_db.db.drop_table('feature')
+            trnaseq_db.db.create_table('feature',
+                                       tables.trnaseq_feature_table_structure,
+                                       tables.trnaseq_feature_table_types)
         if rows:
-            trnaseq_db = dbops.TRNASeqDatabase(self.trnaseq_db_path, quiet=True)
             trnaseq_db.db._exec_many(
                 f'''INSERT INTO feature VALUES ({','.join('?' * len(tables.trnaseq_feature_table_structure))})''',
                 rows)
-            trnaseq_db.disconnect()
+        trnaseq_db.disconnect()
 
         self.progress.end()
 
@@ -4737,12 +4743,18 @@ class TRNASeqDataset(object):
             for unconserved_tuple in seq_Uf.unconserved_info:
                 rows.append((seq_Uf.name, ) + unconserved_tuple)
 
+        trnaseq_db = dbops.TRNASeqDatabase(self.trnaseq_db_path, quiet=True)
+        # Overwrite the existing table if starting from a checkpoint.
+        if self.load_checkpoint:
+            trnaseq_db.db.drop_table('unconserved')
+            trnaseq_db.db.create_table('unconserved',
+                                       tables.trnaseq_unconserved_table_structure,
+                                       tables.trnaseq_unconserved_table_types)
         if rows:
-            trnaseq_db = dbops.TRNASeqDatabase(self.trnaseq_db_path, quiet=True)
             trnaseq_db.db._exec_many(
                 f'''INSERT INTO unconserved VALUES ({','.join('?' * len(tables.trnaseq_unconserved_table_structure))})''',
                 rows)
-            trnaseq_db.disconnect()
+        trnaseq_db.disconnect()
 
         self.progress.end()
 
@@ -4756,12 +4768,18 @@ class TRNASeqDataset(object):
             for unpaired_tuple in seq_Uf.unpaired_info:
                 rows.append((seq_Uf.name, ) + unpaired_tuple)
 
+        trnaseq_db = dbops.TRNASeqDatabase(self.trnaseq_db_path, quiet=True)
+        # Overwrite the existing table if starting from a checkpoint.
+        if self.load_checkpoint:
+            trnaseq_db.db.drop_table('unpaired')
+            trnaseq_db.db.create_table('unpaired',
+                                       tables.trnaseq_unpaired_table_structure,
+                                       tables.trnaseq_unpaired_table_types)
         if rows:
-            trnaseq_db = dbops.TRNASeqDatabase(self.trnaseq_db_path, quiet=True)
             trnaseq_db.db._exec_many(
                 f'''INSERT INTO unpaired VALUES ({','.join('?' * len(tables.trnaseq_unpaired_table_structure))})''',
                 rows)
-            trnaseq_db.disconnect()
+        trnaseq_db.disconnect()
 
         self.progress.end()
 
