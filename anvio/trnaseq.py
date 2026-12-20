@@ -4016,7 +4016,7 @@ class TRNASeqDataset(object):
 
             # Ignore Nq that align to different places in M.
             if queries_are_Nb:
-                # When searching Nb against Nq, the start position of Nq in M is ≤ 0.
+                # When searching Nb against Nq, Nq may start before M.
                 starts_Nq_in_M = match_df_Nq['Nb_start_in_M'] - match_df_Nq['Nb_start_in_Nq']
                 if len(set(starts_Nq_in_M)) > 1:
                     continue
@@ -4089,6 +4089,7 @@ class TRNASeqDataset(object):
                 results_M_dict['Nq_seqs'] = []
                 results_M_dict['Nq_starts_in_M'] = []
                 results_M_dict['Nq_stops_in_M'] = []
+                results_M_dict['Nq_xtra_5primes'] = []
                 results_M_dict['Nq_insert_starts'] = []
                 results_M_dict['M_insert_starts'] = []
                 results_M_dict['insert_lengths'] = []
@@ -4099,6 +4100,8 @@ class TRNASeqDataset(object):
             results_M_dict['Nq_seqs'].append(seq_Nq)
             results_M_dict['Nq_starts_in_M'].append(start_Nq_in_M)
             results_M_dict['Nq_stops_in_M'].append(stop_Nq_in_M)
+            # Ni lacks the nts of Nq 5' of its most 5' alignment, including any overhanging M.
+            results_M_dict['Nq_xtra_5primes'].append(match_df_Nq['Nb_start_in_Nq'].min() if queries_are_Nb else 0)
 
             indel_configs = []
             if queries_are_Nb:
@@ -4278,13 +4281,11 @@ class TRNASeqDataset(object):
         # strings of the Nq holding Tm.
         dict_Tim = {}
         dict_Ti_strings_from_T_name = defaultdict(list)
-        for seq_Nq, start_Nq_in_M, stop_Nq_in_M in zip(results_M_dict['Nq_seqs'],
-                                                       results_M_dict['Nq_starts_in_M'],
-                                                       results_M_dict['Nq_stops_in_M']):
+        for seq_Nq, stop_Nq_in_M, xtra_5prime_Nq in zip(results_M_dict['Nq_seqs'],
+                                                        results_M_dict['Nq_stops_in_M'],
+                                                        results_M_dict['Nq_xtra_5primes']):
             string_Nq = seq_Nq.string
             length_Nq = len(string_Nq)
-            # If Nq has 5' nts overhanging M, the start position of Nq in M is negative.
-            xtra_5prime_Nq = -start_Nq_in_M if start_Nq_in_M < 0 else 0
             # If Nq has 3' nts overhanging M, indicating an adjustment is needed in the 3'
             # terminus, the stop position of Nq in M lies beyond the length of M.
             xtra_3prime_Nq = stop_Nq_in_M - length_M if stop_Nq_in_M > length_M else 0
@@ -4417,7 +4418,7 @@ class TRNASeqDataset(object):
             seq_T = getattr(self, 'dict_' + category_T)[name_T]
             string_T = seq_T.string
             type_T = type(seq_T)
-            # Nts of T overhanging M are trimmed in Ti.
+            # Nts of T in the trimmed ends of Nq are trimmed in Ti.
             if type_T is TrimmedMappedSequence:
                 # Tm can lie anywhere in Nq, and its string includes any nts 5' of Nq.
                 xtra_5prime_T = len(string_T) - stop_T_in_Nq + max(start_T_in_Nq, xtra_5prime_Nq)
@@ -4429,7 +4430,7 @@ class TRNASeqDataset(object):
                 xtra_3prime_T = xtra_3prime_Nq
             string_Ti = string_T[xtra_5prime_T: len(string_T) - xtra_3prime_T]
             if not string_Ti:
-                # T lies wholly in nts of Nq overhanging M.
+                # T lies wholly in a trimmed end of Nq.
                 continue
             from_nonspec_T = len(seq_T.names_N) > 1
 
