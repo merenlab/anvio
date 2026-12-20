@@ -4179,7 +4179,9 @@ class TRNASeqDataset(object):
         substitution configuration of M is selected. Fit is determined by the distance of indels to
         the closest substitution sites and the positions of indels relative to those substitutions
         -- when choosing between two indel candidates the same distance from a substitution, choose
-        the more 5' indel."""
+        the more 5' indel. Configurations that still tie are decided in favor of the most 5'."""
+        # Sorting puts the configuration with the most 5' indels first, so that it wins ties.
+        indel_configs = sorted(indel_configs)
         sum_sub_distances = []
         counts_5prime_indels = []
         for _, M_insert_starts, _, _, M_del_starts, del_lengths in indel_configs:
