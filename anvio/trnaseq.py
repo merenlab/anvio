@@ -3657,11 +3657,10 @@ class TRNASeqDataset(object):
                 # At least 1 position was discounted as no longer having 3-4 different nts, but
                 # these positions had < 2 nts, and so did not cause the cluster to be split into new
                 # clusters. Therefore, do not cycle through the remaining positions again to find
-                # any more with < 3 nts.
-                if candidates_to_remove:
-                    next_clusters.appendleft((seqs_Nf, np.delete(alignment_positions_3_4_nts, candidates_to_remove)))
-                else:
-                    next_clusters.appendleft((seqs_Nf, alignment_positions_3_4_nts))
+                # any more with < 3 nts. A cluster left without such positions cannot form an M.
+                sub_positions = np.delete(alignment_positions_3_4_nts, candidates_to_remove)
+                if sub_positions.size:
+                    next_clusters.appendleft((seqs_Nf, sub_positions))
 
         if not next_clusters:
             return False
@@ -3688,7 +3687,7 @@ class TRNASeqDataset(object):
                 dict_name_Nb_M[seq_Nf.name].append(seq_M)
 
             dict_M[seq_M.name] = seq_M
-            return True
+        return True
 
 
     def report_sub_stats(self):
