@@ -3513,6 +3513,7 @@ class TRNASeqDataset(object):
                 for seq_M in seqs_M:
                     seq_M.names_Nb.remove(name_Nb)
                     dict_M_with_nonspec_Nb[seq_M.name] = seq_M
+                dict_Nf[name_Nb].names_M = []
 
         count_M_with_nonspec_Nb = 0
         count_rejected_M = 0
@@ -3520,7 +3521,10 @@ class TRNASeqDataset(object):
             count_M_with_nonspec_Nb += 1
             seqs_Nf = []
             for name_Nb in seq_M.names_Nb:
-                seqs_Nf.append(dict_Nf[name_Nb])
+                seq_Nf = dict_Nf[name_Nb]
+                # The Nf rejoin any M that the cluster forms again.
+                seq_Nf.names_M.remove(seq_M.name)
+                seqs_Nf.append(seq_Nf)
 
             if not seqs_Nf:
                 # All Nb were nonspecific.
