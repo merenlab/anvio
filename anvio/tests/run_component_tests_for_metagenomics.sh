@@ -20,6 +20,7 @@ ua_snapshot() {
     python - "$1" <<'UA_SNAPSHOT'
 import json
 import sys
+
 import anvio.dbops as dbops
 import anvio.tables as t
 import anvio.terminal as terminal
@@ -42,7 +43,7 @@ from pathlib import Path
 
 root = Path(sys.argv[1])
 sequence = 'MKTLLLTLVVVTIVCLDLGAVGNGLCYPEHFAFLLPDPQKMADKGEENRMDSSPPAEEES'
-(root / 'identifiers.tsv').write_text('')
+(root / 'identifiers.tsv').write_text('name\tidentifier\taccession\n')
 codons = dict(zip('ACDEFGHIKLMNPQRSTVWY',
                   'GCT TGT GAT GAA TTT GGT CAT ATT AAA CTG ATG AAT CCT CAA CGT TCT ACT GTT TGG TAT'.split()))
 for name, identifier, accession in (
@@ -101,6 +102,8 @@ import gzip
 import sys
 from pathlib import Path
 
+import anvio.utils as utils
+
 root = Path(sys.argv[1])
 models = []
 for kind, accession in (('TC', 'PF99999.23.hmm.gz'), ('GA', None), ('NC', 'NC00001.1'), ('Fallback', 'TF00001.2')):
@@ -122,8 +125,7 @@ with gzip.open(root / 'models.hmm.gz', 'wt') as f:
 (root / 'truncated.hmm').write_text(''.join(models) + 'HMMER3/f\nNAME Unfinished\n')
 (root / 'hmm.faa').write_text(models[0])
 rows = [f'Models\t{root / "models.hmm.gz"}\t{root / "SwissProt.faa"}\n']
-for line in (root / 'identifiers.tsv').read_text().splitlines():
-    name = line.split('\t')[0]
+for name in utils.get_TAB_delimited_file_as_dictionary(str(root / 'identifiers.tsv')):
     rows.append(f'{name}\t{root / (name + ".faa")}\n')
 (root / 'sources.tsv').write_text(''.join(rows))
 (root / 'cli-sources.tsv').write_text('# sources\nname\tpath\tcompanion_fasta\n' + rows[0] + f'Multi\t{root / "multi.faa"}\n')
@@ -144,6 +146,8 @@ for program in hmmscan hmmsearch; do
     python - "$ua_dir" "$program" <<'UA_IDENTIFIERS'
 import sys
 from pathlib import Path
+
+import anvio.utils as utils
 import anvio.dbops as dbops
 import anvio.tables as t
 import anvio.terminal as terminal
@@ -152,8 +156,9 @@ root, program = Path(sys.argv[1]), sys.argv[2]
 database = dbops.ContigsDatabase(str(root / f'{program}.db'), run=terminal.Run(verbose=False))
 try:
     hits = list(database.db.get_table_as_dict(t.gene_function_calls_table_name).values())
-    for line in (root / 'identifiers.tsv').read_text().splitlines():
-        name, identifier, accession = line.split('\t')
+    identifiers = utils.get_TAB_delimited_file_as_dictionary(str(root / 'identifiers.tsv'))
+    for name, metadata in identifiers.items():
+        accession = metadata['accession']
         rows = [hit for hit in hits if hit['source'] == f'{name}_DIAMOND']
         assert len(rows) == 1 and rows[0]['accession'] == accession, rows
         assert rows[0]['function'] == f'Description of {name}', rows
@@ -173,9 +178,13 @@ python - "$ua_dir" <<'UA_OLD_IDS'
 import json
 import sys
 from pathlib import Path
+
+import anvio.utils as utils
+
 root = Path(sys.argv[1])
-for line in (root / 'identifiers.tsv').read_text().splitlines():
-    name, identifier, accession = line.split('\t')
+identifiers = utils.get_TAB_delimited_file_as_dictionary(str(root / 'identifiers.tsv'))
+for name, metadata in identifiers.items():
+    identifier = metadata['identifier']
     if name in ('PDB', 'Local'):
         continue
     path = root / 'moved/diamond' / f'{name}_id_mapping.json'
@@ -186,10 +195,20 @@ UA_OLD_IDS
 anvi-run-user-annotation -c "$ua_dir/hmmsearch.db" --annotation-db-dir "$ua_dir/moved" \
                          --database SwissProt,TrEMBL,RefSeq,WP,Pfam,TIGR,Isoform --force-overwrite $thread_controller
 anvi-export-functions -c "$ua_dir/hmmsearch.db" -o "$ua_dir/legacy-functions.tsv"
-for accession in P12345 A0A000 NP_123456.1 WP_012345678.1 PF00001.23 TIGR00001.1 P12345-2; do
-    ASSERT_FILE_CONTAINS "$ua_dir/legacy-functions.tsv" "$accession"
-done
-if grep -q obsolete_id "$ua_dir/legacy-functions.tsv"; then exit 1; fi
+python - "$ua_dir" <<'UA_LEGACY_IDS'
+import sys
+from pathlib import Path
+
+import anvio.utils as utils
+
+root = Path(sys.argv[1])
+identifiers = utils.get_TAB_delimited_file_as_dictionary(str(root / 'identifiers.tsv'))
+functions = utils.get_TAB_delimited_file_as_dictionary(str(root / 'legacy-functions.tsv'), indexing_field=-1)
+for name, metadata in identifiers.items():
+    rows = [hit for hit in functions.values() if hit['source'] == f'{name}_DIAMOND']
+    assert len(rows) == 1 and rows[0]['accession'] == metadata['accession'], (name, rows)
+    assert rows[0]['function'] == f'Description of {name}', (name, rows)
+UA_LEGACY_IDS
 
 INFO "Skipping a missing companion while still searching standalone protein databases"
 cp "$ua_dir/BASE.db" "$ua_dir/SKIP.db"
@@ -215,6 +234,7 @@ import gzip
 import json
 import sys
 from pathlib import Path
+
 import anvio
 import anvio.utils as utils
 
@@ -290,6 +310,7 @@ done
 python - "$ua_dir" <<'UA_BAD_SOURCES'
 import sys
 from pathlib import Path
+
 root = Path(sys.argv[1])
 files = ['nucleotide.faa', 'nucleotide.fna', 'nucleotide.faa.gz', 'invalid.faa', 'invalid.fa', 'duplicate.faa',
          'fasta.hmm', 'empty.hmm', 'duplicate.hmm', 'no-name.hmm', 'truncated.hmm', 'hmm.faa']
@@ -307,6 +328,7 @@ anvi-setup-user-annotation-db --input-tsv "$ua_dir/header-names.tsv" --annotatio
 python - "$ua_dir/invalid-data/manifest.json" <<'UA_PARTIAL'
 import json
 import sys
+
 with open(sys.argv[1]) as f:
     assert set(json.load(f)) == {'Valid', 'name', 'db_name', 'database'}
 UA_PARTIAL
@@ -402,6 +424,7 @@ cp -R "$ua_dir/data" "$ua_dir/interrupted-data"
 python - "$ua_dir/interrupted-data/hmm/Models/genes.hmm.gz" <<'UA_INTERRUPT'
 import gzip
 import sys
+
 with gzip.open(sys.argv[1], 'rt') as f:
     content = f.read()
 models = content.split('//\n')
@@ -431,6 +454,7 @@ INFO "Registering empty sources after successful searches with no hits"
 python - "$ua_dir/no-hits.tsv" <<'UA_NO_HITS'
 import sys
 from pathlib import Path
+
 Path(sys.argv[1]).write_text(''.join(f'Models\tModel{kind}.hmm\t1000000\n' for kind in ('TC', 'GA', 'NC', 'Fallback')))
 UA_NO_HITS
 anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --database Models \
@@ -439,6 +463,7 @@ anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" 
                          --force-overwrite --min-e-value 1e-300 $thread_controller
 python - "$ua_dir/CLI.db" <<'UA_EMPTY'
 import sys
+
 import anvio.dbops as dbops
 import anvio.tables as t
 import anvio.terminal as terminal
@@ -458,6 +483,7 @@ python - "$ua_dir/data/manifest.json" "$ua_dir/warning-cutoffs.tsv" <<'UA_WARNIN
 import json
 import sys
 from pathlib import Path
+
 path = Path(sys.argv[1])
 manifest = json.loads(path.read_text())
 manifest['Unselected'] = manifest['Models']
@@ -479,6 +505,7 @@ for prefix in old-output /old/location; do
 import json
 import sys
 from pathlib import Path
+
 manifest = json.loads(Path(sys.argv[1]).read_text())
 manifest['Multi']['type'] = 'diamond'
 for entry in list(manifest.values()) + [manifest['Models']['companion_diamond']]:
@@ -522,6 +549,7 @@ anvi-setup-user-annotation-db --annotation-db-dir "$ua_dir/removable" --remove M
 python - "$ua_dir/removable/manifest.json" <<'UA_REMOVED'
 import json
 import sys
+
 with open(sys.argv[1]) as f:
     assert json.load(f) == {}
 UA_REMOVED
@@ -548,6 +576,7 @@ for external in "$ua_dir/outside.dmnd" "$ua_dir/guarded/outside.dmnd"; do
 import json
 import sys
 from pathlib import Path
+
 manifest = json.loads(Path(sys.argv[1]).read_text())
 manifest['External'] = {'type': 'fasta', 'path_format': 'absolute', 'dmnd_path': sys.argv[3]}
 Path(sys.argv[2]).write_text(json.dumps(manifest))
@@ -566,6 +595,7 @@ anvi-setup-user-annotation-db --annotation-db-dir "$ua_dir/guarded" --input-tsv 
 python - "$ua_dir/guarded/manifest.json" <<'UA_RESET'
 import json
 import sys
+
 with open(sys.argv[1]) as f:
     assert set(json.load(f)) == {'Models', 'Multi'}
 UA_RESET
@@ -576,6 +606,7 @@ import argparse
 import sys
 from pathlib import Path
 from unittest import mock
+
 import anvio.terminal as terminal
 from anvio.user_annotation import UserAnnotationDBSetup
 

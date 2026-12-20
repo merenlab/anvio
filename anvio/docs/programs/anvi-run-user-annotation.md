@@ -134,16 +134,16 @@ evalue fallback.
 in the HMM profiles exactly (case-sensitive). If a name does not match, a warning lists the
 unmatched entries. To inspect the exact names in your HMM file:
 
-```bash
+{{ codestart }}
 grep "^NAME" your_file.hmm
-```
+{{ codestop }}
 
 Or look at the `genes.txt` file inside the HMM source directory created by
 `anvi-setup-user-annotation-db` — the first column is the exact model name used throughout.
 
-Models named in the file but not found in any loaded database trigger a warning and are
-otherwise ignored, so one file can be reused across runs even when only a subset of databases
-is annotated.
+Unknown model names trigger a warning when their named database is selected. Overrides
+for other known databases can remain in the same file for later runs with a different
+`--database` selection.
 
 ## Basic usage
 

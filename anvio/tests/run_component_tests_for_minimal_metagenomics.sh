@@ -35,8 +35,10 @@ anvi-run-user-annotation -c "$output_dir/CONTIGS.db" \
                          $thread_controller
 python - "$output_dir/CONTIGS.db" <<'PY'
 import sys
+
 from anvio.dbops import ContigsDatabase
 import anvio.tables as t
+
 database = ContigsDatabase(sys.argv[1])
 try:
     assert {'MiniHMM_HMM', 'MiniFASTA_DIAMOND'} <= set(database.meta['gene_function_sources'])
