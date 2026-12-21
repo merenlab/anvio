@@ -128,7 +128,7 @@ from functools import partial
 from bisect import bisect_left
 from matplotlib.gridspec import GridSpec
 from matplotlib.ticker import MaxNLocator
-from collections import defaultdict, deque, OrderedDict
+from collections import ChainMap, defaultdict, deque, OrderedDict
 
 import anvio
 import anvio.dbops as dbops
@@ -1073,6 +1073,7 @@ class ModifiedSequence(object):
         'sub_positions',
         'name',
         'length',
+        'names_Nq',
         'names_Ni',
         'starts_Ni_in_M',
         'insert_starts',
@@ -1109,6 +1110,8 @@ class ModifiedSequence(object):
         for seq_Nb in seqs_Nb:
             seq_Nb.names_M.append(name)
         self.length = len(seqs_Nb[0].string)
+        # Nq are the N aligned to M with indels, from which Ni are made.
+        self.names_Nq = tuple()
         self.names_Ni = tuple()
         self.starts_Ni_in_M = tuple()
         self.insert_starts = None
@@ -1138,9 +1141,16 @@ class ModifiedSequence(object):
         self.consensus_string = None
 
 
-    def init(self, seqs_Nb, seqs_Ni):
-        """Set attributes for a "finalized" set of input Ns and Ni objects."""
+    def init(self, seqs_Nb, seqs_Ni, dict_T, seqs_Ti_with_Ui_in_Ni):
+        """Set attributes for a "finalized" set of input Nb and Ni objects.
+
+        A T can be in more than one member of M, but its reads are counted once, where the T is first
+        found: in the Nb in the order of M, then in the Ni. The Ui of a Ti can come from more than one
+        T, and those of a T already counted are skipped. Reads are specific to M when every N
+        containing their T is an Nb or Nq of M. Reads are otherwise counted as in the `init` methods
+        of Nf and Ni."""
         self.names_Nb = tuple(self.names_Nb)
+        names_N_in_M = set(self.names_Nb + self.names_Nq)
 
         spec_read_count = 0
         nonspec_read_count = 0
@@ -1155,42 +1165,60 @@ class ModifiedSequence(object):
         length_M = self.length
         spec_covs_M = np.zeros(length_M, dtype=int)
         nonspec_covs_M = np.zeros(length_M, dtype=int)
+        names_counted_T = set()
 
 
-        # Find the read counts of different types of seqs composing M.
-        for seq_N in seqs_Nb + seqs_Ni:
-            spec_read_count += seq_N.spec_read_count
-            nonspec_read_count += seq_N.nonspec_read_count
-            spec_map_read_count += seq_N.spec_map_read_count
-            nonspec_map_read_count += seq_N.nonspec_map_read_count
-            spec_read_xtra_5prime_count += seq_N.spec_read_xtra_5prime_count
-            nonspec_read_xtra_5prime_count += seq_N.nonspec_read_xtra_5prime_count
-            for string_5prime, read_count in seq_N.spec_long_5prime_extension_dict.items():
-                spec_long_5prime_extension_dict[string_5prime] += read_count
-            for string_5prime, read_count in seq_N.nonspec_long_5prime_extension_dict.items():
-                nonspec_long_5prime_extension_dict[string_5prime] += read_count
-            for string_3prime, read_count in seq_N.spec_read_3prime_terminus_count_dict.items():
-                spec_read_3prime_terminus_count_dict[string_3prime] += read_count
-            for string_3prime, read_count in seq_N.nonspec_read_3prime_terminus_count_dict.items():
-                nonspec_read_3prime_terminus_count_dict[string_3prime] += read_count
-
-
-        # Find the covs of subs in Nb.
+        # Find the covs of nts and subs in Nb.
         sub_positions = self.sub_positions
         spec_sub_covs = np.zeros((len(sub_positions), len(UNAMBIG_NTS)), dtype=int)
         nonspec_sub_covs = np.zeros((len(sub_positions), len(UNAMBIG_NTS)), dtype=int)
 
         reverse_sub_positions = sub_positions[::-1]
         for seq_Nb in seqs_Nb:
+            string_Nb = seq_Nb.string
+            spec_covs_Nb = np.zeros(len(string_Nb), dtype=int)
+            nonspec_covs_Nb = np.zeros(len(string_Nb), dtype=int)
+            for name_T, start_T_in_Nb, stop_T_in_Nb in zip(seq_Nb.names_T, seq_Nb.starts_T_in_N, seq_Nb.stops_T_in_N):
+                if name_T in names_counted_T:
+                    continue
+                names_counted_T.add(name_T)
+                seq_T = dict_T[name_T]
+                read_count = seq_T.read_count
+                if names_N_in_M.issuperset(seq_T.names_N):
+                    spec_read_count += read_count
+                    spec_covs_Nb[start_T_in_Nb: stop_T_in_Nb] += read_count
+                    if isinstance(seq_T, TrimmedMappedSequence):
+                        spec_map_read_count += read_count
+                        spec_read_xtra_5prime_count += seq_T.read_with_xtra_5prime_count
+                        for string_5prime, extension_read_count in seq_T.long_5prime_extension_dict.items():
+                            spec_long_5prime_extension_dict[string_5prime] += extension_read_count
+                    else:
+                        for string_3prime, terminus_read_count in seq_T.read_3prime_terminus_count_dict.items():
+                            spec_read_3prime_terminus_count_dict[string_3prime] += terminus_read_count
+                        if not isinstance(seq_T, TrimmedTruncatedProfileSequence):
+                            spec_read_xtra_5prime_count += seq_T.read_with_xtra_5prime_count
+                            for string_5prime, extension_read_count in seq_T.long_5prime_extension_dict.items():
+                                spec_long_5prime_extension_dict[string_5prime] += extension_read_count
+                else:
+                    nonspec_read_count += read_count
+                    nonspec_covs_Nb[start_T_in_Nb: stop_T_in_Nb] += read_count
+                    if isinstance(seq_T, TrimmedMappedSequence):
+                        nonspec_map_read_count += read_count
+                        nonspec_read_xtra_5prime_count += seq_T.read_with_xtra_5prime_count
+                    else:
+                        for string_3prime, terminus_read_count in seq_T.read_3prime_terminus_count_dict.items():
+                            nonspec_read_3prime_terminus_count_dict[string_3prime] += terminus_read_count
+                        if not isinstance(seq_T, TrimmedTruncatedProfileSequence):
+                            nonspec_read_xtra_5prime_count += seq_T.read_with_xtra_5prime_count
+                            for string_5prime, extension_read_count in seq_T.long_5prime_extension_dict.items():
+                                nonspec_long_5prime_extension_dict[string_5prime] += extension_read_count
+
             # N are aligned with the 3' end of M.
-            start_Nb_in_M = length_M - len(seq_Nb.string)
-            spec_covs_M[start_Nb_in_M: ] += seq_Nb.spec_covs
-            nonspec_covs_M[start_Nb_in_M: ] += seq_Nb.nonspec_covs
+            start_Nb_in_M = length_M - len(string_Nb)
+            spec_covs_M[start_Nb_in_M: ] += spec_covs_Nb
+            nonspec_covs_M[start_Nb_in_M: ] += nonspec_covs_Nb
 
             # Find the covs of subs in Nb. Loop through subs from the 3' end of Nb and M.
-            string_Nb = seq_Nb.string
-            spec_covs_Nb = seq_Nb.spec_covs
-            nonspec_covs_Nb = seq_Nb.nonspec_covs
             for sub_index, sub_pos_M in enumerate(reverse_sub_positions, 1):
                 if sub_pos_M < start_Nb_in_M:
                     # Remaining subs are 5' of Nb.
@@ -1204,13 +1232,79 @@ class ModifiedSequence(object):
         # Find the covs of M positions, subs, and indels.
         insert_covs_dict = {}
         del_covs_dict = {}
-        for seq_Ni, start_Ni_in_M in zip(seqs_Ni, self.starts_Ni_in_M):
+        for seq_Ni, start_Ni_in_M, seqs_Ti_with_Ui in zip(seqs_Ni, self.starts_Ni_in_M, seqs_Ti_with_Ui_in_Ni):
+            string_Ni = seq_Ni.string
+            insert_starts_Ni = seq_Ni.insert_starts_Ni
+            insert_stops_Ni = [insert_start + insert_length for insert_start, insert_length in zip(insert_starts_Ni, seq_Ni.insert_lengths)]
+            del_starts_Ni = seq_Ni.del_starts_Ni
+            spec_covs_Ni = np.zeros(len(string_Ni), dtype=int)
+            nonspec_covs_Ni = np.zeros(len(string_Ni), dtype=int)
+            spec_insert_covs_Ni = np.zeros(len(insert_starts_Ni), dtype=int)
+            nonspec_insert_covs_Ni = np.zeros(len(insert_starts_Ni), dtype=int)
+            spec_del_covs_Ni = np.zeros(len(del_starts_Ni), dtype=int)
+            nonspec_del_covs_Ni = np.zeros(len(del_starts_Ni), dtype=int)
+            for (seq_Ti, seqs_Ui), start_Ti_in_Ni in zip(seqs_Ti_with_Ui, seq_Ni.starts_T_in_N):
+                names_uncounted_T = set([seq_Ui.orig_U.name_T for seq_Ui in seqs_Ui]).difference(names_counted_T)
+                if not names_uncounted_T:
+                    continue
+                names_counted_T.update(names_uncounted_T)
+                spec_seqs_Ui = []
+                nonspec_seqs_Ui = []
+                for seq_Ui in seqs_Ui:
+                    name_T = seq_Ui.orig_U.name_T
+                    if name_T not in names_uncounted_T:
+                        continue
+                    if names_N_in_M.issuperset(dict_T[name_T].names_N):
+                        spec_seqs_Ui.append(seq_Ui)
+                    else:
+                        nonspec_seqs_Ui.append(seq_Ui)
+                stop_Ti_in_Ni = start_Ti_in_Ni + len(seq_Ti.string)
+                is_mapped = isinstance(seqs_Ui[0].orig_U, UniqueMappedSequence)
+                for is_spec, seqs_Ui_to_count in ((True, spec_seqs_Ui), (False, nonspec_seqs_Ui)):
+                    if not seqs_Ui_to_count:
+                        continue
+                    read_count = sum([seq_Ui.read_count for seq_Ui in seqs_Ui_to_count])
+                    _, read_xtra_5prime_count, long_5prime_extension_dict_Ui = get_extra_fiveprime_info(seqs_Ui_to_count)
+                    if is_spec:
+                        spec_read_count += read_count
+                        spec_read_xtra_5prime_count += read_xtra_5prime_count
+                        if is_mapped:
+                            spec_map_read_count += read_count
+                        covs_Ni = spec_covs_Ni
+                        insert_covs_Ni = spec_insert_covs_Ni
+                        del_covs_Ni = spec_del_covs_Ni
+                        long_5prime_extension_dict = spec_long_5prime_extension_dict
+                        read_3prime_terminus_count_dict = spec_read_3prime_terminus_count_dict
+                    else:
+                        nonspec_read_count += read_count
+                        nonspec_read_xtra_5prime_count += read_xtra_5prime_count
+                        if is_mapped:
+                            nonspec_map_read_count += read_count
+                        covs_Ni = nonspec_covs_Ni
+                        insert_covs_Ni = nonspec_insert_covs_Ni
+                        del_covs_Ni = nonspec_del_covs_Ni
+                        long_5prime_extension_dict = nonspec_long_5prime_extension_dict
+                        read_3prime_terminus_count_dict = nonspec_read_3prime_terminus_count_dict
+
+                    covs_Ni[start_Ti_in_Ni: stop_Ti_in_Ni] += read_count
+                    for insert_index, (insert_start, insert_stop) in enumerate(zip(insert_starts_Ni, insert_stops_Ni)):
+                        if start_Ti_in_Ni <= insert_start and stop_Ti_in_Ni >= insert_stop:
+                            insert_covs_Ni[insert_index] += read_count
+                    for del_index, del_start in enumerate(del_starts_Ni):
+                        if start_Ti_in_Ni <= del_start and stop_Ti_in_Ni > del_start + 1:
+                            del_covs_Ni[del_index] += read_count
+                    for string_5prime, extension_read_count in long_5prime_extension_dict_Ui.items():
+                        long_5prime_extension_dict[string_5prime] += extension_read_count
+                    if not is_mapped:
+                        for string_3prime, terminus_read_count in get_read_threeprime_terminus_count_dict(seqs_Ui_to_count).items():
+                            read_3prime_terminus_count_dict[string_3prime] += terminus_read_count
+
             # Find insertion covs in Ni.
-            for insert_Ni_start, insert_M_start, insert_length, spec_insert_cov, nonspec_insert_cov in zip(seq_Ni.insert_starts_Ni,
+            for insert_Ni_start, insert_M_start, insert_length, spec_insert_cov, nonspec_insert_cov in zip(insert_starts_Ni,
                                                                                                            seq_Ni.insert_starts_M,
                                                                                                            seq_Ni.insert_lengths,
-                                                                                                           seq_Ni.spec_insert_covs,
-                                                                                                           seq_Ni.nonspec_insert_covs):
+                                                                                                           spec_insert_covs_Ni,
+                                                                                                           nonspec_insert_covs_Ni):
                 try:
                     insert_covs = insert_covs_dict[(insert_M_start, seq_Ni.string[insert_Ni_start: insert_Ni_start + insert_length])]
                     insert_covs[0] += spec_insert_cov
@@ -1221,8 +1315,8 @@ class ModifiedSequence(object):
             # Find deletion covs in Ni.
             for del_M_start, del_length, spec_del_cov, nonspec_del_cov in zip(seq_Ni.del_starts_M,
                                                                               seq_Ni.del_lengths,
-                                                                              seq_Ni.spec_del_covs,
-                                                                              seq_Ni.nonspec_del_covs):
+                                                                              spec_del_covs_Ni,
+                                                                              nonspec_del_covs_Ni):
                 try:
                     del_covs = del_covs_dict[(del_M_start, del_length)]
                     del_covs[0] += spec_del_cov
@@ -1232,9 +1326,6 @@ class ModifiedSequence(object):
 
             # Find nt and sub covs in Ni. Loop through each nt of Ni to account for the positions of
             # indels, a more complex process than that used for Nb.
-            string_Ni = seq_Ni.string
-            spec_covs_Ni = seq_Ni.spec_covs
-            nonspec_covs_Ni = seq_Ni.nonspec_covs
 
             # Make an iterator of the positions of inserted nts in Ni.
             iter_Ni_insert_positions = iter(chain.from_iterable(
@@ -1303,8 +1394,8 @@ class ModifiedSequence(object):
                     except StopIteration:
                         next_M_sub_pos = -1
                 else:
-                    spec_covs_M[nt_pos_M] += seq_Ni.spec_covs[nt_pos_Ni]
-                    nonspec_covs_M[nt_pos_M] += seq_Ni.nonspec_covs[nt_pos_Ni]
+                    spec_covs_M[nt_pos_M] += spec_covs_Ni[nt_pos_Ni]
+                    nonspec_covs_M[nt_pos_M] += nonspec_covs_Ni[nt_pos_Ni]
 
                 nt_pos_M += 1
 
@@ -1547,6 +1638,9 @@ class TRNASeqDataset(object):
         self.dict_Nc = {}
         self.dict_Ni = {}
         self.dict_M = {}
+        # Ti and Ui made from a T in different M share names, and `dict_Ti` and `dict_Ui` keep only
+        # the last, so the Ti of each Ni and their Ui are kept here for `ModifiedSequence.init`.
+        self.dict_Ti_with_Ui_in_Ni = {}
 
 
     def process(self):
@@ -1683,9 +1777,13 @@ class TRNASeqDataset(object):
             self.progress.update("...")
             dict_Nf = self.dict_Nf
             dict_Ni = self.dict_Ni
+            dict_T = ChainMap(self.dict_Tf, self.dict_Tc_trna, self.dict_Tc_nontrna, self.dict_Tm)
+            dict_Ti_with_Ui_in_Ni = self.dict_Ti_with_Ui_in_Ni
             for seq_M in self.dict_M.values():
-                seq_M.init([dict_Nf[name_Nb] for name_Nb in seq_M.names_Nb],
-                           [dict_Ni[name_Ni] for name_Ni in seq_M.names_Ni])
+                seqs_Nb = [dict_Nf[name_Nb] for name_Nb in seq_M.names_Nb]
+                seqs_Ni = [dict_Ni[name_Ni] for name_Ni in seq_M.names_Ni]
+                seqs_Ti_with_Ui_in_Ni = [dict_Ti_with_Ui_in_Ni[name_Ni] for name_Ni in seq_M.names_Ni]
+                seq_M.init(seqs_Nb, seqs_Ni, dict_T, seqs_Ti_with_Ui_in_Ni)
             self.progress.end()
 
             self.report_M_stats()
@@ -4253,6 +4351,7 @@ class TRNASeqDataset(object):
         for name_M, results_M_dict in results_dict.items():
             names_Ni, starts_Ni_in_M = self.make_Ni(results_M_dict, dict_Ni_string)
             seq_M = results_M_dict['M_seq']
+            seq_M.names_Nq = tuple([seq_Nq.name for seq_Nq in results_M_dict['Nq_seqs']])
             seq_M.names_Ni = tuple(names_Ni)
             seq_M.starts_Ni_in_M = tuple(starts_Ni_in_M)
 
@@ -4318,10 +4417,11 @@ class TRNASeqDataset(object):
         seqs_Tip_of_strings = []
         # Ti are named after a U in them, so Ti made from the same T in Nq of different M can share a
         # name. `dict_Ti` and `dict_Ui` keep only the last of these, so the trimmed and unique
-        # sequence tables of the database lack the others. Ni coverages, found from the Ti objects
-        # themselves, are unaffected.
+        # sequence tables of the database lack the others. Ni and M coverages, found from the Ti and
+        # Ui objects themselves, are unaffected.
         dict_Ti = self.dict_Ti
         dict_Ui = self.dict_Ui
+        dict_Ui_in_Ti = {}
         for string_Tip, dict_Uip_by_specificity in dict_Uip_in_Tip.items():
             seqs_Tip = []
             for from_nonspec_T, seqs_Uip in dict_Uip_by_specificity.items():
@@ -4330,6 +4430,7 @@ class TRNASeqDataset(object):
                 seq_Tip = TrimmedIndelSequence(string_Tip, seqs_Uip, from_nonspec_T)
                 seqs_Tip.append(seq_Tip)
                 dict_Ti[seq_Tip.name] = seq_Tip
+                dict_Ui_in_Ti[seq_Tip.name] = seqs_Uip
                 for seq_Uip in seqs_Uip:
                     dict_Ui[seq_Uip.name] = seq_Uip
             seqs_Tip_of_strings.append(seqs_Tip)
@@ -4381,6 +4482,7 @@ class TRNASeqDataset(object):
                         seq_Ni.starts_T_in_N.append(length_Ni - len(string_Nq_Ni) + start_Tim_in_Nq_Ni)
                         dict_Ui[name_Tim] = seq_Uim
                         dict_Ti[name_Tim] = seq_Tim
+                        dict_Ui_in_Ti[name_Tim] = [seq_Uim]
                         break
             dict_Ni[seq_Ni.name] = seq_Ni
             names_Ni.append(seq_Ni.name)
@@ -4390,8 +4492,10 @@ class TRNASeqDataset(object):
 
         # Ti can be in more than one Ni of M, so the specificity of Ti is only known once all Ni of
         # M are formed.
+        dict_Ti_with_Ui_in_Ni = self.dict_Ti_with_Ui_in_Ni
         for seq_Ni, seqs_Ti in zip(seqs_Ni, seqs_Ti_in_Ni):
             seq_Ni.init(seqs_Ti, dict_Ui)
+            dict_Ti_with_Ui_in_Ni[seq_Ni.name] = [(seq_Ti, dict_Ui_in_Ti[seq_Ti.name]) for seq_Ti in seqs_Ti]
 
         return names_Ni, starts_Ni_in_M
 
@@ -6207,10 +6311,11 @@ class DatabaseMerger(object):
                         summaries_Nb.append(summary_Nb)
                         continue
                     # The coverage of M also includes that of Ni, which are not tracked, so remove
-                    # the coverage of the Nb rather than summing that of the remaining Nb.
+                    # the coverage of the Nb rather than summing that of the remaining Nb. M counts
+                    # each read once, and nonspecific reads of the Nb can be in the remaining
+                    # members, so only specific coverage is removed.
                     for nt in UNAMBIG_NTS:
                         summary_M.spec_nt_covs_dict[nt] -= summary_Nb.spec_nt_covs_dict[nt]
-                        summary_M.nonspec_nt_covs_dict[nt] -= summary_Nb.nonspec_nt_covs_dict[nt]
                 summary_M.summaries_Nb = summaries_Nb
             seed.summaries_M = [summary_M for summary_M in seed.summaries_M
                                 if summary_M.summaries_Nb]
