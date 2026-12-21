@@ -4632,9 +4632,6 @@ class TRNASeqDataset(object):
                     spec_short_5prime_read_count_M += seq_M.spec_read_xtra_5prime_count - spec_long_5prime_read_count
                 else:
                     spec_short_5prime_read_count_M += seq_M.spec_read_xtra_5prime_count
-            if seq_M.nonspec_read_xtra_5prime_count:
-                if seq_M.nonspec_long_5prime_extension_dict:
-                    nonspec_long_5prime_read_count = sum(seq_M.nonspec_long_5prime_extension_dict.values())
             length_M = len(seq_M.consensus_string)
             mean_spec_cov = seq_M.mean_spec_cov
             mean_nonspec_cov = seq_M.mean_nonspec_cov
