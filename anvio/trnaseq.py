@@ -467,13 +467,13 @@ def get_extra_fiveprime_info(seqs_U):
     uniq_with_xtra_5prime_count = 0
     read_with_xtra_5prime_count = 0
     # Find the number of reads containing each unique 5' extension.
-    long_5prime_extension_dict = {}
+    long_5prime_extension_dict = defaultdict(int)
     for seq_U in seqs_U:
         if seq_U.xtra_5prime_length:
             uniq_with_xtra_5prime_count += 1
             read_with_xtra_5prime_count += seq_U.read_count
             if seq_U.xtra_5prime_length >= MIN_LENGTH_LONG_5PRIME_EXTENSION:
-                long_5prime_extension_dict[seq_U.string[: seq_U.xtra_5prime_length]] = seq_U.read_count
+                long_5prime_extension_dict[seq_U.string[: seq_U.xtra_5prime_length]] += seq_U.read_count
 
     return uniq_with_xtra_5prime_count, read_with_xtra_5prime_count, long_5prime_extension_dict
 
