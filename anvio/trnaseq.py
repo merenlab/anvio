@@ -827,6 +827,8 @@ class NormalizedFullProfileSequence(NormalizedSequence):
                     nonspec_map_seq_count += 1
                     nonspec_map_read_count += seq_T.read_count
                     nonspec_read_xtra_5prime_count += seq_T.read_with_xtra_5prime_count
+                    for string_5prime_extension, read_count in seq_T.long_5prime_extension_dict.items():
+                        nonspec_long_5prime_extension_dict[string_5prime_extension] += read_count
                 else:
                     for string_3prime_terminus, read_count in seq_T.read_3prime_terminus_count_dict.items():
                         nonspec_read_3prime_terminus_count_dict[string_3prime_terminus] += read_count
@@ -1205,6 +1207,8 @@ class ModifiedSequence(object):
                     if isinstance(seq_T, TrimmedMappedSequence):
                         nonspec_map_read_count += read_count
                         nonspec_read_xtra_5prime_count += seq_T.read_with_xtra_5prime_count
+                        for string_5prime, extension_read_count in seq_T.long_5prime_extension_dict.items():
+                            nonspec_long_5prime_extension_dict[string_5prime] += extension_read_count
                     else:
                         for string_3prime, terminus_read_count in seq_T.read_3prime_terminus_count_dict.items():
                             nonspec_read_3prime_terminus_count_dict[string_3prime] += terminus_read_count
