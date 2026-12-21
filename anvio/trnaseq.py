@@ -7516,13 +7516,14 @@ class ResultTabulator(object):
         if self.contigs_db_info.variant != 'trnaseq':
             raise ConfigError("The input contigs database is not of the `trnaseq` variant...")
 
-        self.spec_profile_db_info = DBInfo(self.spec_profile_db_path, expecting='profile')
-        self.nonspec_profile_db_info = DBInfo(self.nonspec_profile_db_path, expecting='profile') if self.nonspec_profile_db_path else None
+        DBInfo(self.spec_profile_db_path, expecting='profile')
+        if self.nonspec_profile_db_path:
+            DBInfo(self.nonspec_profile_db_path, expecting='profile')
         self.spec_aux_db_path = os.path.join(os.path.dirname(self.spec_profile_db_path), 'AUXILIARY-DATA.db')
-        self.spec_aux_db_info = DBInfo(self.spec_aux_db_path, expecting='auxiliary data for coverages')
+        DBInfo(self.spec_aux_db_path, expecting='auxiliary data for coverages')
         self.nonspec_aux_db_path = os.path.join(os.path.dirname(self.nonspec_profile_db_path), 'AUXILIARY-DATA.db') if self.nonspec_profile_db_path else None
         if self.nonspec_aux_db_path:
-            nonspec_aux_db_info = DBInfo(self.nonspec_aux_db_path, expecting='auxiliary data for coverages')
+            DBInfo(self.nonspec_aux_db_path, expecting='auxiliary data for coverages')
 
         filesnpaths.is_output_dir_writable(self.out_dir)
 
@@ -8105,9 +8106,8 @@ class ResultPlotter(object):
 
         # Group 2: OPTIONAL
         self.overwrite_out_dest = A('overwrite_output_destinations')
-        # The following parameters are not currently available to the user.
+        # The following parameter is not currently available to the user.
         self.nonspec_txt_path = None
-        self.cov_cutoff = 1
 
         if not self.contigs_db_path:
             raise ConfigError("Please provide the path to a `trnaseq`-variant contigs database using `--contigs-db` or `-c`.")
@@ -8462,7 +8462,6 @@ class ResultPlotter(object):
     def print_formatting_options(self):
         self.run.warning("", header="FORMAT OPTIONS", lc='green')
         info_single = self.run.info_single
-        DEFAULT_FORMAT_PARAM_DICT = self.DEFAULT_FORMAT_PARAM_DICT
         info_single("The name and default value of the option is given.", mc='magenta', level=1)
         for param, value in self.DEFAULT_FORMAT_PARAM_DICT.items():
             info_single(f"{param}, {value}", mc='yellow', level=2)
@@ -8496,9 +8495,8 @@ class ResultPlotter(object):
 
         sample_spec_gb = spec_df.groupby(('sample_name', '', ''))
         sample_mod_gb = mod_df.groupby('sample_name')
-        sample_nonspec_gb = nonspec_df.groupby(('sample_name', '', '')) if self.nonspec_txt_path else None
 
-        fig = plt.figure(1)
+        plt.figure(1)
         num_samples = self.num_samples
         GridSpec(num_samples, 1)
 
@@ -8514,7 +8512,6 @@ class ResultPlotter(object):
 
         format_param_dict = self.format_param_dict
         cov_index = self.cov_index
-        cov_cutoff = self.cov_cutoff
         cov_length = self.cov_length
         cov_x_values = self.cov_x_values
         cov_x_labels = self.cov_x_labels
