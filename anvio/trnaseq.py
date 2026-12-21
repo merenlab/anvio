@@ -1378,10 +1378,8 @@ class ModifiedSequence(object):
                             sub_index += 1
                         except StopIteration:
                             break
-                    nt_pos_M += 1
-                    continue
 
-                # To make it to this point, the position is not an indel.
+                # To make it to this point, the position is not an insertion.
                 if nt_pos_M == next_M_sub_pos:
                     spec_cov_Ni = spec_covs_Ni[nt_pos_Ni]
                     nonspec_cov_Ni = nonspec_covs_Ni[nt_pos_Ni]
@@ -4116,7 +4114,7 @@ class TRNASeqDataset(object):
 
             # Ignore Nq that align to different places in M.
             if queries_are_Nb:
-                # When searching Nb against Nq, the start position of Nq in M is ≤ 0.
+                # When searching Nb against Nq, Nq may start before M.
                 starts_Nq_in_M = match_df_Nq['Nb_start_in_M'] - match_df_Nq['Nb_start_in_Nq']
                 if len(set(starts_Nq_in_M)) > 1:
                     continue
@@ -4189,6 +4187,7 @@ class TRNASeqDataset(object):
                 results_M_dict['Nq_seqs'] = []
                 results_M_dict['Nq_starts_in_M'] = []
                 results_M_dict['Nq_stops_in_M'] = []
+                results_M_dict['Nq_xtra_5primes'] = []
                 results_M_dict['Nq_insert_starts'] = []
                 results_M_dict['M_insert_starts'] = []
                 results_M_dict['insert_lengths'] = []
@@ -4199,6 +4198,8 @@ class TRNASeqDataset(object):
             results_M_dict['Nq_seqs'].append(seq_Nq)
             results_M_dict['Nq_starts_in_M'].append(start_Nq_in_M)
             results_M_dict['Nq_stops_in_M'].append(stop_Nq_in_M)
+            # Ni lacks the nts of Nq 5' of its most 5' alignment, including any overhanging M.
+            results_M_dict['Nq_xtra_5primes'].append(match_df_Nq['Nb_start_in_Nq'].min() if queries_are_Nb else 0)
 
             indel_configs = []
             if queries_are_Nb:
@@ -4242,7 +4243,7 @@ class TRNASeqDataset(object):
                         [align_del_start_Nq + align_start_in_Nq for align_del_start_Nq
                          in map(int, align_del_starts_Nq.split(','))]))
                     indel_config.append(tuple(
-                        [align_del_start_Nb + align_start_in_Nb for align_del_start_Nb
+                        [align_del_start_Nb + align_start_in_Nb + start_Nb_in_M for align_del_start_Nb
                          in map(int, align_del_starts_Nb.split(','))]))
                     indel_config.append(del_lengths)
                 else:
@@ -4276,15 +4277,17 @@ class TRNASeqDataset(object):
         substitution configuration of M is selected. Fit is determined by the distance of indels to
         the closest substitution sites and the positions of indels relative to those substitutions
         -- when choosing between two indel candidates the same distance from a substitution, choose
-        the more 5' indel."""
+        the more 5' indel. Configurations that still tie are decided in favor of the most 5'."""
+        # Sorting puts the configuration with the most 5' indels first, so that it wins ties.
+        indel_configs = sorted(indel_configs)
         sum_sub_distances = []
         counts_5prime_indels = []
-        # Count the number of indels that occur to the 5' rather than 3' side of the closest sub.
-        count_5prime_indels = 0
-        for indel_config in indel_configs:
+        for _, M_insert_starts, _, _, M_del_starts, del_lengths in indel_configs:
+            # Count the number of indels that occur to the 5' rather than 3' side of the closest sub.
+            count_5prime_indels = 0
             # Analyze insertions.
             sum_sub_dist = 0
-            for insert_start_pos, insert_length in zip(indel_config[2], indel_config[3]):
+            for insert_start_pos in M_insert_starts:
                 insert_midpoint_pos = insert_start_pos + 0.5
                 sub_index = bisect_left(sub_positions, insert_midpoint_pos)
                 if sub_index == 0:
@@ -4304,7 +4307,7 @@ class TRNASeqDataset(object):
                         sum_sub_dist += sub_dist_5prime
 
             # Analyze deletions.
-            for del_start_pos, del_length in zip(indel_config[4], indel_config[5]):
+            for del_start_pos, del_length in zip(M_del_starts, del_lengths):
                 del_midpoint_pos = del_start_pos + (del_length - 1) / 2
                 sub_index = bisect_left(sub_positions, del_midpoint_pos)
                 if sub_index == 0:
@@ -4335,6 +4338,7 @@ class TRNASeqDataset(object):
                     # If multiple indel configurations somehow have both the same distance of indels
                     # from subs AND the same count of indels to the 5' side of the closest
                     # subs, then the first configuration is selected.
+                    max_5prime_indel_count = count_5prime_indels
                     selected_config_index = config_index
             config_index += 1
 
@@ -4379,13 +4383,11 @@ class TRNASeqDataset(object):
         # strings of the Nq holding Tm.
         dict_Tim = {}
         dict_Ti_strings_from_T_name = defaultdict(list)
-        for seq_Nq, start_Nq_in_M, stop_Nq_in_M in zip(results_M_dict['Nq_seqs'],
-                                                       results_M_dict['Nq_starts_in_M'],
-                                                       results_M_dict['Nq_stops_in_M']):
+        for seq_Nq, stop_Nq_in_M, xtra_5prime_Nq in zip(results_M_dict['Nq_seqs'],
+                                                        results_M_dict['Nq_stops_in_M'],
+                                                        results_M_dict['Nq_xtra_5primes']):
             string_Nq = seq_Nq.string
             length_Nq = len(string_Nq)
-            # If Nq has 5' nts overhanging M, the start position of Nq in M is negative.
-            xtra_5prime_Nq = -start_Nq_in_M if start_Nq_in_M < 0 else 0
             # If Nq has 3' nts overhanging M, indicating an adjustment is needed in the 3'
             # terminus, the stop position of Nq in M lies beyond the length of M.
             xtra_3prime_Nq = stop_Nq_in_M - length_M if stop_Nq_in_M > length_M else 0
@@ -4523,7 +4525,7 @@ class TRNASeqDataset(object):
             seq_T = getattr(self, 'dict_' + category_T)[name_T]
             string_T = seq_T.string
             type_T = type(seq_T)
-            # Nts of T overhanging M are trimmed in Ti.
+            # Nts of T in the trimmed ends of Nq are trimmed in Ti.
             if type_T is TrimmedMappedSequence:
                 # Tm can lie anywhere in Nq, and its string includes any nts 5' of Nq.
                 xtra_5prime_T = len(string_T) - stop_T_in_Nq + max(start_T_in_Nq, xtra_5prime_Nq)
@@ -4535,7 +4537,7 @@ class TRNASeqDataset(object):
                 xtra_3prime_T = xtra_3prime_Nq
             string_Ti = string_T[xtra_5prime_T: len(string_T) - xtra_3prime_T]
             if not string_Ti:
-                # T lies wholly in nts of Nq overhanging M.
+                # T lies wholly in a trimmed end of Nq.
                 continue
             from_nonspec_T = len(seq_T.names_N) > 1
 
@@ -4822,12 +4824,18 @@ class TRNASeqDataset(object):
                 )
                 rows.append(row)
 
+        trnaseq_db = dbops.TRNASeqDatabase(self.trnaseq_db_path, quiet=True)
+        # Overwrite the existing table if starting from a checkpoint.
+        if self.load_checkpoint:
+            trnaseq_db.db.drop_table('feature')
+            trnaseq_db.db.create_table('feature',
+                                       tables.trnaseq_feature_table_structure,
+                                       tables.trnaseq_feature_table_types)
         if rows:
-            trnaseq_db = dbops.TRNASeqDatabase(self.trnaseq_db_path, quiet=True)
             trnaseq_db.db._exec_many(
                 f'''INSERT INTO feature VALUES ({','.join('?' * len(tables.trnaseq_feature_table_structure))})''',
                 rows)
-            trnaseq_db.disconnect()
+        trnaseq_db.disconnect()
 
         self.progress.end()
 
@@ -4841,12 +4849,18 @@ class TRNASeqDataset(object):
             for unconserved_tuple in seq_Uf.unconserved_info:
                 rows.append((seq_Uf.name, ) + unconserved_tuple)
 
+        trnaseq_db = dbops.TRNASeqDatabase(self.trnaseq_db_path, quiet=True)
+        # Overwrite the existing table if starting from a checkpoint.
+        if self.load_checkpoint:
+            trnaseq_db.db.drop_table('unconserved')
+            trnaseq_db.db.create_table('unconserved',
+                                       tables.trnaseq_unconserved_table_structure,
+                                       tables.trnaseq_unconserved_table_types)
         if rows:
-            trnaseq_db = dbops.TRNASeqDatabase(self.trnaseq_db_path, quiet=True)
             trnaseq_db.db._exec_many(
                 f'''INSERT INTO unconserved VALUES ({','.join('?' * len(tables.trnaseq_unconserved_table_structure))})''',
                 rows)
-            trnaseq_db.disconnect()
+        trnaseq_db.disconnect()
 
         self.progress.end()
 
@@ -4860,12 +4874,18 @@ class TRNASeqDataset(object):
             for unpaired_tuple in seq_Uf.unpaired_info:
                 rows.append((seq_Uf.name, ) + unpaired_tuple)
 
+        trnaseq_db = dbops.TRNASeqDatabase(self.trnaseq_db_path, quiet=True)
+        # Overwrite the existing table if starting from a checkpoint.
+        if self.load_checkpoint:
+            trnaseq_db.db.drop_table('unpaired')
+            trnaseq_db.db.create_table('unpaired',
+                                       tables.trnaseq_unpaired_table_structure,
+                                       tables.trnaseq_unpaired_table_types)
         if rows:
-            trnaseq_db = dbops.TRNASeqDatabase(self.trnaseq_db_path, quiet=True)
             trnaseq_db.db._exec_many(
                 f'''INSERT INTO unpaired VALUES ({','.join('?' * len(tables.trnaseq_unpaired_table_structure))})''',
                 rows)
-            trnaseq_db.disconnect()
+        trnaseq_db.disconnect()
 
         self.progress.end()
 
