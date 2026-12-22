@@ -240,8 +240,8 @@ class Vmatch(object):
             unprocessed_chunk_dict[unprocessed_chunk_num]['query_path'] = query_chunk_path
             output_chunk_path = os.path.join(self.temp_dir, 'output.txt')
             unprocessed_chunk_dict[unprocessed_chunk_num]['output_path'] = output_chunk_path
-            # Change the chunk stop to the number of lines in the query file.
-            chunk_stop = total_lines
+            # The search of this chunk is started here, so leave none for the loop over chunks.
+            chunk_start = total_lines
 
             if match_mode == 'exact_query_substring':
                 command = ['vmatch',
