@@ -3239,6 +3239,27 @@ class Affinitizer:
                 function_min_codons=self.function_min_total_codons,
                 drop_amino_acids=self.exclude_amino_acids)
 
+        if self.function_accessions_dict or self.function_names_dict:
+            # Codon usage selects the genes of the requested functions and returns every function of
+            # those genes from the requested sources. Keep only the requested functions, with a
+            # BRITE name requesting the categories at or under its level, as gene selection does.
+            requested_mask = []
+            for function_source, accession, name in zip(
+                codon_frequency_df.index.get_level_values('function_source'),
+                codon_frequency_df.index.get_level_values('function_accession'),
+                codon_frequency_df.index.get_level_values('function_name')):
+                requested_names = self.function_names_dict.get(function_source, [])
+                if accession in self.function_accessions_dict.get(function_source, []):
+                    requested_mask.append(True)
+                elif function_source == 'KEGG_BRITE':
+                    requested_mask.append(any(
+                        name == requested_name or name.startswith(requested_name + '>>>')
+                        for requested_name in requested_names))
+                else:
+                    requested_mask.append(name in requested_names)
+            # An empty list would select columns rather than rows of a table emptied by the filters.
+            codon_frequency_df = codon_frequency_df[np.array(requested_mask, dtype=bool)]
+
         for pattern in self.function_blacklist_patterns:
             codon_frequency_df = codon_frequency_df.iloc[
                 ~codon_frequency_df.index.get_level_values('function_name').str.contains(pattern)]
