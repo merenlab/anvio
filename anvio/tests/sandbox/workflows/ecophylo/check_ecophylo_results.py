@@ -27,6 +27,7 @@ import re
 import sys
 import csv
 import glob
+import collections
 import sqlite3
 
 
@@ -52,7 +53,7 @@ def write_tsv(path, header, rows):
 
 
 class MasterLayout:
-    """Reads the output layout of the EcoPhylo workflow as of master, 2026-12."""
+    """Reads the output directory of the EcoPhylo workflow."""
 
     def __init__(self, run_dir):
         self.home = os.path.join(run_dir, 'ECOPHYLO_WORKFLOW')
@@ -198,6 +199,12 @@ def compare(report_dir, expected_dir):
         key = lambda row: tuple(v for n, v in enumerate(row) if n not in numeric)
         observed_by_key = {key(r): r for r in observed}
         expected_by_key = {key(r): r for r in expected}
+        # the same row twice (e.g. a gene reported twice) must not pass for a single one
+        observed_counts = collections.Counter(key(r) for r in observed)
+        expected_counts = collections.Counter(key(r) for r in expected)
+        for k in sorted(observed_counts.keys() & expected_counts.keys()):
+            if observed_counts[k] != expected_counts[k]:
+                problems.append(f'{name}: {observed_counts[k]} rows, expected {expected_counts[k]}: {list(k)}')
         for k in sorted(expected_by_key.keys() - observed_by_key.keys()):
             problems.append(f'{name}: missing   {expected_by_key[k]}')
         for k in sorted(observed_by_key.keys() - expected_by_key.keys()):

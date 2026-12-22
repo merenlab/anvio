@@ -15,8 +15,9 @@ SETUP_WITH_OUTPUT_DIR $1 $2 $3
 ecophylo_files=$(pwd)/$files/workflows/ecophylo
 test_dir=$output_dir/workflow_test
 
-# every EcoPhylo run uses at most this many cores: the value of `anvi-self-test --num-threads`,
-# or all CPUs (the profile mode's own metagenomics workflow keeps its own number of cores)
+# every EcoPhylo run uses at most this many cores: the value of `anvi-self-test --num-threads`
+# when it is above 1, otherwise all CPUs (anvi-self-test does not pass a value of 1). The profile
+# mode's own metagenomics workflow keeps its own number of cores.
 max_threads=${3:-$(getconf _NPROCESSORS_ONLN)}
 check="python $ecophylo_files/check_ecophylo_results.py"
 
@@ -67,8 +68,10 @@ do
     mock=${mock_and_sample%%:*}
     sample=${mock_and_sample##*:}
     bowtie2-build --quiet fasta/$mock.fa bams/$mock
-    bowtie2 -x bams/$mock -1 reads/samples/$sample-R1.fastq -2 reads/samples/$sample-R2.fastq --no-unal 2> /dev/null |
-        samtools view -b -F 4 - > bams/$mock-RAW.bam
+    # pipefail, so that a bowtie2 failure fails the test (its errors are in bams/$mock.log)
+    (set -o pipefail
+     bowtie2 -x bams/$mock -1 reads/samples/$sample-R1.fastq -2 reads/samples/$sample-R2.fastq --no-unal 2> bams/$mock.log |
+         samtools view -b -F 4 - > bams/$mock-RAW.bam)
     anvi-init-bam bams/$mock-RAW.bam -o bams/$mock.bam > /dev/null
 done
 
@@ -261,7 +264,7 @@ then
     OUTPUT "EcoPhylo did not stop on an HMM without hits"
     exit 1
 fi
-if ! grep -q "was not not found in any of your contigs_dbs" no_hits.log
+if ! grep -q "was not found in any of your contigs_dbs" no_hits.log
 then
     OUTPUT "EcoPhylo stopped for another reason than an HMM without hits"
     cat no_hits.log

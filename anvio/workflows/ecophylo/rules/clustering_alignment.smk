@@ -59,7 +59,7 @@ rule cluster_X_percent_sim_mmseqs:
         if len(fasta_dict) == 0:
             raise ConfigError(
                 f"anvi'o and the EcoPhylo workflow are sad to announce that the "
-                f"hmm, {wildcards.group}, was not not found in any of your contigs_dbs"
+                f"hmm, {wildcards.group}, was not found in any of your contigs_dbs"
             )
         shell(
             f"mmseqs easy-cluster {fasta} \
