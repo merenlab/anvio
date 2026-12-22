@@ -1047,8 +1047,13 @@ def start_command(cmdline, log_file_path, stdout=subprocess.PIPE, stderr=subproc
         raise ConfigError("The command failed for the following reason: '%s' ('%s')" % (e, cmdline))
 
 
-def run_command_STDIN(cmdline, log_file_path, input_data, first_line_of_log_is_cmdline=True, remove_log_file_if_exists=True):
-    """Uses subprocess.Popen and sends data to your `cmdline` through STDIN"""
+def run_command_STDIN(cmdline, log_file_path, input_data, first_line_of_log_is_cmdline=True,
+                      remove_log_file_if_exists=True, return_exit_code=False):
+    """Uses subprocess.Popen and sends data to your `cmdline` through STDIN.
+
+    Returns the STDOUT of the command, or, with `return_exit_code`, a tuple containing the STDOUT
+    and the exit code. STDERR goes to the log file.
+    """
     cmdline = format_cmdline(cmdline)
 
     filesnpaths.is_output_file_writable(log_file_path)
@@ -1060,8 +1065,14 @@ def run_command_STDIN(cmdline, log_file_path, input_data, first_line_of_log_is_c
         if first_line_of_log_is_cmdline:
             with open(log_file_path, "a") as log_file: log_file.write('# DATE: %s\n# CMD LINE: %s\n' % (get_date(), ' '.join(cmdline)))
 
-        p = subprocess.Popen(cmdline, stdout=subprocess.PIPE, stdin=subprocess.PIPE, stderr=subprocess.STDOUT)
-        ret_val = p.communicate(input=input_data.encode('utf-8'))[0]
+        with open(log_file_path, 'a') as log_file:
+            p = subprocess.Popen(cmdline, stdout=subprocess.PIPE, stdin=subprocess.PIPE,
+                                 stderr=log_file)
+            ret_val = p.communicate(input=input_data.encode('utf-8'))[0]
+
+        if return_exit_code:
+            return ret_val.decode(), p.returncode
+
         return ret_val.decode()
     except OSError as e:
         raise ConfigError("command was failed for the following reason: '%s' ('%s')" % (e, cmdline))
@@ -1731,7 +1742,14 @@ def get_representative_sequence_from_gene_cluster(sequence_entries):
     1) exclude length outliers using the median length of non-partial genes (fall back to all genes).
     2) compute a medoid based on pairwise similarity of the aligned sequences.
     3) prefer non-partial genes; if all are partial, fall back to the best partial medoid.
-    4) if only one sequence exists, return it.
+    4) prefer a 'clean' gene (see `is_gene_sequence_clean`; e.g., no ambiguous residue such as X).
+       Unclean genes still take part in steps 1 and 2, so they shape which gene is the most central
+       one. If the medoid is unclean, the best clean gene is picked instead, in this order: clean genes
+       within the length window before clean length outliers, then non-partial before partial, then by
+       the same ranking as in step 2.
+    5) if no gene in the cluster is clean, the (unclean) medoid is returned anyway. Whether such a
+       sequence is usable is up to the caller: an exported FASTA can carry it, while structure prediction
+       skips it through its own clean-gene check.
 
     Parameters
     ==========
@@ -1746,20 +1764,34 @@ def get_representative_sequence_from_gene_cluster(sequence_entries):
 
     Returns
     =======
-    representative_entry : dict
-        The winning entry from `sequence_entries`, returned unchanged. Its 'align_sequence' value is
-        the aligned amino acid sequence (still with gaps); callers that want the raw sequence should
-        strip the gap characters themselves. Any identity keys the caller included (e.g.,
-        'genome_name', 'gene_callers_id') are carried through untouched.
+    (representative_entry, cleanliness_note) : tuple
+        `representative_entry` is the winning entry from `sequence_entries`, returned unchanged. Its
+        'align_sequence' value is the aligned amino acid sequence (still with gaps); callers that want
+        the raw sequence should strip the gap characters themselves. Any identity keys the caller included
+        (e.g., 'genome_name', 'gene_callers_id') are carried through untouched. `cleanliness_note` is None
+        when the medoid is clean, 'clean-fallback' when the medoid was unclean and another clean gene was
+        picked in its place, and 'unclean' when no gene in the cluster is clean and the returned entry is
+        the unclean medoid.
     """
 
     if not len(sequence_entries):
         raise ConfigError("get_representative_sequence_from_gene_cluster :: was called with an empty list of "
                           "sequence entries, which should never happen.")
 
+    def is_clean(entry):
+        sequence = entry['align_sequence'].replace('-', '')
+        # is_gene_sequence_clean indexes the first and last residues, so an empty sequence is handled here
+        if not len(sequence):
+            return False
+        try:
+            is_gene_sequence_clean(sequence, amino_acid=True, can_end_with_stop=False, must_start_with_met=False)
+            return True
+        except ConfigError:
+            return False
+
     # short-circuit: single-member cluster
     if len(sequence_entries) == 1:
-        return sequence_entries[0]
+        return sequence_entries[0], (None if is_clean(sequence_entries[0]) else 'unclean')
 
     # compute median length excluding partials if possible
     non_partial_lengths = [e['length'] for e in sequence_entries if not e['is_partial']]
@@ -1787,33 +1819,53 @@ def get_representative_sequence_from_gene_cluster(sequence_entries):
             return 0
         return matches / positions
 
+    # average distance of `entry` to every OTHER entry in `entries`; `entry` itself may or may not be
+    # one of `entries` (clean length outliers are scored against the length-filtered set)
     def average_distance(entry, entries):
-        if len(entries) == 1:
+        others = [other for other in entries if other is not entry]
+        if not len(others):
             return 0
         total = 0
-        for other in entries:
-            if other is entry:
-                continue
+        for other in others:
             sim = pairwise_similarity(entry['align_sequence'], other['align_sequence'])
             total += (1 - sim)
-        return total / (len(entries) - 1)
+        return total / len(others)
 
     # rank candidates by average distance, then gaps, then length (longer preferred). The trailing
     # index is a deterministic tiebreaker that also keeps the sort from ever comparing the entries.
-    ranked = []
-    for idx, entry in enumerate(filtered_entries):
-        avg_dist = average_distance(entry, filtered_entries)
-        ranked.append((avg_dist, entry['gap_count'], -entry['length'], entry['is_partial'], entry['align_sequence'], idx))
+    def rank(candidates):
+        ranked = []
+        for idx, entry in enumerate(candidates):
+            avg_dist = average_distance(entry, filtered_entries)
+            ranked.append((avg_dist, entry['gap_count'], -entry['length'], entry['is_partial'], entry['align_sequence'], idx))
+        ranked.sort()
+        return [candidates[r[5]] for r in ranked]
 
-    ranked.sort()
+    # prefer non-partial medoid if available; all sequences may be partial
+    def best_of(ranked_entries):
+        for entry in ranked_entries:
+            if not entry['is_partial']:
+                return entry
+        return ranked_entries[0]
 
-    # prefer non-partial medoid if available
-    for _, _, _, is_partial, _, idx in ranked:
-        if not is_partial:
-            return filtered_entries[idx]
+    ranked_entries = rank(filtered_entries)
+    medoid = best_of(ranked_entries)
 
-    # all sequences are partial
-    return filtered_entries[ranked[0][5]]
+    if is_clean(medoid):
+        return medoid, None
+
+    # the medoid can't be used: take the best clean gene within the length window, and only if there is
+    # none, the best clean length outlier
+    clean_in_window = [e for e in ranked_entries if is_clean(e)]
+    if len(clean_in_window):
+        return best_of(clean_in_window), 'clean-fallback'
+
+    clean_outliers = [e for e in sequence_entries if not any(e is f for f in filtered_entries) and is_clean(e)]
+    if len(clean_outliers):
+        return best_of(rank(clean_outliers)), 'clean-fallback'
+
+    # no gene is clean: the medoid remains the best representative of the cluster
+    return medoid, 'unclean'
 
 
 def get_column_data_from_TAB_delim_file(input_file_path, column_indices=[], expected_number_of_fields=None, separator='\t'):
