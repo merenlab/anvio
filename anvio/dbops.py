@@ -6530,6 +6530,7 @@ class TRNASeqDatabase:
         self.db.create_table(t.trnaseq_trimmed_table_name, t.trnaseq_trimmed_table_structure, t.trnaseq_trimmed_table_types)
         self.db.create_table(t.trnaseq_normalized_table_name, t.trnaseq_normalized_table_structure, t.trnaseq_normalized_table_types)
         self.db.create_table(t.trnaseq_modified_table_name, t.trnaseq_modified_table_structure, t.trnaseq_modified_table_types)
+        self.db.create_table(t.trnaseq_trimmed_placements_table_name, t.trnaseq_trimmed_placements_table_structure, t.trnaseq_trimmed_placements_table_types)
 
         return self.db
 
