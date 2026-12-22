@@ -2322,9 +2322,15 @@ def generate_general_codon_frequencies(args, affinities_dict):
                         function_name_dict[function_source].append(name)
                     except KeyError:
                         function_name_dict[function_source] = [name]
-            if isinstance(codon_usage, codonusage.SingleGenomeCodonUsage) and not args.gene_affinity:
-                codon_args.function_sources = list(function_accession_dict)
-                codon_usage = codonusage.SingleGenomeCodonUsage(codon_args, r=run_quiet)
+            if not args.gene_affinity:
+                # Use the function sources of the affinity table rather than
+                # `args.function_sources`, which is None when the default sources apply.
+                function_sources = list(function_accession_dict)
+                if multi_genome_info_dict:
+                    multi_genome_info_dict[genome_name]['function_sources'] = function_sources
+                else:
+                    codon_args.function_sources = function_sources
+                    codon_usage = codonusage.SingleGenomeCodonUsage(codon_args, r=run_quiet)
             if isinstance(codon_usage, codonusage.SingleGenomeCodonUsage):
                 codon_frequency_df = codon_usage.get_frequencies(
                     from_function_sources=not args.gene_affinity,
