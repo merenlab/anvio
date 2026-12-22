@@ -22,7 +22,6 @@ import anvio.codonusage as codonusage
 import anvio.filesnpaths as filesnpaths
 import anvio.genomictrnaseq as genomictrnaseq
 
-from anvio import filesnpaths
 from anvio.argparse import ArgumentParser
 from anvio.errors import ConfigError, FilesNPathsError
 
