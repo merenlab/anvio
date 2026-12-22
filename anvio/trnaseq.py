@@ -5389,6 +5389,7 @@ class ModifiedSequenceSummary(object):
         'sample_id',
         'consensus_string',
         'db_consensus_string',
+        'has_removed_Nb',
         'sub_positions',
         'spec_nt_covs_dict',
         'nonspec_nt_covs_dict',
@@ -5949,6 +5950,7 @@ class DatabaseMerger(object):
             # There is a trailing comma in the substitution and indel coverage and position strings.
             summary_M.sub_positions = np.fromiter(map(int, info_M.substitution_positions.split(',')[: -1]), int)
             summary_M.consensus_string = summary_M.db_consensus_string = consensus_string = info_M.consensus_sequence
+            summary_M.has_removed_Nb = False
 
             # Make nt variability arrays covering every position in the seq. Start with arrays of
             # overall specific/nonspecific coverage with nonzero values for the nts found in the
@@ -6309,7 +6311,7 @@ class DatabaseMerger(object):
 
         self.progress.update_pid(pid)
         self.progress.update("Counting reads shared by seqs of a seed once")
-        unplaced_sample_ids, removed_read_count = self.count_shared_reads_once(seeds)
+        unplaced_sample_ids, removed_read_count, specific_read_count = self.count_shared_reads_once(seeds)
 
 
         self.progress.update_pid(pid)
@@ -6391,11 +6393,13 @@ class DatabaseMerger(object):
 
         self.progress.end()
         self.run.info("Candidate seeds trimmed for feature conflicts", len(names_trimmed_seeds), nl_before=1)
-        self.run.info("Repeated counts of reads removed from seeds", removed_read_count, nl_after=1)
+        self.run.info("Repeated counts of reads removed from seeds", removed_read_count)
+        self.run.info("Shared reads made specific to a seed", specific_read_count, nl_after=1)
         if unplaced_sample_ids:
             self.run.warning("The tRNA-seq dbs of the following samples were migrated from an earlier version, "
                              "so they lack the record of which seqs share reads. A seed containing more than one seq "
-                             "from one of these samples counts shared reads once per seq as nonspecific coverage. "
+                             "from one of these samples counts shared reads once per seq as nonspecific coverage, "
+                             "even if no other seed holds them. "
                              "Rerun `anvi-trnaseq` on these samples to count each read once: "
                              f"{', '.join(unplaced_sample_ids)}")
 
@@ -6481,6 +6485,7 @@ class DatabaseMerger(object):
                     # members, so only specific coverage is removed.
                     for nt in UNAMBIG_NTS:
                         summary_M.spec_nt_covs_dict[nt] -= summary_Nb.spec_nt_covs_dict[nt]
+                    summary_M.has_removed_Nb = True
                 summary_M.summaries_Nb = summaries_Nb
             seed.summaries_M = [summary_M for summary_M in seed.summaries_M
                                 if summary_M.summaries_Nb]
@@ -6531,6 +6536,11 @@ class DatabaseMerger(object):
         where they count it. The reads are kept in the first M of the seed that counts them, or in
         the first Nu if no M does, and are removed from the other seqs.
 
+        The reads that are kept become specific to the seed if every Nu and M that T is in belongs
+        to the seed. They stay nonspecific if one of these seqs is in another seed or in none, as
+        when its seed was dropped for lacking an anticodon. They also stay nonspecific if the 5'
+        check removed Nb from an M that T is in, because T may also be in one of those Nb.
+
         Returns
         =======
         list
@@ -6539,6 +6549,9 @@ class DatabaseMerger(object):
 
         int
             Number of reads removed from the nonspecific coverage of seqs, counted once per seq.
+
+        int
+            Number of reads moved from nonspecific to specific coverage.
         """
         # Find the seed containing each Nu and M of a sample, and the order of the seq in the seed.
         sample_seq_seed_dict = {sample_id: {} for sample_id in self.trnaseq_db_sample_ids}
@@ -6554,6 +6567,7 @@ class DatabaseMerger(object):
 
         unplaced_sample_ids = []
         removed_read_count = 0
+        specific_read_count = 0
         for trnaseq_db_path, sample_id in zip(self.trnaseq_db_paths, self.trnaseq_db_sample_ids):
             if not int(self.trnaseq_dbs_info_dict[trnaseq_db_path]['trimmed_placements_recorded']):
                 unplaced_sample_ids.append(sample_id)
@@ -6597,11 +6611,21 @@ class DatabaseMerger(object):
                         self.remove_placed_reads(summary, start, stop, cigar, string_T, read_count)
                         removed_read_count += read_count
 
-        return unplaced_sample_ids, removed_read_count
+                    if len(seed_placements) < len(placements):
+                        continue
+                    if any(isinstance(summary, ModifiedSequenceSummary) and summary.has_removed_Nb
+                           for _, summary, _, _, _ in seed_placements):
+                        continue
+                    _, summary, start, stop, cigar = counted_placements[0]
+                    self.remove_placed_reads(summary, start, stop, cigar, string_T, read_count, make_specific=True)
+                    specific_read_count += read_count
+
+        return unplaced_sample_ids, removed_read_count, specific_read_count
 
 
-    def remove_placed_reads(self, summary, start, stop, cigar, string_T, read_count):
-        """Remove the reads of a T from the nonspecific coverage of a Nu or M in a seed.
+    def remove_placed_reads(self, summary, start, stop, cigar, string_T, read_count, make_specific=False):
+        """Remove the reads of a T from the nonspecific coverage of a Nu or M in a seed, and add
+        them to its specific coverage if requested.
 
         The start and stop of T are positions of the seq in the tRNA-seq database. The seq may have
         been extended or cut at its 5' end to fit the seed, which shifts these positions. If there
@@ -6616,6 +6640,7 @@ class DatabaseMerger(object):
         else:
             db_string = summary.db_string
             sub_positions = set()
+        spec_nt_covs_dict = summary.spec_nt_covs_dict
         nonspec_nt_covs_dict = summary.nonspec_nt_covs_dict
         offset = len(nonspec_nt_covs_dict['A']) - len(db_string)
 
@@ -6631,15 +6656,21 @@ class DatabaseMerger(object):
                 for index in range(max(-seed_pos, 0), length):
                     nt = string_T[pos_T + index] if seed_pos + index in sub_positions else db_string[pos_db + index]
                     nonspec_nt_covs_dict[nt][seed_pos + index] -= read_count
+                    if make_specific:
+                        spec_nt_covs_dict[nt][seed_pos + index] += read_count
             elif operation == 'I' and seed_pos > 0:
                 # M records an insertion at the position of the nt on its 5' side.
                 insertions = list(zip(summary.insert_starts, summary.insert_strings))
                 insert_index = insertions.index((seed_pos - 1, string_T[pos_T: pos_T + length]))
                 summary.nonspec_insert_covs[insert_index] -= read_count
+                if make_specific:
+                    summary.spec_insert_covs[insert_index] += read_count
             elif operation == 'D' and seed_pos >= 0:
                 deletions = list(zip(summary.del_starts, summary.del_lengths))
                 del_index = deletions.index((seed_pos, length))
                 summary.nonspec_del_covs[del_index] -= read_count
+                if make_specific:
+                    summary.spec_del_covs[del_index] += read_count
 
             if operation != 'D':
                 pos_T += length
@@ -6651,6 +6682,10 @@ class DatabaseMerger(object):
             seed_stop = stop + offset
             if seed_stop > seed_start:
                 summary.nonspec_covs[seed_start: seed_stop] -= read_count
+                if make_specific:
+                    summary.spec_covs[seed_start: seed_stop] += read_count
+                    # The mean excludes positions added to the 5' end of Nu in the seed.
+                    summary.mean_spec_cov = summary.spec_covs[-len(summary.string): ].mean()
 
 
     def elongate_modified_sequence_fiveprime(self, summary_M, elongation_5prime):
