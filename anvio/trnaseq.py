@@ -153,7 +153,7 @@ from anvio.tables.views import TablesForViews
 from anvio.tables.miscdata import TableForLayerOrders
 
 
-__copyright__ = "Copyleft 2015-2024, The Anvi'o Project (http://anvio.org/)"
+__copyright__ = "Copyleft 2015-2026, The Anvi'o Project (http://anvio.org/)"
 __credits__ = []
 __license__ = "GPL 3.0"
 __version__ = anvio.__version__

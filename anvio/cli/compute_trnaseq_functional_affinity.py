@@ -22,7 +22,6 @@ import anvio.codonusage as codonusage
 import anvio.filesnpaths as filesnpaths
 import anvio.genomictrnaseq as genomictrnaseq
 
-from anvio import filesnpaths
 from anvio.argparse import ArgumentParser
 from anvio.errors import ConfigError, FilesNPathsError
 
@@ -31,7 +30,7 @@ with terminal.SuppressAllOutput():
 
 
 __author__ = "Developers of anvi'o (see AUTHORS.txt)"
-__copyright__ = "Copyleft 2015-2022, the Meren Lab (http://merenlab.org/)"
+__copyright__ = "Copyleft 2015-2026, the Meren Lab (http://merenlab.org/)"
 __credits__ = []
 __license__ = "GPL 3.0"
 __version__ = anvio.__version__
@@ -2287,7 +2286,9 @@ def generate_general_codon_frequencies(args, affinities_dict):
         multi_genome_info_dict = codon_usage.genome_info_dict
     else:
         codon_args.gene_caller_ids = args.gene_caller_ids
-        codon_usage = codonusage.SingleGenomeCodonUsage(codon_args, r=run_quiet)
+        # Function runs make the object below for each affinity table, with the table's sources.
+        if args.gene_affinity:
+            codon_usage = codonusage.SingleGenomeCodonUsage(codon_args, r=run_quiet)
         multi_genome_info_dict = None
 
     codon_frequency_dict = {}
@@ -2322,9 +2323,15 @@ def generate_general_codon_frequencies(args, affinities_dict):
                         function_name_dict[function_source].append(name)
                     except KeyError:
                         function_name_dict[function_source] = [name]
-            if isinstance(codon_usage, codonusage.SingleGenomeCodonUsage) and not args.gene_affinity:
-                codon_args.function_sources = list(function_accession_dict)
-                codon_usage = codonusage.SingleGenomeCodonUsage(codon_args, r=run_quiet)
+            if not args.gene_affinity:
+                # Use the function sources of the affinity table rather than
+                # `args.function_sources`, which is None when the default sources apply.
+                function_sources = list(function_accession_dict)
+                if multi_genome_info_dict:
+                    multi_genome_info_dict[genome_name]['function_sources'] = function_sources
+                else:
+                    codon_args.function_sources = function_sources
+                    codon_usage = codonusage.SingleGenomeCodonUsage(codon_args, r=run_quiet)
             if isinstance(codon_usage, codonusage.SingleGenomeCodonUsage):
                 codon_frequency_df = codon_usage.get_frequencies(
                     from_function_sources=not args.gene_affinity,
@@ -2348,6 +2355,14 @@ def generate_general_codon_frequencies(args, affinities_dict):
                 codon_frequency_df['genome_name'] = genome_name
                 new_index_names = ['genome_name'] + codon_frequency_df.index.names
                 codon_frequency_df = codon_frequency_df.reset_index().set_index(new_index_names)
+            if not args.gene_affinity:
+                # The genes of the affinity table's functions have other functions too, and a BRITE
+                # accession selects a whole hierarchy. Keep only the affinity table's functions.
+                affinity_function_index = pd.MultiIndex.from_frame(
+                    affinities_df[['function_source', 'function_accession', 'function_name']])
+                codon_function_index = codon_frequency_df.index.droplevel('genome_name')
+                codon_frequency_df = codon_frequency_df[
+                    codon_function_index.isin(affinity_function_index)]
             codon_frequency_source_dict[source] = codon_frequency_df
 
     return codon_frequency_dict
