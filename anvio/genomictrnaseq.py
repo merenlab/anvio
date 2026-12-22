@@ -1972,7 +1972,8 @@ class Affinitizer:
         else:
             self.seek_all_function_sources = False
         if self.function_sources is None:
-            if self.gene_affinity or self.function_accessions_dict or self.function_names_dict:
+            if (self.gene_affinity or self.function_accessions_dict or self.function_names_dict or
+                self.select_functions_txt):
                 self.function_sources = []
             else:
                 self.function_sources = self.default_function_sources
@@ -2198,19 +2199,19 @@ class Affinitizer:
         if self.select_functions_txt:
             select_functions_df = pd.read_csv(
                 self.select_functions_txt, sep='\t', header=None,
-                names=['function_source', 'function_accession', 'function_name'])
+                names=['function_source', 'function_accession', 'function_name'], dtype=str)
             select_functions_df = select_functions_df.fillna('')
-            for row in select_functions_df.itertuples():
-                if row.accession:
+            for function_source, accession, name in select_functions_df.itertuples(index=False):
+                if accession:
                     try:
-                        self.function_accessions_dict[row.source].append(row.accession)
+                        self.function_accessions_dict[function_source].append(accession)
                     except KeyError:
-                        self.function_accessions_dict[row.source] = [row.accession]
-                elif row.name:
+                        self.function_accessions_dict[function_source] = [accession]
+                elif name:
                     try:
-                        self.function_names_dict[row.source].append(row.name)
+                        self.function_names_dict[function_source].append(name)
                     except KeyError:
-                        self.function_names_dict[row.source] = [row.name]
+                        self.function_names_dict[function_source] = [name]
             for function_source in self.function_accessions_dict:
                 if function_source not in self.function_sources:
                     self.function_sources.append(function_source)
