@@ -136,6 +136,16 @@ This will help identify clustering thresholds for OTU like analyses.
 
 if M.cluster_representative_method == "cluster_rep_with_coverages":
 
+    def get_gene_caller(contigs_db_path):
+        """The most frequent source of gene calls in a contigs database, which anvi-profile-blitz
+        cannot guess for gene calls from other sources than prodigal or pyrodigal-gv"""
+        contigs_db = db.DB(contigs_db_path, None, ignore_version=True, read_only=True)
+        gene_caller = contigs_db.get_most_frequent_value_from_table(
+            t.genes_in_contigs_table_name, "source"
+        )
+        contigs_db.disconnect()
+        return gene_caller
+
     rule anvi_profile_blitz:
         """Choose a NT cluster rep based on read recruitment!
         The sequence with the most read recruitment from the input profiled assembly will be chosen as the cluster representative.
@@ -155,8 +165,11 @@ if M.cluster_representative_method == "cluster_rep_with_coverages":
             bam=lambda wildcards: os.path.join(
                 M.contigs_db_name_bam_dict[wildcards.sample_name]
             ),
+            gene_caller=lambda wildcards: get_gene_caller(
+                M.contigs_db_name_path_dict[wildcards.sample_name]
+            ),
         shell:
-            "anvi-profile-blitz {params.bam} -c {params.contigs_db} --gene-mode --report-minimal -o {output} >> {log} 2>&1"
+            "anvi-profile-blitz {params.bam} -c {params.contigs_db} --gene-mode --gene-caller {params.gene_caller} --report-minimal -o {output} >> {log} 2>&1"
 
     rule cat_anvi_profile_blitz:
         """Cat gene coverages from anvi-profile-blitz"""
