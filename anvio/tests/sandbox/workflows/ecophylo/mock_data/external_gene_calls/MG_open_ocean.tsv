@@ -1,0 +1,16 @@
+gene_callers_id	contig	start	stop	direction	partial	call_type	source	version
+0	MG_open_ocean_MIT9515_L16_1	400	883	r	0	1	mock_gene_calls	v1
+1	MG_open_ocean_MIT9515_Amt_1	400	1861	f	0	1	mock_gene_calls	v1
+2	MG_open_ocean_MIT9515_Amt_2	400	1750	r	0	1	mock_gene_calls	v1
+3	MG_open_ocean_MIT9312_L16_1	400	883	r	0	1	mock_gene_calls	v1
+4	MG_open_ocean_MIT9312_Amt_1	400	1864	f	0	1	mock_gene_calls	v1
+5	MG_open_ocean_HTCC7211_L16_1	400	811	f	0	1	mock_gene_calls	v1
+6	MG_open_ocean_HTCC7211_Amt_1	400	2548	f	0	1	mock_gene_calls	v1
+7	MG_open_ocean_HTCC7211_Amt_2	400	1702	r	0	1	mock_gene_calls	v1
+8	MG_open_ocean_HTCC7211_Amt_3	400	1801	f	0	1	mock_gene_calls	v1
+9	MG_open_ocean_HTCC7211_Amt_4	400	2638	r	0	1	mock_gene_calls	v1
+10	MG_open_ocean_SAR86E_L16_1	400	811	f	0	1	mock_gene_calls	v1
+11	MG_open_ocean_SAR86E_Amt_1	400	1687	r	0	1	mock_gene_calls	v1
+12	MG_open_ocean_SAR86E_Amt_1	2209	3490	r	0	1	mock_gene_calls	v1
+13	MG_open_ocean_MED4mut96_L16_1	400	883	r	0	1	mock_gene_calls	v1
+14	MG_open_ocean_MED4mut96_Amt_1	400	1882	f	0	1	mock_gene_calls	v1

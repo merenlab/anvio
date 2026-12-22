@@ -1,0 +1,62 @@
+mock	mock_type	organism	contig	role	transform	gene_calls	gene_callers_id	start	stop	direction	partial	source_genome	source_accession	source_contig	source_gene_callers_id	source_region_start	source_region_stop
+G_HTCC1062	genome	HTCC1062	G_HTCC1062_HTCC1062_L16_1	L16	none	external	0	400	811	r	0	Pelagibacter_HTCC1062	GCF_000012345.1	Pelagibacter_HTCC1062_000000000001	1089	1066294	1067505
+G_HTCC1062	genome	HTCC1062	G_HTCC1062_HTCC1062_Amt_1	Amt	none	external	1	400	2551	r	0	Pelagibacter_HTCC1062	GCF_000012345.1	Pelagibacter_HTCC1062_000000000001	49	59668	64960
+G_HTCC1062	genome	HTCC1062	G_HTCC1062_HTCC1062_Amt_1	Amt	none	external	2	2654	4892	r	0	Pelagibacter_HTCC1062	GCF_000012345.1	Pelagibacter_HTCC1062_000000000001	50	59668	64960
+G_HTCC1062	genome	HTCC1062	G_HTCC1062_HTCC1062_Amt_2	Amt	none	external	3	400	1702	f	0	Pelagibacter_HTCC1062	GCF_000012345.1	Pelagibacter_HTCC1062_000000000001	812	791612	793714
+G_HTCC1062	genome	HTCC1062	G_HTCC1062_HTCC1062_Amt_3	Amt	none	external	4	400	1801	f	0	Pelagibacter_HTCC1062	GCF_000012345.1	Pelagibacter_HTCC1062_000000000001	1290	1245456	1247657
+G_HTCC1062	genome	HTCC1062	G_HTCC1062_HTCC1062_decoy_1	decoy	none	external	5	400	1552	f	0	Pelagibacter_HTCC1062	GCF_000012345.1	Pelagibacter_HTCC1062_000000000001	638	625421	627373
+G_MED4	genome	MED4	G_MED4_MED4_L16_1	L16	none	external	0	400	883	r	0	Prochlorococcus_MED4	GCF_000011465.1	Prochlorococcus_MED4_000000000001	1728	1482825	1484108
+G_MED4	genome	MED4	G_MED4_MED4_Amt_1	Amt	none	external	1	400	1882	f	0	Prochlorococcus_MED4	GCF_000011465.1	Prochlorococcus_MED4_000000000001	266	252210	254492
+G_MED4	genome	MED4	G_MED4_MED4_decoy_1	decoy	none	external	2	400	1513	f	0	Prochlorococcus_MED4	GCF_000011465.1	Prochlorococcus_MED4_000000000001	1739	1490057	1491970
+G_WH8102	genome	WH8102	G_WH8102_WH8102_L16_1	L16	none	external	0	400	877	f	0	Synechococcus_WH8102	GCF_000195975.1	Synechococcus_WH8102_000000000001	2223	1967255	1968532
+G_WH8102	genome	WH8102	G_WH8102_WH8102_Amt_1	Amt	none	external	1	400	1873	r	0	Synechococcus_WH8102	GCF_000195975.1	Synechococcus_WH8102_000000000001	254	253219	255492
+G_WH8102	genome	WH8102	G_WH8102_WH8102_decoy_1	decoy	none	external	2	400	1528	r	0	Synechococcus_WH8102	GCF_000195975.1	Synechococcus_WH8102_000000000001	2211	1957701	1959629
+G_DSS3	genome	DSS3	G_DSS3_DSS3_L16_1	L16	none	external	0	400	814	f	0	Ruegeria_DSS3	GCF_000011965.2	Ruegeria_DSS3_000000000001	483	489395	490609
+G_DSS3	genome	DSS3	G_DSS3_DSS3_Amt_1	Amt	none	external	1	400	1774	r	0	Ruegeria_DSS3	GCF_000011965.2	Ruegeria_DSS3_000000000001	1569	1639945	1642119
+G_DSS3	genome	DSS3	G_DSS3_DSS3_Amt_2	Amt	none	external	2	400	1774	r	0	Ruegeria_DSS3	GCF_000011965.2	Ruegeria_DSS3_000000000001	1593	1670329	1672503
+G_DSS3	genome	DSS3	G_DSS3_DSS3_Amt_3	Amt	none	external	3	400	1582	f	0	Ruegeria_DSS3	GCF_000011965.2	Ruegeria_DSS3_000000000001	2110	2230521	2232503
+G_DSS3	genome	DSS3	G_DSS3_DSS3_Amt_4	Amt	truncate3:10	external	4	0	1299	r	1	Ruegeria_DSS3	GCF_000011965.2	Ruegeria_DSS3_000000000001	3759	3934315	3936444
+G_DSS3	genome	DSS3	G_DSS3_DSS3_decoy_1	decoy	none	external	5	400	1444	r	0	Ruegeria_DSS3	GCF_000011965.2	Ruegeria_DSS3_000000000001	2052	2161327	2163171
+G_SCM1	genome	SCM1	G_SCM1_SCM1_L16_1	L16	none	external	0	400	910	r	0	Nitrosopumilus_SCM1	GCF_000018465.1	Nitrosopumilus_SCM1_000000000001	468	397877	399187
+G_SCM1	genome	SCM1	G_SCM1_SCM1_Amt_1	Amt	none	external	1	400	1708	f	0	Nitrosopumilus_SCM1	GCF_000018465.1	Nitrosopumilus_SCM1_000000000001	616	523489	525597
+G_SCM1	genome	SCM1	G_SCM1_SCM1_Amt_2	Amt	none	external	2	400	1966	r	0	Nitrosopumilus_SCM1	GCF_000018465.1	Nitrosopumilus_SCM1_000000000001	1808	1557850	1560216
+G_SCM1	genome	SCM1	G_SCM1_SCM1_decoy_1	decoy	none	external	3	400	1567	r	0	Nitrosopumilus_SCM1	GCF_000018465.1	Nitrosopumilus_SCM1_000000000001	1485	1268391	1270358
+MG_coastal	metagenome	HTCC1002	MG_coastal_HTCC1002_L16_1	L16	none	external	0	400	811	f	0	Pelagibacter_HTCC1002	GCF_000153525.1	Pelagibacter_HTCC1002_000000000001	167	146725	147936
+MG_coastal	metagenome	HTCC1002	MG_coastal_HTCC1002_Amt_1	Amt	none	external	1	400	1702	r	0	Pelagibacter_HTCC1002	GCF_000153525.1	Pelagibacter_HTCC1002_000000000001	447	421034	423136
+MG_coastal	metagenome	HTCC1002	MG_coastal_HTCC1002_Amt_2	Amt	none	external	2	400	2638	f	0	Pelagibacter_HTCC1002	GCF_000153525.1	Pelagibacter_HTCC1002_000000000001	1200	1138919	1141957
+MG_coastal	metagenome	HTCC1002	MG_coastal_HTCC1002_Amt_3	Amt	none	external	3	400	1801	r	0	Pelagibacter_HTCC1002	GCF_000153525.1	Pelagibacter_HTCC1002_000000000001	1318	1270030	1272231
+MG_coastal	metagenome	DSS3	MG_coastal_DSS3_L16_1	L16	none	external	4	400	814	f	0	Ruegeria_DSS3	GCF_000011965.2	Ruegeria_DSS3_000000000001	483	489395	490609
+MG_coastal	metagenome	DSS3	MG_coastal_DSS3_Amt_1	Amt	none	external	5	400	1774	r	0	Ruegeria_DSS3	GCF_000011965.2	Ruegeria_DSS3_000000000001	1569	1639945	1642119
+MG_coastal	metagenome	DSS3	MG_coastal_DSS3_Amt_2	Amt	none	external	6	400	1774	r	0	Ruegeria_DSS3	GCF_000011965.2	Ruegeria_DSS3_000000000001	1593	1670329	1672503
+MG_coastal	metagenome	DSS3	MG_coastal_DSS3_Amt_3	Amt	none	external	7	400	1582	f	0	Ruegeria_DSS3	GCF_000011965.2	Ruegeria_DSS3_000000000001	2110	2230521	2232503
+MG_coastal	metagenome	DSS3	MG_coastal_DSS3_Amt_4	Amt	truncate3:10	external	8	0	1299	r	1	Ruegeria_DSS3	GCF_000011965.2	Ruegeria_DSS3_000000000001	3759	3934315	3936444
+MG_coastal	metagenome	DSS3	MG_coastal_DSS3_decoy_1	decoy	none	external	9	400	1444	r	0	Ruegeria_DSS3	GCF_000011965.2	Ruegeria_DSS3_000000000001	2052	2161327	2163171
+MG_coastal	metagenome	IMCC1322	MG_coastal_IMCC1322_L16_1	L16	none	external	10	400	820	f	0	Puniceispirillum_IMCC1322	GCF_000024465.1	Puniceispirillum_IMCC1322_000000000001	2441	2615546	2616766
+MG_coastal	metagenome	IMCC1322	MG_coastal_IMCC1322_Amt_1	Amt	none	external	11	400	1702	r	0	Puniceispirillum_IMCC1322	GCF_000024465.1	Puniceispirillum_IMCC1322_000000000001	32	33896	35998
+MG_coastal	metagenome	IMCC1322	MG_coastal_IMCC1322_Amt_2	Amt	none	external	12	400	1750	r	0	Puniceispirillum_IMCC1322	GCF_000024465.1	Puniceispirillum_IMCC1322_000000000001	2476	2639500	2641650
+MG_coastal	metagenome	IMCC1322	MG_coastal_IMCC1322_Amt_3	Amt	none	external	13	400	1726	f	0	Puniceispirillum_IMCC1322	GCF_000024465.1	Puniceispirillum_IMCC1322_000000000001	2507	2666221	2668347
+MG_coastal	metagenome	MED4mut98	MG_coastal_MED4mut98_L16_1	L16	mutate:0.98:1	external	14	400	883	r	0	Prochlorococcus_MED4	GCF_000011465.1	Prochlorococcus_MED4_000000000001	1728	1482825	1484108
+MG_coastal	metagenome	MED4mut98	MG_coastal_MED4mut98_Amt_1	Amt	mutate:0.98:2	external	15	400	1882	f	0	Prochlorococcus_MED4	GCF_000011465.1	Prochlorococcus_MED4_000000000001	266	252210	254492
+MG_open_ocean	metagenome	MIT9515	MG_open_ocean_MIT9515_L16_1	L16	none	external	0	400	883	r	0	Prochlorococcus_MIT9515	GCF_000015665.1	Prochlorococcus_MIT9515_000000000001	1700	1524369	1525652
+MG_open_ocean	metagenome	MIT9515	MG_open_ocean_MIT9515_Amt_1	Amt	none	external	1	400	1861	f	0	Prochlorococcus_MIT9515	GCF_000015665.1	Prochlorococcus_MIT9515_000000000001	291	271558	273819
+MG_open_ocean	metagenome	MIT9515	MG_open_ocean_MIT9515_Amt_2	Amt	none	external	2	400	1750	r	0	Prochlorococcus_MIT9515	GCF_000015665.1	Prochlorococcus_MIT9515_000000000001	418	378551	380701
+MG_open_ocean	metagenome	MIT9312	MG_open_ocean_MIT9312_L16_1	L16	none	external	3	400	883	r	0	Prochlorococcus_MIT9312	GCF_000012645.1	Prochlorococcus_MIT9312_000000000001	1739	1534021	1535304
+MG_open_ocean	metagenome	MIT9312	MG_open_ocean_MIT9312_Amt_1	Amt	none	external	4	400	1864	f	0	Prochlorococcus_MIT9312	GCF_000012645.1	Prochlorococcus_MIT9312_000000000001	267	252648	254912
+MG_open_ocean	metagenome	HTCC7211	MG_open_ocean_HTCC7211_L16_1	L16	none	external	5	400	811	f	0	Pelagibacter_HTCC7211	GCF_000155895.1	Pelagibacter_HTCC7211_000000000001	901	851343	852554
+MG_open_ocean	metagenome	HTCC7211	MG_open_ocean_HTCC7211_Amt_1	Amt	none	external	6	400	2548	f	0	Pelagibacter_HTCC7211	GCF_000155895.1	Pelagibacter_HTCC7211_000000000001	289	278377	281325
+MG_open_ocean	metagenome	HTCC7211	MG_open_ocean_HTCC7211_Amt_2	Amt	none	external	7	400	1702	r	0	Pelagibacter_HTCC7211	GCF_000155895.1	Pelagibacter_HTCC7211_000000000001	1208	1127314	1129416
+MG_open_ocean	metagenome	HTCC7211	MG_open_ocean_HTCC7211_Amt_3	Amt	none	external	8	400	1801	f	0	Pelagibacter_HTCC7211	GCF_000155895.1	Pelagibacter_HTCC7211_000000000001	1313	1225965	1228166
+MG_open_ocean	metagenome	HTCC7211	MG_open_ocean_HTCC7211_Amt_4	Amt	none	external	9	400	2638	r	0	Pelagibacter_HTCC7211	GCF_000155895.1	Pelagibacter_HTCC7211_000000000001	1415	1323322	1326360
+MG_open_ocean	metagenome	SAR86E	MG_open_ocean_SAR86E_L16_1	L16	none	external	10	400	811	f	0	SAR86E	GCF_000307935.1	SAR86E_000000000006	748	43568	44779
+MG_open_ocean	metagenome	SAR86E	MG_open_ocean_SAR86E_Amt_1	Amt	none	external	11	400	1687	r	0	SAR86E	GCF_000307935.1	SAR86E_000000000001	58	54428	58318
+MG_open_ocean	metagenome	SAR86E	MG_open_ocean_SAR86E_Amt_1	Amt	none	external	12	2209	3490	r	0	SAR86E	GCF_000307935.1	SAR86E_000000000001	60	54428	58318
+MG_open_ocean	metagenome	MED4mut96	MG_open_ocean_MED4mut96_L16_1	L16	mutate:0.96:3	external	13	400	883	r	0	Prochlorococcus_MED4	GCF_000011465.1	Prochlorococcus_MED4_000000000001	1728	1482825	1484108
+MG_open_ocean	metagenome	MED4mut96	MG_open_ocean_MED4mut96_Amt_1	Amt	mutate:0.96:4	external	14	400	1882	f	0	Prochlorococcus_MED4	GCF_000011465.1	Prochlorococcus_MED4_000000000001	266	252210	254492
+MG_mesopelagic	metagenome	MGII	MG_mesopelagic_MGII_L16_1	L16	none	prodigal		400	985	f	0	Poseidoniales_MGII	GCA_000246735.1	Poseidoniales_MGII_000000000001	649	764219	765604
+MG_mesopelagic	metagenome	MED152	MG_mesopelagic_MED152_L16_1	L16	none	prodigal		400	832	f	0	Polaribacter_MED152	GCF_000152945.2	Polaribacter_MED152_000000000001	2444	2768143	2769375
+MG_mesopelagic	metagenome	MED152	MG_mesopelagic_MED152_Amt_1	Amt	none	prodigal		400	1702	f	0	Polaribacter_MED152	GCF_000152945.2	Polaribacter_MED152_000000000001	1141	1298848	1302668
+MG_mesopelagic	metagenome	MED152	MG_mesopelagic_MED152_Amt_1	Amt	none	prodigal		2178	3420	f	0	Polaribacter_MED152	GCF_000152945.2	Polaribacter_MED152_000000000001	1143	1298848	1302668
+MG_mesopelagic	metagenome	SCM1	MG_mesopelagic_SCM1_L16_1	L16	none	prodigal		400	910	r	0	Nitrosopumilus_SCM1	GCF_000018465.1	Nitrosopumilus_SCM1_000000000001	468	397877	399187
+MG_mesopelagic	metagenome	SCM1	MG_mesopelagic_SCM1_Amt_1	Amt	none	prodigal		400	1708	f	0	Nitrosopumilus_SCM1	GCF_000018465.1	Nitrosopumilus_SCM1_000000000001	616	523489	525597
+MG_mesopelagic	metagenome	SCM1	MG_mesopelagic_SCM1_Amt_2	Amt	none	prodigal		400	1966	r	0	Nitrosopumilus_SCM1	GCF_000018465.1	Nitrosopumilus_SCM1_000000000001	1808	1557850	1560216
+reads_only	background	SAR86E	no_target_background_SAR86E	background	none			0	20000			SAR86E	GCF_000307935.1	SAR86E_000000000001		120000	140000
