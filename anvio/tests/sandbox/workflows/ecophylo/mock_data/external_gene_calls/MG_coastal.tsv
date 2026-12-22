@@ -1,0 +1,17 @@
+gene_callers_id	contig	start	stop	direction	partial	call_type	source	version
+0	MG_coastal_HTCC1002_L16_1	400	811	f	0	1	mock_gene_calls	v1
+1	MG_coastal_HTCC1002_Amt_1	400	1702	r	0	1	mock_gene_calls	v1
+2	MG_coastal_HTCC1002_Amt_2	400	2638	f	0	1	mock_gene_calls	v1
+3	MG_coastal_HTCC1002_Amt_3	400	1801	r	0	1	mock_gene_calls	v1
+4	MG_coastal_DSS3_L16_1	400	814	f	0	1	mock_gene_calls	v1
+5	MG_coastal_DSS3_Amt_1	400	1774	r	0	1	mock_gene_calls	v1
+6	MG_coastal_DSS3_Amt_2	400	1774	r	0	1	mock_gene_calls	v1
+7	MG_coastal_DSS3_Amt_3	400	1582	f	0	1	mock_gene_calls	v1
+8	MG_coastal_DSS3_Amt_4	0	1299	r	1	1	mock_gene_calls	v1
+9	MG_coastal_DSS3_decoy_1	400	1444	r	0	1	mock_gene_calls	v1
+10	MG_coastal_IMCC1322_L16_1	400	820	f	0	1	mock_gene_calls	v1
+11	MG_coastal_IMCC1322_Amt_1	400	1702	r	0	1	mock_gene_calls	v1
+12	MG_coastal_IMCC1322_Amt_2	400	1750	r	0	1	mock_gene_calls	v1
+13	MG_coastal_IMCC1322_Amt_3	400	1726	f	0	1	mock_gene_calls	v1
+14	MG_coastal_MED4mut98_L16_1	400	883	r	0	1	mock_gene_calls	v1
+15	MG_coastal_MED4mut98_Amt_1	400	1882	f	0	1	mock_gene_calls	v1

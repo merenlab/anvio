@@ -1,0 +1,6 @@
+rule_name	num_sequences_left
+98_percent	20
+99_percent	21
+cluster_X_percent_sim_mmseqs	19
+combine_sequence_data	26
+remove_sequences_with_X_percent_gaps	19

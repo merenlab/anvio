@@ -25,7 +25,7 @@ pangraph_db_version = "8"
 auxiliary_data_version = "3"
 structure_db_version = "4"
 genomes_storage_version = "8"
-trnaseq_db_version = "2"
+trnaseq_db_version = "3"
 workflow_config_version = "6"
 metabolic_modules_db_version = "4"
 

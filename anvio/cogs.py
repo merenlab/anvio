@@ -424,13 +424,11 @@ class COGs:
 
         diamond.target_fasta = self.available_db_search_program_targets['diamond']
         self.run.log_file_path = self.log_file_path or os.path.join(self.temp_dir_path, 'log.txt')
-        diamond.search_output_path = os.path.join(self.temp_dir_path, 'diamond-search-results')
         diamond.tabular_output_path = os.path.join(self.temp_dir_path, 'diamond-search-results.txt')
 
         diamond.max_target_seqs = 1
 
         diamond.blastp()
-        diamond.view()
 
         return diamond.tabular_output_path
 
@@ -439,7 +437,7 @@ class COGs:
         blast = BLAST(aa_sequences_file_path, run=self.run, progress=self.progress, num_threads=self.num_threads)
 
         blast.target_fasta = self.available_db_search_program_targets['blastp']
-        self.run.log_file_path = self.log_file_path or os.path.join(self.temp_dir_path, 'log.txt')
+        blast.log_file_path = self.log_file_path or os.path.join(self.temp_dir_path, 'log.txt')
         blast.search_output_path = os.path.join(self.temp_dir_path, 'blast-search-results.txt')
         blast.max_target_seqs = 1
 
@@ -1065,7 +1063,7 @@ class COGsSetup:
             self.run.info('BLAST log', log_file_path)
 
             blast = BLAST(temp_fasta_path)
-            blast.run.log_file_path = log_file_path
+            blast.log_file_path = log_file_path
             blast.num_threads = self.num_threads
             blast.makedb(os.path.join(output_db_path, 'COG.fa'))
         else:

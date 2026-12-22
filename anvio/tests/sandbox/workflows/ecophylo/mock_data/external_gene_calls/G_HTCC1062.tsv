@@ -1,0 +1,7 @@
+gene_callers_id	contig	start	stop	direction	partial	call_type	source	version
+0	G_HTCC1062_HTCC1062_L16_1	400	811	r	0	1	mock_gene_calls	v1
+1	G_HTCC1062_HTCC1062_Amt_1	400	2551	r	0	1	mock_gene_calls	v1
+2	G_HTCC1062_HTCC1062_Amt_1	2654	4892	r	0	1	mock_gene_calls	v1
+3	G_HTCC1062_HTCC1062_Amt_2	400	1702	f	0	1	mock_gene_calls	v1
+4	G_HTCC1062_HTCC1062_Amt_3	400	1801	f	0	1	mock_gene_calls	v1
+5	G_HTCC1062_HTCC1062_decoy_1	400	1552	f	0	1	mock_gene_calls	v1

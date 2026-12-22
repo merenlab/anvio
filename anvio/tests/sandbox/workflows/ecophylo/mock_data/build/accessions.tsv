@@ -1,0 +1,14 @@
+name	accession	organism	role
+Pelagibacter_HTCC1062	GCF_000012345.1	Candidatus Pelagibacter ubique HTCC1062	genome
+Pelagibacter_HTCC1002	GCF_000153525.1	Candidatus Pelagibacter ubique HTCC1002	sibling
+Pelagibacter_HTCC7211	GCF_000155895.1	Candidatus Pelagibacter sp. HTCC7211	optional
+Prochlorococcus_MED4	GCF_000011465.1	Prochlorococcus marinus subsp. pastoris str. CCMP1986 (MED4)	genome
+Prochlorococcus_MIT9515	GCF_000015665.1	Prochlorococcus marinus str. MIT 9515	sibling
+Prochlorococcus_MIT9312	GCF_000012645.1	Prochlorococcus marinus str. MIT 9312	optional
+Synechococcus_WH8102	GCF_000195975.1	Parasynechococcus marenigrum WH 8102	optional
+Ruegeria_DSS3	GCF_000011965.2	Ruegeria pomeroyi DSS-3	genome
+Nitrosopumilus_SCM1	GCF_000018465.1	Nitrosopumilus maritimus SCM1	genome
+Puniceispirillum_IMCC1322	GCF_000024465.1	Puniceispirillum marinum IMCC1322 (SAR116)	metagenome_only
+Polaribacter_MED152	GCF_000152945.2	Polaribacter sp. MED152	metagenome_only
+SAR86E	GCF_000307935.1	SAR86 cluster bacterium SAR86E	metagenome_only
+Poseidoniales_MGII	GCA_000246735.1	uncultured Candidatus Poseidoniales archaeon (MGII)	metagenome_only

@@ -1,0 +1,4 @@
+gene_callers_id	contig	start	stop	direction	partial	call_type	source	version
+0	G_WH8102_WH8102_L16_1	400	877	f	0	1	mock_gene_calls	v1
+1	G_WH8102_WH8102_Amt_1	400	1873	r	0	1	mock_gene_calls	v1
+2	G_WH8102_WH8102_decoy_1	400	1528	r	0	1	mock_gene_calls	v1
