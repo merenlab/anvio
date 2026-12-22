@@ -105,7 +105,7 @@ class Vmatch(object):
         if self.match_mode == 'query_substring_with_mismatches':
             if self.max_hamming_dist is None:
                 raise ConfigError("The match mode, 'query_substring_with_mismatches', requires the maximum Hamming distance argument.")
-            if self.max_hamming_dist % 1 != 0 or self.max_hamming_dist <= 1:
+            if self.max_hamming_dist % 1 != 0 or self.max_hamming_dist < 1:
                 raise ConfigError("The maximum allowed Hamming distance must be a positive integer.")
         else:
             if self.max_hamming_dist is not None:
@@ -114,7 +114,7 @@ class Vmatch(object):
         if self.match_mode == 'query_substring_with_indels':
             if self.max_edit_dist is None:
                 raise ConfigError("The match mode, 'query_substring_with_indels', requires the maximum edit (Levenshtein) distance argument.")
-            if self.max_edit_dist % 1 != 0 or self.max_edit_dist <= 1:
+            if self.max_edit_dist % 1 != 0 or self.max_edit_dist < 1:
                 raise ConfigError("The maximum allowed edit (Levenshtein) distance must be a positive integer.")
         else:
             if self.max_edit_dist is not None:
@@ -417,7 +417,9 @@ class Vmatch(object):
             output_df = pd.read_csv(full_output_path, sep='\t', header=None, names=['query_name',
                                                                                     'target_name',
                                                                                     'query_start_in_target',
-                                                                                    'mismatch_positions'])
+                                                                                    'mismatch_positions'],
+                                    # A column of single positions would be read as integers.
+                                    dtype={'mismatch_positions': str})
         elif self.match_mode == 'query_substring_with_indels':
             output_df = pd.read_csv(full_output_path,
                                     sep='\t',
