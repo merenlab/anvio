@@ -2356,6 +2356,14 @@ def generate_general_codon_frequencies(args, affinities_dict):
                 codon_frequency_df['genome_name'] = genome_name
                 new_index_names = ['genome_name'] + codon_frequency_df.index.names
                 codon_frequency_df = codon_frequency_df.reset_index().set_index(new_index_names)
+            if not args.gene_affinity:
+                # The genes of the affinity table's functions have other functions too, and a BRITE
+                # accession selects a whole hierarchy. Keep only the affinity table's functions.
+                affinity_function_index = pd.MultiIndex.from_frame(
+                    affinities_df[['function_source', 'function_accession', 'function_name']])
+                codon_function_index = codon_frequency_df.index.droplevel('genome_name')
+                codon_frequency_df = codon_frequency_df[
+                    codon_function_index.isin(affinity_function_index)]
             codon_frequency_source_dict[source] = codon_frequency_df
 
     return codon_frequency_dict
