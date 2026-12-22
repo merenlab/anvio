@@ -4201,8 +4201,6 @@ D = {
                      "This results in two categories of coverage: "
                      "'specific' for reads that are only found in one seed "
                      "and 'nonspecific' for reads found in multiple seeds. "
-                     "When a seed contains more than one sequence from a sample, "
-                     "reads shared by these sequences are also nonspecific, counted once per sequence. "
                      "Specific coverages are always reported in a separate profile database. "
                      "Nonspecific coverages can be reported in three types of database, as specified by this parameter. "
                      "'nonspecific_db' produces a profile database only containing nonspecific coverages. "
