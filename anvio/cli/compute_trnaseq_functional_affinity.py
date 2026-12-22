@@ -2287,7 +2287,9 @@ def generate_general_codon_frequencies(args, affinities_dict):
         multi_genome_info_dict = codon_usage.genome_info_dict
     else:
         codon_args.gene_caller_ids = args.gene_caller_ids
-        codon_usage = codonusage.SingleGenomeCodonUsage(codon_args, r=run_quiet)
+        # Function runs make the object below for each affinity table, with the table's sources.
+        if args.gene_affinity:
+            codon_usage = codonusage.SingleGenomeCodonUsage(codon_args, r=run_quiet)
         multi_genome_info_dict = None
 
     codon_frequency_dict = {}
