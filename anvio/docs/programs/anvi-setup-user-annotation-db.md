@@ -16,8 +16,8 @@ The program reads a TSV that maps a unique name to a file path, then for each en
   noise_cutoff_terms.txt, reference.txt, target.txt). Models are grouped by their best available
   cutoff so each group is searched with the optimal flag at run time. Missing `ACC` lines are
   detected at setup time: a single warning lists all affected models and the model name is used as
-  the accession so downstream steps are never blocked. Pfam/TIGRFAM version suffixes (e.g.
-  `PF00001.23`) are stripped from accessions automatically.
+  the accession so downstream steps are never blocked. Clean accessions are written into both
+  `genes.txt` and the copied HMM headers. Numeric version suffixes such as `PF00001.23` are preserved.
 
 * **Protein FASTA files** — calls `diamond makedb` to build a binary DIAMOND search database.
   FASTA headers are parsed at setup time to build a per-sequence ID-normalization mapping stored
@@ -27,8 +27,9 @@ The program reads a TSV that maps a unique name to a file path, then for each en
 All prepared databases and their metadata are recorded in a `manifest.json` file inside the
 output directory so that %(anvi-run-user-annotation)s can find them later.
 
-If one database fails during setup the program skips it, continues with the remaining entries,
-and reports a summary of succeeded and failed databases at the end.
+Configuration and file/path validation errors are reported per database; setup skips the affected
+entry and continues with the remaining entries. Unexpected programming errors and I/O failures
+propagate so they can be diagnosed instead of being hidden as skipped databases.
 
 The program **validates file content** against the file extension. If a file claims to be an HMM
 profile by extension but contains FASTA sequences (or vice versa), setup will halt with an
@@ -42,7 +43,10 @@ The input file is a plain tab-delimited text file with two or three columns:
 |--------|----------|-------------|
 | `name` | yes | A unique identifier for this database. Used as the base of the annotation source name inside the contigs database (see *Source naming* below). |
 | `path` | yes | Absolute or relative path to the HMM profile file or protein FASTA file. |
-| `companion_fasta` | no | Path to a protein FASTA file containing the sequences that were used to build the HMM profiles. When provided, setup also builds a DIAMOND database from this FASTA so that %(anvi-run-user-annotation)s runs both an HMM search and a DIAMOND search in a single call. Useful for cross-validating HMM hits against their source sequences. Ignored for FASTA-only entries. |
+| `companion_fasta` | no | Path to a protein FASTA file containing the sequences that were used to build the HMM profiles. When provided, setup also builds a DIAMOND database from this FASTA so that %(anvi-run-user-annotation)s runs both an HMM search and a DIAMOND search in a single call. Useful for cross-validating HMM hits against their source sequences. Only valid for HMM entries; supplying it for a FASTA-only entry raises an error. |
+
+Database names are validated with anvi'o's standard database-name validator: use ASCII
+letters, digits, and underscores, and do not start with a digit. Commas and spaces are invalid.
 
 An optional header line and comment lines (starting with `#`) are allowed:
 
@@ -53,13 +57,24 @@ MyHMMs	/data/my_models.hmm	/data/my_model_sequences.faa
 MyProteins	/data/reference_proteins.faa
 ```
 
+Each data row must contain exactly two or three columns. A header is recognized only on
+the first data line, using a name-column label and `path` in the second column; a database
+actually named `name`, `db_name`, or `database` is not skipped. FASTA identifiers must be
+unique, and descriptions may be separated from the identifier by spaces or tabs. HMM models
+must be terminated by `//`; a truncated final model is rejected rather than dropped.
+
 Accepted extensions:
 
 * HMM profiles: `.hmm`, `.hmm.gz`
-* Protein FASTA: `.faa`, `.fasta`, `.fa`, `.fas`, `.fna`
+* Protein FASTA: `.faa`, `.fasta`, `.fa`, `.fas` (also gzip-compressed)
 
 If no recognised extension is found the program sniffs the file content (HMMER3/f header for
 HMM; `>` prefix for FASTA). If the extension and content disagree, an error is raised.
+The first ten FASTA sequences are checked for invalid protein characters and nucleotide-only
+content (A, C, G, T, U, N). `.fna` and `.fna.gz` files are rejected. This is a sanity check,
+not a proof of sequence type: very short proteins composed only of those letters may be
+ambiguous, and errors beyond the sampled sequences may still be caught by DIAMOND.
+The same checks apply to companion FASTA files.
 
 ## Source naming in the contigs database
 
@@ -83,7 +98,7 @@ For each model in an HMM source the program picks the best available cutoff anno
 | `TC` (trusted cutoffs) present | `--cut_tc` |
 | `GA` (gathering thresholds) present | `--cut_ga` |
 | `NC` (noise cutoffs) present | `--cut_nc` |
-| None of the above | `-E 1e-15` (anvio standard evalue) |
+| None of the above | `-E` with the shared anvi'o `--min-e-value` default, or the value supplied during setup |
 
 If all models share the same cutoff type the whole database is searched in one pass. If models
 have **mixed cutoff types**, %(anvi-run-user-annotation)s splits the search into groups and runs
@@ -92,6 +107,12 @@ happens automatically — no manual intervention needed.
 
 If all models lack cutoff annotations a warning is emitted and the evalue fallback is used.
 
+Use `--min-e-value` (`-e`) during setup to choose the fallback for models without TC/GA/NC.
+The value is stored in the prepared HMM source. During annotation, an explicit `--min-e-value`
+overrides the fallback for that run; embedded TC/GA/NC cutoffs remain unchanged. Without an
+override the prepared HMM threshold is preserved. Default values come from anvi'o's shared
+argument definition rather than module-specific constants.
+
 ## DIAMOND ID normalization
 
 When setting up a protein FASTA database the program parses every FASTA header and auto-detects
@@ -99,11 +120,11 @@ the format to produce a clean, human-readable accession. No user configuration i
 
 | Input sseqid format | Normalized accession | Example |
 |---------------------|---------------------|---------|
-| `sp\|P12345\|RECA_ECOLI` | gene name | `RECA` |
-| `tr\|A0A000\|GENE_SPECIES` | gene name | `GENE` |
-| `ref\|NP_123456.1\|` | accession without version | `NP_123456` |
-| `WP_012345678.1` | accession without version | `WP_012345678` |
-| `PF00001.23` | accession without version | `PF00001` |
+| `sp\|P12345\|RECA_ECOLI` | UniProt accession | `P12345` |
+| `tr\|A0A000\|GENE_SPECIES` | UniProt accession | `A0A000` |
+| `ref\|NP_123456.1\|` | accession with version preserved | `NP_123456.1` |
+| `WP_012345678.1` | unchanged, version preserved | `WP_012345678.1` |
+| `PF00001.23` | unchanged, version preserved | `PF00001.23` |
 | `lcl\|gene_name` | inner id | `gene_name` |
 | `pdb\|4HHB\|A` | structure + chain | `4HHB_A` |
 | plain `recA` | unchanged | `recA` |
@@ -113,15 +134,29 @@ ID-mapping JSON file alongside the `.dmnd` database. At run time this descriptio
 `function` field in the gene_functions table, so results read as human-friendly text rather than
 raw database identifiers.
 
+UniProt entry names are not used as accessions: proteins from different species may share
+an entry-name fragment while having distinct accessions. The description provides the readable
+label. Numeric version suffixes and UniProt isoform suffixes are retained. The runner also
+recomputes these standard accessions from reported sequence IDs when reading older ID mappings,
+so cached entry-name fragments or stripped versions cannot override the accession.
+
 ## HMM accession normalization
 
-HMM file extensions are stripped from accessions automatically. Pfam and TIGRFAM version
-suffixes are preserved because they carry version information:
+At setup time, HMM file extensions are stripped from accessions and the clean values are
+written into both `genes.txt` and the copied `genes.hmm.gz`, including for compressed inputs.
+Missing or placeholder (`-`) accessions are filled from the model name. Pfam and TIGRFAM
+version suffixes are preserved because they carry version information:
 
 * `GT5.hmm` → `GT5`
 * `GT5.hmm.gz` → `GT5`
 * `PF00001.23` → `PF00001.23` (unchanged)
 * `TIGR00001.1` → `TIGR00001.1` (unchanged)
+
+The original HMM `NAME` is preserved, including any suffix: it identifies models in cutoff
+groups and custom `--cut-tc` files. Input profiles are not modified. To apply this setup-time
+normalization to an existing prepared HMM source, remove that source with `--remove NAME`
+and prepare it again from the original profile. Existing contigs-database annotations are
+only updated when annotation is run again with `--force-overwrite`.
 
 ## Basic usage
 
@@ -135,14 +170,14 @@ Set up to a custom directory:
 
 {{ codestart }}
 anvi-setup-user-annotation-db --input-tsv my_databases.tsv \
-                               --output-dir /path/to/annotation_dbs
+                               --annotation-db-dir /path/to/annotation_dbs
 {{ codestop }}
 
 Reset an existing directory and rebuild from scratch:
 
 {{ codestart }}
 anvi-setup-user-annotation-db --input-tsv my_databases.tsv \
-                               --output-dir /path/to/annotation_dbs \
+                               --annotation-db-dir /path/to/annotation_dbs \
                                --reset
 {{ codestop }}
 
@@ -187,7 +222,12 @@ Remove a single database and delete its prepared files (other databases are unto
 anvi-setup-user-annotation-db --remove MyOldHMMs
 {{ codestop }}
 
-Both commands use the default output directory unless `--output-dir` points elsewhere.
+Both commands use the default output directory unless `--annotation-db-dir` points elsewhere.
+
+`--list` and `--remove` are mutually exclusive. Empty removal names and nonpositive thread
+counts are rejected. Removal refuses paths outside the annotation directory, including
+paths reached through symlinks. `--reset` refuses to proceed if it would delete the input TSV,
+an input profile, or a companion FASTA; move those inputs outside the output directory first.
 
 ## Output directory structure
 
@@ -208,9 +248,20 @@ annotation_dbs/
     └── MyHMMs.dmnd                # companion DIAMOND database (if companion_fasta provided)
 ```
 
+Prepared paths in `manifest.json` are relative to this output directory, so the complete
+directory can be moved or shared and used from another working directory. Original input
+paths are retained as provenance. Removing a database also deletes its ID mapping and,
+for HMM entries, the companion DIAMOND database and its mapping.
+
 ## Requirements
 
 * `diamond` must be installed and in `PATH` when setting up FASTA-based databases or companion
   FASTA entries.
 * `hmmscan` or `hmmsearch` must be available when later running %(anvi-run-user-annotation)s
   with HMM-based databases.
+
+The setup and runner both use `--annotation-db-dir`; the former `--output-dir` setup option
+is no longer accepted. New manifest entries use input type `fasta`; prepared binary files
+remain DIAMOND databases and the runner also accepts legacy entries with type `diamond`.
+Successful DIAMOND setup logs are removed from temporary storage; failed or `--debug`
+runs retain their temporary directory and print its location.

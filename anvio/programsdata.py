@@ -642,6 +642,18 @@ ANVIO_ARTIFACTS ={
         "provided_by_anvio": True,
         "provided_by_user": False
     },
+    "user-annotation-db": {
+        "name": "USER ANNOTATION DATABASES",
+        "type": "DATA",
+        "provided_by_anvio": True,
+        "provided_by_user": False
+    },
+    "user-annotation-sources-txt": {
+        "name": "USER ANNOTATION SOURCES",
+        "type": "TXT",
+        "provided_by_anvio": False,
+        "provided_by_user": True
+    },
     "functions": {
         "name": "GENE FUNCTIONS",
         "type": "CONCEPT",

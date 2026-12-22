@@ -14,8 +14,10 @@ __copyright__ = "Copyleft 2015-2024, The Anvi'o Project (http://anvio.org/)"
 __license__ = "GPL 3.0"
 __version__ = anvio.__version__
 __authors__ = ['l-gallucci', 'iwilkie']
-__requires__ = ['user-annotation-sources-txt']
-__provides__ = ['user-annotation-db']
+__requires__ = []
+__can_use__ = ['user-annotation-sources-txt', 'user-annotation-db']
+__provides__ = []
+__can_provide__ = ['user-annotation-db']
 __description__ = ("Set up user-provided HMM profiles or protein FASTA files as custom functional "
                    "annotation databases for use with `anvi-run-user-annotation`")
 
@@ -48,10 +50,10 @@ def get_args():
                              "optional 'companion_fasta' is a protein FASTA of the sequences that built "
                              "the HMM profiles (enables cross-validation with DIAMOND when running). "
                              "HMM profiles (.hmm or .hmm.gz) and protein FASTA files (.faa, .fasta, .fa, "
-                             ".fas, .fna) are both accepted. Lines starting with '#' are treated as comments.")
+                             ".fas) are both accepted. Lines starting with '#' are treated as comments.")
 
     groupB = parser.add_argument_group("OUTPUT", "Where to store the prepared databases.")
-    groupB.add_argument(*anvio.A('output-dir'), **anvio.K('output-dir', {
+    groupB.add_argument(*anvio.A('annotation-db-dir'), **anvio.K('annotation-db-dir', {
         'required': False,
         'default': constants.default_user_annotation_data_dir,
         'help': "Directory where prepared databases will be stored. "
@@ -60,6 +62,8 @@ def get_args():
 
     groupC = parser.add_argument_group("OPTIONS")
     groupC.add_argument(*anvio.A('num-threads'), **anvio.K('num-threads'))
+    groupC.add_argument(*anvio.A('min-e-value'), **anvio.K('min-e-value', {
+        'help': "Fallback E-value for HMM models without TC/GA/NC cutoffs. Default: %(default)g."}))
     groupC.add_argument(*anvio.A('reset'), **anvio.K('reset',
                         {'help': "Remove the existing output directory and start fresh. Use with caution: "
                                  "all previously prepared databases in the directory will be lost. "
