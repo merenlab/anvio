@@ -9,12 +9,12 @@ Pfams, or COGs. `anvi-setup-user-annotation-db` lets you bring your own database
 of HMM profiles (HMMER3 format) or a collection of protein sequences (FASTA format) — and
 prepares everything needed to run annotation without manual intermediate steps.
 
-The program reads a TSV that maps a unique name to a file path, then for each entry:
+The program reads a %(user-annotation-sources-txt)s that maps a unique name to a file path, then for each entry:
 
 * **HMM profiles** — parses every model, extracts per-model cutoff annotations (TC, GA, NC),
   creates a standard anvi'o HMM source directory (genes.hmm.gz, genes.txt, kind.txt,
   noise_cutoff_terms.txt, reference.txt, target.txt). Models are grouped by their best available
-  cutoff so each group is searched with the optimal flag at run time. Missing `ACC` lines are
+  cutoff so each group is searched with the selected flag at run time. Missing `ACC` lines are
   detected at setup time: a single warning lists all affected models and the model name is used as
   the accession so downstream steps are never blocked. Clean accessions are written into both
   `genes.txt` and the copied HMM headers. Numeric version suffixes such as `PF00001.23` are preserved.
@@ -25,19 +25,19 @@ The program reads a TSV that maps a unique name to a file path, then for each en
   user input (see *ID normalization* below).
 
 All prepared databases and their metadata are recorded in a `manifest.json` file inside the
-output directory so that %(anvi-run-user-annotation)s can find them later.
+%(user-annotation-db)s directory so that %(anvi-run-user-annotation)s can find them later.
 
 Configuration and file/path validation errors are reported per database; setup skips the affected
 entry and continues with the remaining entries. Unexpected programming errors and I/O failures
 propagate so they can be diagnosed instead of being hidden as skipped databases.
 
 The program **validates file content** against the file extension. If a file claims to be an HMM
-profile by extension but contains FASTA sequences (or vice versa), setup will halt with an
-actionable error message rather than silently producing wrong results downstream.
+profile by extension but contains FASTA sequences (or vice versa), setup reports an error
+and skips that database. The summary identifies failed entries; they are not added to the manifest.
 
 ## Input TSV format
 
-The input file is a plain tab-delimited text file with two or three columns:
+The %(user-annotation-sources-txt)s input is a plain tab-delimited text file with two or three columns:
 
 | Column | Required | Description |
 |--------|----------|-------------|
@@ -50,12 +50,14 @@ letters, digits, and underscores, and do not start with a digit. Commas and spac
 
 An optional header line and comment lines (starting with `#`) are allowed:
 
-```
-# My custom annotation databases
-name	path	companion_fasta
-MyHMMs	/data/my_models.hmm	/data/my_model_sequences.faa
-MyProteins	/data/reference_proteins.faa
-```
+|**`name`**|**`path`**|**`companion_fasta`**|
+|:--|:--|:--|
+|MyHMMs|/data/my_models.hmm|/data/my_model_sequences.faa|
+|MyProteins|/data/reference_proteins.faa||
+
+The table represents a TAB-delimited file, not a Markdown input file. Leave the optional
+`companion_fasta` field blank or omit it when there is no companion. No `type` or `db` column
+is used: setup detects the input type from the file extension and content.
 
 Each data row must contain exactly two or three columns. A header is recognized only on
 the first data line, using a name-column label and `path` in the second column; a database
@@ -91,26 +93,40 @@ appear in the gene_functions table after running %(anvi-run-user-annotation)s.
 
 ## Noise cutoff strategy for HMM profiles
 
-For each model in an HMM source the program picks the best available cutoff annotation:
+For each model in an HMM source the program selects the first available annotation in the
+priority order **TC > GA > NC > E-value fallback**. This choice is made independently for
+each model before models are grouped for searching:
 
 | Per-model annotation | Cutoff used |
 |----------------------|-------------|
 | `TC` (trusted cutoffs) present | `--cut_tc` |
-| `GA` (gathering thresholds) present | `--cut_ga` |
-| `NC` (noise cutoffs) present | `--cut_nc` |
+| No TC; `GA` (gathering thresholds) present | `--cut_ga` |
+| No TC or GA; `NC` (noise cutoffs) present | `--cut_nc` |
 | None of the above | `-E` with the shared anvi'o `--min-e-value` default, or the value supplied during setup |
 
 If all models share the same cutoff type the whole database is searched in one pass. If models
 have **mixed cutoff types**, %(anvi-run-user-annotation)s splits the search into groups and runs
-each group with its optimal cutoff flag, then merges all hits under a single source name. This
+each group with its selected cutoff flag, then merges all hits under a single source name. This
 happens automatically — no manual intervention needed.
 
-If all models lack cutoff annotations a warning is emitted and the evalue fallback is used.
+For example, if one model has both TC and GA and another has only GA, the first uses TC
+and the second uses GA. The presence of GA in every model does not make the entire database
+use GA. Likewise, a model with GA and NC uses GA even when all other models have NC.
+"Best" refers to this annotation priority, not to comparing the numeric scores across cutoff types.
+
+The `cutoff_groups` entry in `manifest.json` records the selected flag for every model using
+its exact HMM `NAME`. See %(user-annotation-db)s for an example and commands to inspect the
+assignment and the numerical thresholds in the copied profiles. `genes.txt` maps model names
+to accessions; it does not record their cutoff groups.
+
+If all models lack cutoff annotations a warning is emitted and the E-value fallback is used.
 
 Use `--min-e-value` (`-e`) during setup to choose the fallback for models without TC/GA/NC.
 The value is stored in the prepared HMM source. During annotation, an explicit `--min-e-value`
-overrides the fallback for that run; embedded TC/GA/NC cutoffs remain unchanged. Without an
-override the prepared HMM threshold is preserved. Default values come from anvi'o's shared
+overrides the fallback for that run; embedded TC/GA/NC cutoffs remain unchanged. The runner
+also accepts a database-scoped trusted-cutoff TSV through `--cut-tc` (see %(anvi-run-user-annotation)s).
+These runtime overrides do not rewrite the prepared manifest. Without an override,
+the prepared HMM threshold is preserved. Default values come from anvi'o's shared
 argument definition rather than module-specific constants.
 
 ## DIAMOND ID normalization
@@ -158,33 +174,37 @@ normalization to an existing prepared HMM source, remove that source with `--rem
 and prepare it again from the original profile. Existing contigs-database annotations are
 only updated when annotation is run again with `--force-overwrite`.
 
+Prepared cutoff groups are reused during annotation. If an older setup assigned GA or NC
+to every model despite higher-priority annotations in some profiles, remove and set up that
+HMM entry again to recompute the groups, then rerun annotation with `--force-overwrite`.
+
 ## Basic usage
 
 Set up all databases listed in a TSV (output goes to the default directory):
 
 {{ codestart }}
-anvi-setup-user-annotation-db --input-tsv my_databases.tsv
+anvi-setup-user-annotation-db --input-tsv %(user-annotation-sources-txt)s
 {{ codestop }}
 
 Set up to a custom directory:
 
 {{ codestart }}
-anvi-setup-user-annotation-db --input-tsv my_databases.tsv \
-                               --annotation-db-dir /path/to/annotation_dbs
+anvi-setup-user-annotation-db --input-tsv %(user-annotation-sources-txt)s \
+                               --annotation-db-dir %(user-annotation-db)s
 {{ codestop }}
 
 Reset an existing directory and rebuild from scratch:
 
 {{ codestart }}
-anvi-setup-user-annotation-db --input-tsv my_databases.tsv \
-                               --annotation-db-dir /path/to/annotation_dbs \
+anvi-setup-user-annotation-db --input-tsv %(user-annotation-sources-txt)s \
+                               --annotation-db-dir %(user-annotation-db)s \
                                --reset
 {{ codestop }}
 
 Use multiple threads for `diamond makedb`:
 
 {{ codestart }}
-anvi-setup-user-annotation-db --input-tsv my_databases.tsv \
+anvi-setup-user-annotation-db --input-tsv %(user-annotation-sources-txt)s \
                                --num-threads 8
 {{ codestop }}
 
@@ -222,7 +242,8 @@ Remove a single database and delete its prepared files (other databases are unto
 anvi-setup-user-annotation-db --remove MyOldHMMs
 {{ codestop }}
 
-Both commands use the default output directory unless `--annotation-db-dir` points elsewhere.
+Both commands use the default annotation directory unless `--annotation-db-dir` points elsewhere.
+Removing or resetting prepared databases does not remove annotations already stored in a %(contigs-db)s.
 
 `--list` and `--remove` are mutually exclusive. Empty removal names and nonpositive thread
 counts are rejected. Removal refuses paths outside the annotation directory, including

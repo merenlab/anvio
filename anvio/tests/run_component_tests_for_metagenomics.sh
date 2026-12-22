@@ -120,6 +120,15 @@ for kind, accession in (('TC', 'PF99999.23.hmm.gz'), ('GA', None), ('NC', 'NC000
 with gzip.open(root / 'models.hmm.gz', 'wt') as f:
     f.write(''.join(models))
 (root / 'plain_profiles').write_text(''.join(models))
+# Common lower-priority cutoffs must not override a model's TC or GA threshold.
+(root / 'common-ga.hmm').write_text(models[0].replace('TC    1.0  1.0;', 'TC    100000.0  100000.0;') + models[1])
+(root / 'common-nc.hmm').write_text(models[1].replace('GA    1.0  1.0;', 'GA    100000.0  100000.0;\nNC    1.0  1.0;') + models[2])
+precedence_sources = [f'CommonGA\t{root / "common-ga.hmm"}\n', f'CommonNC\t{root / "common-nc.hmm"}\n']
+for kind, model in zip(('TC', 'GA', 'NC', 'Fallback'), models):
+    profile = root / f'uniform-{kind}.hmm'
+    profile.write_text(model)
+    precedence_sources.append(f'Uniform{kind}\t{profile}\n')
+(root / 'precedence.tsv').write_text(''.join(precedence_sources))
 (root / 'duplicate.hmm').write_text(models[0] * 2)
 (root / 'no-name.hmm').write_text(''.join(line for line in models[0].splitlines(keepends=True) if not line.startswith('NAME')))
 (root / 'truncated.hmm').write_text(''.join(models) + 'HMMER3/f\nNAME Unfinished\n')
@@ -131,6 +140,61 @@ for name in utils.get_TAB_delimited_file_as_dictionary(str(root / 'identifiers.t
 (root / 'cli-sources.tsv').write_text('# sources\nname\tpath\tcompanion_fasta\n' + rows[0] + f'Multi\t{root / "multi.faa"}\n')
 (root / 'cutoffs.tsv').write_text('database\tmodel\tseq_tc\tdom_tc\nModels\tModelTC.hmm\t0.004\t15.9123456789\n')
 UA_MODELS
+
+INFO "Testing per-model cutoff priority when every model shares GA or NC, and uniform cutoff sources"
+anvi-setup-user-annotation-db --input-tsv "$ua_dir/precedence.tsv" --annotation-db-dir "$ua_dir/precedence-data" $thread_controller
+python - "$ua_dir" <<'UA_CUTOFF_GROUPS'
+import json
+import sys
+from pathlib import Path
+
+import anvio
+
+root = Path(sys.argv[1])
+manifest = json.loads((root / 'precedence-data/manifest.json').read_text())
+expected = {
+    'CommonGA': {'--cut_tc': ['ModelTC.hmm'], '--cut_ga': ['ModelGA.hmm']},
+    'CommonNC': {'--cut_ga': ['ModelGA.hmm'], '--cut_nc': ['ModelNC.hmm']},
+    'UniformTC': {'--cut_tc': ['ModelTC.hmm']},
+    'UniformGA': {'--cut_ga': ['ModelGA.hmm']},
+    'UniformNC': {'--cut_nc': ['ModelNC.hmm']},
+    'UniformFallback': {f"-E {anvio.K('min-e-value')['default']}": ['ModelFallback.hmm']},
+}
+for name, groups in expected.items():
+    assert manifest[name]['cutoff_groups'] == groups, (name, manifest[name]['cutoff_groups'])
+UA_CUTOFF_GROUPS
+for program in hmmscan hmmsearch; do
+    cp "$ua_dir/BASE.db" "$ua_dir/precedence-${program}.db"
+    anvi-run-user-annotation -c "$ua_dir/precedence-${program}.db" --annotation-db-dir "$ua_dir/precedence-data" \
+                             --hmmer-program "$program" $thread_controller
+    python - "$ua_dir/precedence-${program}.db" <<'UA_CUTOFF_HITS'
+import sys
+
+import anvio.dbops as dbops
+import anvio.tables as t
+import anvio.terminal as terminal
+
+database = dbops.ContigsDatabase(sys.argv[1], run=terminal.Run(verbose=False))
+try:
+    hits = list(database.db.get_table_as_dict(t.gene_function_calls_table_name).values())
+    # The high TC/GA scores exclude these models despite permissive GA/NC in the same profiles.
+    expected = {
+        ('CommonGA_HMM', 'ModelGA.hmm'),
+        ('CommonNC_HMM', 'ModelNC.hmm'),
+        ('UniformTC_HMM', 'ModelTC.hmm'),
+        ('UniformGA_HMM', 'ModelGA.hmm'),
+        ('UniformNC_HMM', 'ModelNC.hmm'),
+        ('UniformFallback_HMM', 'ModelFallback.hmm'),
+    }
+    assert len(hits) == len(expected), hits
+    assert {(hit['source'], hit['function']) for hit in hits} == expected, hits
+    assert set(database.meta['gene_function_sources']) == {source for source, model in expected}
+    assert database.db.get_row_counts_from_table(t.hmm_hits_table_name) == 0
+finally:
+    database.disconnect()
+UA_CUTOFF_HITS
+done
+# End cutoff precedence regression checks.
 
 INFO "Setting up custom annotations with relative paths and moving the prepared directory"
 (

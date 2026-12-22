@@ -735,18 +735,7 @@ class UserAnnotationDBSetup:
         rather than falling back globally to the evalue threshold.
         """
         n = len(models)
-        num_tc = sum(1 for m in models if m['has_tc'])
-        num_ga = sum(1 for m in models if m['has_ga'])
-        num_nc = sum(1 for m in models if m['has_nc'])
-
-        if num_tc == n:
-            return '--cut_tc', {'--cut_tc': [m['name'] for m in models]}
-        if num_ga == n:
-            return '--cut_ga', {'--cut_ga': [m['name'] for m in models]}
-        if num_nc == n:
-            return '--cut_nc', {'--cut_nc': [m['name'] for m in models]}
-
-        # Each model gets its best available cutoff (TC > GA > NC > evalue fallback)
+        # Choose the cutoff per model before grouping, even when all models share a lower-priority cutoff.
         fallback_flag = f'-E {self.min_e_value}'
         cutoff_groups = {}
         for m in models:

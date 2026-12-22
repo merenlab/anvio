@@ -2,14 +2,15 @@ A tab-delimited text file that describes one or more custom annotation databases
 
 ## Format
 
-Each row defines one database. Required columns:
+Each row defines one database. An optional header and comment lines beginning with `#`
+are accepted. Required columns:
 
 | Column | Description |
 |--------|-------------|
 | `name` | Unique database name: ASCII letters, digits, underscores; must not start with a digit |
-| `path` | Absolute or relative path to the HMM file (`.hmm`, `.hmm.gz`) or protein FASTA (`.faa`, `.fasta`, `.fa`) |
+| `path` | Absolute or relative path to the HMM file (`.hmm`, `.hmm.gz`) or protein FASTA (`.faa`, `.fasta`, `.fa`, `.fas`, optionally gzip-compressed) |
 
-Optional columns:
+Optional third column:
 
 | Column | Description |
 |--------|-------------|
@@ -17,20 +18,17 @@ Optional columns:
 
 ## Example
 
-```
-name	path	companion_fasta
-MyHMMs	/path/to/models.hmm
-MyProteins	/path/to/proteins.faa
-HydDB	/path/to/HydDB.hmm	/path/to/HydDB.faa
-```
+|**`name`**|**`path`**|**`companion_fasta`**|
+|:--|:--|:--|
+|MyHMMs|/path/to/models.hmm||
+|MyProteins|/path/to/proteins.faa||
+|HydDB|/path/to/HydDB.hmm|/path/to/HydDB.faa|
 
 Both the source TSV and trusted-cutoff TSV are read with anvi'o's standard tab-delimited
 reader. Setup and annotation use the same `--annotation-db-dir` flag.
 
-## Produced by
-
-User (manually created)
-
-## Consumed by
-
-%(anvi-setup-user-annotation-db)s
+The example is displayed as a Markdown table; save the input as TAB-delimited text. Blank
+`companion_fasta` fields can be omitted. A companion is valid only for an HMM entry.
+The input has no `type` or `db` column: setup detects HMM versus protein FASTA from file
+extension and content. The `database` column belongs to the separate custom trusted-cutoff
+TSV accepted by %(anvi-run-user-annotation)s through `--cut-tc`.
