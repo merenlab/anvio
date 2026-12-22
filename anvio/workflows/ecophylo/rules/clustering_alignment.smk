@@ -253,26 +253,27 @@ if M.cluster_representative_method == "cluster_rep_with_coverages":
             )[["representative", "cluster_members", "mean_cov"]]
 
             def get_new_seed(df):
-                """This function extracts the hmm_hits table from a contigs-db
+                """This function makes the cluster member with the highest mean coverage the
+                representative of its cluster
 
-    Parameters
-    ==========
-    contigs_db
+                Parameters
+                ==========
+                df : pandas.DataFrame
+                    the members of one cluster, with columns 'representative', 'cluster_members'
+                    and 'mean_cov'
 
-    out_file : str
-        Output file path for hmm_hits.tsv
-
-    Returns
-    =======
-    hmm_hits.tsv : tsv
-    """
+                Returns
+                =======
+                df : pandas.DataFrame
+                    the same rows, with 'representative' set to the new representative
+                """
 
                 new_seed = df[df["mean_cov"] == df["mean_cov"].max()][
                     "cluster_members"
                 ].iloc[0]
+                df["representative"] = [new_seed] * len(df)
+                return df
 
-            df["representative"] = [new_seed] * len(df)
-            return df
             df3 = df2.groupby("representative").apply(get_new_seed)
             # export headers of representatives and cluster rep index
             df3[["representative"]].drop_duplicates().to_csv(
@@ -447,11 +448,11 @@ rule count_num_sequences_filtered:
             """
 
             num_seqs = 0
+            for line in fasta:
+                if line.startswith(">"):
+                    num_seqs += 1
+            return num_seqs
 
-        for line in fasta:
-            if line.startswith(">"):
-                num_seqs += 1
-        return num_seqs
         input_files_list = [
             params.combined_seq,
             params.cluster_mmseqs,
