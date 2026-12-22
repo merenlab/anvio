@@ -7421,7 +7421,8 @@ class DatabaseMerger(object):
 
                     nonspec_cov = (nonspec_covs[insert_start] + nonspec_covs[insert_start + 1]) / 2
                     insert_freq = 1 if nonspec_cov == 0 else insert_nonspec_cov / nonspec_cov
-                    if insert_freq >= min_indel_fraction:
+                    # Leave out insertions found only in specific reads.
+                    if insert_nonspec_cov > 0 and insert_freq >= min_indel_fraction:
                         nonspec_entries.append((sample_id,
                                                 seed.name + '_split_00001',
                                                 insert_start,
@@ -7486,7 +7487,8 @@ class DatabaseMerger(object):
 
                     nonspec_cov = nonspec_covs[del_start: del_start + del_length].mean()
                     del_freq = 1 if nonspec_cov == 0 else del_nonspec_cov / nonspec_cov
-                    if del_freq >= min_indel_fraction:
+                    # Leave out deletions found only in specific reads.
+                    if del_nonspec_cov > 0 and del_freq >= min_indel_fraction:
                         nonspec_entries.append((sample_id,
                                                 seed.name + '_split_00001',
                                                 del_start,
