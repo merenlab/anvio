@@ -5,13 +5,13 @@ if M.run_iqtree == True:
         input:
             fasta=rules.remove_sequences_with_X_percent_gaps.output.fasta,
         output:
-            tree=os.path.join(dirs_dict["TREES"], "{group}", "{group}.iqtree"),
+            tree=os.path.join(dirs_dict["TREES"], "{group}", "{group}.treefile"),
             done=touch(os.path.join(dirs_dict["TREES"], "{group}", "{group}-tree.done")),
         log:
             rule_log("iqtree", "iqtree_{group}"),
         threads: M.T("iqtree")
         params:
-            outfile=os.path.join(dirs_dict["TREES"], "{group}"),
+            outfile=os.path.join(dirs_dict["TREES"], "{group}", "{group}"),
             model=M.get_param_value_from_config(["iqtree", "-m"]),
             additional_params=M.get_param_value_from_config(
                 ["iqtree", "additional_params"]
@@ -54,7 +54,7 @@ rule rename_tree_tips:
     threads: M.T("rename_tree_tips")
     params:
         fasttree=os.path.join(dirs_dict["TREES"], "{group}", "{group}.nwk"),
-        iqtree=os.path.join(dirs_dict["TREES"], "{group}", "{group}.iqtree"),
+        iqtree=os.path.join(dirs_dict["TREES"], "{group}", "{group}.treefile"),
         fasta=os.path.join(
             dirs_dict["MSA"], "{group}", "{group}_aligned_trimmed_filtered.fa"
         ),
@@ -77,10 +77,10 @@ rule rename_tree_tips:
             """
 
             t = Tree(tree)
+            for leaf in t:
+                leaf.name = leaf.name + "_split_00001"
+            t.write(format=1, outfile=outfile)
 
-        for leaf in t:
-            leaf.name = leaf.name + "_split_00001"
-        t.write(format=1, outfile=outfile)
         if M.run_iqtree == True:
             add_split_name_to_tree_tips(tree=params.iqtree, outfile=output.tree)
         elif M.run_fasttree == True:
@@ -100,16 +100,16 @@ rule rename_tree_tips:
             """
 
             fasta = open(str(fasta))
+            newfasta = open(outfile, "a")
+            for line in fasta:
+                if line.startswith(">"):
+                    newname = line.rstrip("\n") + "_split_00001\n"
+                    newfasta.write(newname)
+                else:
+                    newfasta.write(line)
+            fasta.close()
+            newfasta.close()
 
-        newfasta = open(outfile, "a")
-        for line in fasta:
-            if line.startswith(">"):
-                newname = line.rstrip("\n") + "_split_00001\n"
-                newfasta.write(newname)
-            else:
-                newfasta.write(line)
-        fasta.close()
-        newfasta.close()
         add_split_name_to_fasta_headers(params.fasta, output.fasta)
         add_split_name_to_fasta_headers(params.fasta_all, output.fasta_all)
         shell("touch {output.done}")

@@ -59,7 +59,7 @@ rule cluster_X_percent_sim_mmseqs:
         if len(fasta_dict) == 0:
             raise ConfigError(
                 f"anvi'o and the EcoPhylo workflow are sad to announce that the "
-                f"hmm, {wildcards.group}, was not not found in any of your contigs_dbs"
+                f"hmm, {wildcards.group}, was not found in any of your contigs_dbs"
             )
         shell(
             f"mmseqs easy-cluster {fasta} \
@@ -136,6 +136,16 @@ This will help identify clustering thresholds for OTU like analyses.
 
 if M.cluster_representative_method == "cluster_rep_with_coverages":
 
+    def get_gene_caller(contigs_db_path):
+        """The most frequent source of gene calls in a contigs database, which anvi-profile-blitz
+        cannot guess for gene calls from other sources than prodigal or pyrodigal-gv"""
+        contigs_db = db.DB(contigs_db_path, None, ignore_version=True, read_only=True)
+        gene_caller = contigs_db.get_most_frequent_value_from_table(
+            t.genes_in_contigs_table_name, "source"
+        )
+        contigs_db.disconnect()
+        return gene_caller
+
     rule anvi_profile_blitz:
         """Choose a NT cluster rep based on read recruitment!
         The sequence with the most read recruitment from the input profiled assembly will be chosen as the cluster representative.
@@ -155,8 +165,11 @@ if M.cluster_representative_method == "cluster_rep_with_coverages":
             bam=lambda wildcards: os.path.join(
                 M.contigs_db_name_bam_dict[wildcards.sample_name]
             ),
+            gene_caller=lambda wildcards: get_gene_caller(
+                M.contigs_db_name_path_dict[wildcards.sample_name]
+            ),
         shell:
-            "anvi-profile-blitz {params.bam} -c {params.contigs_db} --gene-mode --report-minimal -o {output} >> {log} 2>&1"
+            "anvi-profile-blitz {params.bam} -c {params.contigs_db} --gene-mode --gene-caller {params.gene_caller} --report-minimal -o {output} >> {log} 2>&1"
 
     rule cat_anvi_profile_blitz:
         """Cat gene coverages from anvi-profile-blitz"""
@@ -253,26 +266,27 @@ if M.cluster_representative_method == "cluster_rep_with_coverages":
             )[["representative", "cluster_members", "mean_cov"]]
 
             def get_new_seed(df):
-                """This function extracts the hmm_hits table from a contigs-db
+                """This function makes the cluster member with the highest mean coverage the
+                representative of its cluster
 
-    Parameters
-    ==========
-    contigs_db
+                Parameters
+                ==========
+                df : pandas.DataFrame
+                    the members of one cluster, with columns 'representative', 'cluster_members'
+                    and 'mean_cov'
 
-    out_file : str
-        Output file path for hmm_hits.tsv
-
-    Returns
-    =======
-    hmm_hits.tsv : tsv
-    """
+                Returns
+                =======
+                df : pandas.DataFrame
+                    the same rows, with 'representative' set to the new representative
+                """
 
                 new_seed = df[df["mean_cov"] == df["mean_cov"].max()][
                     "cluster_members"
                 ].iloc[0]
+                df["representative"] = [new_seed] * len(df)
+                return df
 
-            df["representative"] = [new_seed] * len(df)
-            return df
             df3 = df2.groupby("representative").apply(get_new_seed)
             # export headers of representatives and cluster rep index
             df3[["representative"]].drop_duplicates().to_csv(
@@ -447,11 +461,11 @@ rule count_num_sequences_filtered:
             """
 
             num_seqs = 0
+            for line in fasta:
+                if line.startswith(">"):
+                    num_seqs += 1
+            return num_seqs
 
-        for line in fasta:
-            if line.startswith(">"):
-                num_seqs += 1
-        return num_seqs
         input_files_list = [
             params.combined_seq,
             params.cluster_mmseqs,

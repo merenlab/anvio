@@ -1,0 +1,2 @@
+gene	accession	hmmsource
+Amt_Alpha	-	Amt_Alpha_strict

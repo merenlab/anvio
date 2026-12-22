@@ -1,0 +1,2 @@
+gene	accession	hmmsource
+Amt_Archaea	-	Amt_Archaea_strict
