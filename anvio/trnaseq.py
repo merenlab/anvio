@@ -5825,6 +5825,8 @@ class DatabaseMerger(object):
         empty = queue.Empty
         db_completion_dict = {}
         while poison_pill_count < len(trnaseq_db_paths) * 2:
+            raise_if_process_failed(processes, "loading the tRNA-seq databases", self.progress)
+
             # For each input db, one poison pill is put at the end of the Nu queue and another at
             # the end of the M queue.
             try:
