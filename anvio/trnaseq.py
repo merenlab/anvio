@@ -2143,7 +2143,12 @@ class TRNASeqDataset(object):
                     input_count += 1
 
             while fetched_profile_count < interval_stop:
-                profile, read_count = output_queue.get()
+                raise_if_process_failed(processes, "finding tRNA features in reads", self.progress)
+                try:
+                    # Check the processes again after 1 s without a result.
+                    profile, read_count = output_queue.get(timeout=1)
+                except queue.Empty:
+                    continue
                 fetched_profile_count += 1
 
                 name = profile.name
@@ -5340,6 +5345,26 @@ def profile_worker(input_queue, output_queue, profiler):
     while True:
         seq_string, represent_name, read_count = input_queue.get()
         output_queue.put((profiler.profile(seq_string, name=represent_name), read_count))
+
+
+def raise_if_process_failed(processes, task, progress):
+    """Raise an error if one of the processes that share a task has failed.
+
+    The processes run until they are terminated, so a process that has ended has failed. Without
+    this check, the main process would wait forever for the results of the failed process."""
+    exit_codes = [p.exitcode for p in processes if p.exitcode is not None]
+    if not exit_codes:
+        return
+
+    for p in processes:
+        p.terminate()
+        p.join()
+
+    progress.end()
+
+    raise ConfigError(f"One of the processes {task} failed with exit code {exit_codes[0]}. The "
+                      "error message of this process should be shown above. If there is none, the "
+                      "process may have been killed because the computer ran out of memory.")
 
 
 class NormalizedSequenceSummary(object):
