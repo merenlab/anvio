@@ -1845,7 +1845,8 @@ class TRNASeqDataset(object):
             or not load_checkpoint):
             # Do the steps between the "substitutions" and "indels" checkpoint.
 
-            if self.skip_indel_profiling:
+            if self.skip_indel_profiling or not self.dict_M:
+                # Indels are found by comparison to modified sequences.
                 trnaseq_db = dbops.TRNASeqDatabase(self.trnaseq_db_path, quiet=True)
                 set_meta_value = trnaseq_db.db.set_meta_value
                 set_meta_value('count_Nqf_with_indels', 0)
