@@ -2175,11 +2175,13 @@ class TRNASeqDataset(object):
         get_summary_line = self.get_summary_line
         with open(self.analysis_summary_path, 'a') as f:
             f.write(get_summary_line("Time elapsed profiling tRNA (min)", time.time() - start_time, is_time_value=True))
+            f.write(get_summary_line("Reads left out due to ambiguous nts", self.ambig_read_count))
             f.write(get_summary_line("Reads processed", total_read_count))
             f.write(get_summary_line("Unique seqs processed", total_uniq_count))
 
         self.progress.end()
 
+        self.run.info("Reads left out due to ambiguous nts", self.ambig_read_count, mc='green')
         self.run.info("Reads processed", total_read_count, mc='green')
         self.run.info("Unique seqs processed", total_uniq_count, mc='green')
 
@@ -2191,7 +2193,10 @@ class TRNASeqDataset(object):
 
 
     def unique_reads(self):
-        """Dereplicate input reads."""
+        """Dereplicate input reads.
+
+        Reads with letters other than A, C, G, and T, such as N, are left out, as neither base pairs
+        nor substitutions are defined for them."""
         self.progress.new("Loading reads")
         self.progress.update("...")
 
@@ -2199,15 +2204,25 @@ class TRNASeqDataset(object):
         names = []
         seqs = []
         read_count = 0
+        ambig_read_count = 0
+        unambig_nts = set(UNAMBIG_NTS)
         while next(fasta):
+            if not unambig_nts.issuperset(fasta.seq):
+                ambig_read_count += 1
+                continue
             names.append(fasta.id)
             seqs.append(fasta.seq)
             read_count += 1
         fasta.close()
         self.read_count = read_count
+        self.ambig_read_count = ambig_read_count
 
         self.progress.end()
 
+        if not seqs:
+            raise ConfigError(f"All of the reads in '{self.input_fasta_path}' have letters other "
+                              "than A, C, G, and T, such as N. `anvi-trnaseq` leaves out these "
+                              "reads, so there is nothing to analyze.")
 
         self.progress.new("Dereplicating reads")
         self.progress.update("...")
