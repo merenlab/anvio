@@ -34,8 +34,9 @@ Many modified nucleotides are misread in reverse transcription, so reads of the 
 
 A normalized sequence that fits more than one modified sequence is kept in only one of them. The modified sequence that gets it is the one whose longest normalized sequence ranks first by the following criteria, in order:
 
-* a complete tRNA feature profile, and
-* greater length.
+* a complete tRNA feature profile,
+* greater length, not counting the 5'-G of tRNA-His, and
+* more reads that are found in no other normalized sequence.
 
 ## Parameterize tRNA feature profiling
 

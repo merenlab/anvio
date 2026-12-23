@@ -3654,11 +3654,14 @@ class TRNASeqDataset(object):
         def get_rank(seq_Nf):
             # Favor, in order:
             # 1. Nf with a complete set of tRNA features,
-            # 2. longer Nf,
-            # 3. Nf with more alignments in the all-against-all search,
-            # 4. alphanumeric order of the Nf name.
+            # 2. longer Nf, not counting the 5'-G of tRNA-His, as other tRNAs with an extra 5' G and
+            #    a misread anticodon can be profiled as tRNA-His,
+            # 3. Nf with more specific reads,
+            # 4. Nf with more alignments in the all-against-all search,
+            # 5. alphanumeric order of the Nf name.
             return (-seq_Nf.has_complete_feature_set,
-                    -len(seq_Nf.string),
+                    -(len(seq_Nf.string) - seq_Nf.has_His_G),
+                    -seq_Nf.spec_read_count,
                     -len(aligned_query_dict[seq_Nf.name]),
                     seq_Nf.name)
 
