@@ -1972,7 +1972,8 @@ class Affinitizer:
         else:
             self.seek_all_function_sources = False
         if self.function_sources is None:
-            if self.gene_affinity or self.function_accessions_dict or self.function_names_dict:
+            if (self.gene_affinity or self.function_accessions_dict or self.function_names_dict or
+                self.select_functions_txt):
                 self.function_sources = []
             else:
                 self.function_sources = self.default_function_sources
@@ -2198,19 +2199,19 @@ class Affinitizer:
         if self.select_functions_txt:
             select_functions_df = pd.read_csv(
                 self.select_functions_txt, sep='\t', header=None,
-                names=['function_source', 'function_accession', 'function_name'])
+                names=['function_source', 'function_accession', 'function_name'], dtype=str)
             select_functions_df = select_functions_df.fillna('')
-            for row in select_functions_df.itertuples():
-                if row.accession:
+            for function_source, accession, name in select_functions_df.itertuples(index=False):
+                if accession:
                     try:
-                        self.function_accessions_dict[row.source].append(row.accession)
+                        self.function_accessions_dict[function_source].append(accession)
                     except KeyError:
-                        self.function_accessions_dict[row.source] = [row.accession]
-                elif row.name:
+                        self.function_accessions_dict[function_source] = [accession]
+                elif name:
                     try:
-                        self.function_names_dict[row.source].append(row.name)
+                        self.function_names_dict[function_source].append(name)
                     except KeyError:
-                        self.function_names_dict[row.source] = [row.name]
+                        self.function_names_dict[function_source] = [name]
             for function_source in self.function_accessions_dict:
                 if function_source not in self.function_sources:
                     self.function_sources.append(function_source)
@@ -3237,6 +3238,27 @@ class Affinitizer:
                 gene_min_codons=self.gene_min_total_codons,
                 function_min_codons=self.function_min_total_codons,
                 drop_amino_acids=self.exclude_amino_acids)
+
+        if self.function_accessions_dict or self.function_names_dict:
+            # Codon usage selects the genes of the requested functions and returns every function of
+            # those genes from the requested sources. Keep only the requested functions, with a
+            # BRITE name requesting the categories at or under its level, as gene selection does.
+            requested_mask = []
+            for function_source, accession, name in zip(
+                codon_frequency_df.index.get_level_values('function_source'),
+                codon_frequency_df.index.get_level_values('function_accession'),
+                codon_frequency_df.index.get_level_values('function_name')):
+                requested_names = self.function_names_dict.get(function_source, [])
+                if accession in self.function_accessions_dict.get(function_source, []):
+                    requested_mask.append(True)
+                elif function_source == 'KEGG_BRITE':
+                    requested_mask.append(any(
+                        name == requested_name or name.startswith(requested_name + '>>>')
+                        for requested_name in requested_names))
+                else:
+                    requested_mask.append(name in requested_names)
+            # An empty list would select columns rather than rows of a table emptied by the filters.
+            codon_frequency_df = codon_frequency_df[np.array(requested_mask, dtype=bool)]
 
         for pattern in self.function_blacklist_patterns:
             codon_frequency_df = codon_frequency_df.iloc[
