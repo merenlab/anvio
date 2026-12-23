@@ -19,13 +19,14 @@ from collections import defaultdict
 
 import anvio
 import anvio.utils as utils
+import anvio.fastalib as fastalib
 import anvio.terminal as terminal
 import anvio.filesnpaths as filesnpaths
 
 from anvio.errors import ConfigError
 
 
-__copyright__ = "Copyleft 2015-2024, The Anvi'o Project (http://anvio.org/)"
+__copyright__ = "Copyleft 2015-2026, The Anvi'o Project (http://anvio.org/)"
 __credits__ = []
 __license__ = "GPL 3.0"
 __version__ = anvio.__version__
@@ -34,6 +35,10 @@ __email__ = "samuelmiller10@gmail.com"
 
 
 pp = terminal.pretty_print
+
+# A search with mismatches adds this nucleotide to the end of each target. In lowercase, it can be
+# told from the nucleotides of the target.
+EXTRA_NT = 'a'
 
 
 class Vmatch(object):
@@ -105,7 +110,7 @@ class Vmatch(object):
         if self.match_mode == 'query_substring_with_mismatches':
             if self.max_hamming_dist is None:
                 raise ConfigError("The match mode, 'query_substring_with_mismatches', requires the maximum Hamming distance argument.")
-            if self.max_hamming_dist % 1 != 0 or self.max_hamming_dist <= 1:
+            if self.max_hamming_dist % 1 != 0 or self.max_hamming_dist < 1:
                 raise ConfigError("The maximum allowed Hamming distance must be a positive integer.")
         else:
             if self.max_hamming_dist is not None:
@@ -114,7 +119,7 @@ class Vmatch(object):
         if self.match_mode == 'query_substring_with_indels':
             if self.max_edit_dist is None:
                 raise ConfigError("The match mode, 'query_substring_with_indels', requires the maximum edit (Levenshtein) distance argument.")
-            if self.max_edit_dist % 1 != 0 or self.max_edit_dist <= 1:
+            if self.max_edit_dist % 1 != 0 or self.max_edit_dist < 1:
                 raise ConfigError("The maximum allowed edit (Levenshtein) distance must be a positive integer.")
         else:
             if self.max_edit_dist is not None:
@@ -193,10 +198,14 @@ class Vmatch(object):
                        '-tis', '-suf', '-sti1', '-lcp', '-bck',
                        '-v']
         else:
+            if self.match_mode == 'query_substring_with_mismatches':
+                fasta_db_path = self.write_targets_with_extra_nt()
+            else:
+                fasta_db_path = self.fasta_db_path
             # `-ois` produces an index table of original sequences and is needed to output sequence alignments.
             # `-skp` produces an index table used in finding whole queries with mismatches.
             command = ['mkvtree',
-                       '-db', f'{self.fasta_db_path}',
+                       '-db', f'{fasta_db_path}',
                        '-dna',
                        '-indexname', f'{self.index_path}',
                        '-pl',
@@ -208,6 +217,23 @@ class Vmatch(object):
             raise ConfigError("vmktree returned with non-zero exit code, there may be some errors. "
                               f"Please check the log file for details: {self.log_path}")
         self.progress.end()
+
+
+    def write_targets_with_extra_nt(self):
+        """Write a copy of the target FASTA file with a nucleotide added to the end of each sequence.
+
+        In a search with mismatches, Vmatch misses some of the alignments that end at the last
+        nucleotide of a target. Which ones it misses depends on the order of the targets in the file.
+        It misses none if another nucleotide follows. Exact searches and searches with indels do not
+        need this, as they miss none."""
+        fasta_db_path = os.path.join(self.temp_dir, 'targets_with_extra_nt.fa')
+        targets = fastalib.SequenceSource(self.fasta_db_path)
+        with open(fasta_db_path, 'w') as fasta_file:
+            while next(targets):
+                fasta_file.write(f">{targets.id}\n{targets.seq}{EXTRA_NT}\n")
+        targets.close()
+
+        return fasta_db_path
 
 
     def search_queries(self, make_index=True):
@@ -240,8 +266,8 @@ class Vmatch(object):
             unprocessed_chunk_dict[unprocessed_chunk_num]['query_path'] = query_chunk_path
             output_chunk_path = os.path.join(self.temp_dir, 'output.txt')
             unprocessed_chunk_dict[unprocessed_chunk_num]['output_path'] = output_chunk_path
-            # Change the chunk stop to the number of lines in the query file.
-            chunk_stop = total_lines
+            # The search of this chunk is started here, so leave none for the loop over chunks.
+            chunk_start = total_lines
 
             if match_mode == 'exact_query_substring':
                 command = ['vmatch',
@@ -417,7 +443,9 @@ class Vmatch(object):
             output_df = pd.read_csv(full_output_path, sep='\t', header=None, names=['query_name',
                                                                                     'target_name',
                                                                                     'query_start_in_target',
-                                                                                    'mismatch_positions'])
+                                                                                    'mismatch_positions'],
+                                    # A column of single positions would be read as integers.
+                                    dtype={'mismatch_positions': str})
         elif self.match_mode == 'query_substring_with_indels':
             output_df = pd.read_csv(full_output_path,
                                     sep='\t',
@@ -512,6 +540,7 @@ def parse_query_substrings_with_mismatches(output_path, align_output_length):
     for line in output_file:
         if parsing_align:
             if line[0] == 'S':
+                target_section = line[7: 7 + align_output_length]
                 prev_line_was_blank_after_align = False
                 prev_line_was_target = True
             elif line[0] == 'Q':
@@ -530,13 +559,14 @@ def parse_query_substrings_with_mismatches(output_path, align_output_length):
                 align_index += align_output_length
             elif prev_line_was_blank_after_align:
                 # A second blank line has now been encountered, indicating the end of a record.
-                if mismatch_positions:
+                # Ignore an alignment in which the query runs onto the extra nucleotide.
+                if mismatch_positions and EXTRA_NT not in target_section:
                     # Retain the query name, target name, query start in target, and mismatch positions in the query.
                     align_records.append((align_record[5],
                                           align_record[1],
                                           align_record[2],
                                           ','.join(mismatch_positions)))
-                    mismatch_positions = []
+                mismatch_positions = []
                 parsing_align = False
                 prev_line_was_blank_after_align = False
                 align_index = 0
