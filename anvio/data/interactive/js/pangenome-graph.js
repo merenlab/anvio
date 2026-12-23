@@ -1463,6 +1463,25 @@ class PangenomeGraphUserInterface {
         return(result)
     }
     
+    // Describe the layout the server is holding right now, in exactly the shape (same keys,
+    // same key order, same types) that start_draw builds from the settings panel. start_draw
+    // asks the server for a new layout only when the two differ, and a layout of a large
+    // graph can take a long time, so if they ever disagree for no real reason every first
+    // draw pays for a second, identical layout. This must describe the SERVER's graph rather
+    // than the panel: the page may be reloaded while the server still holds a genome subset
+    // from earlier, and then the panel (all genomes on) does differ and a rerun is needed.
+    seed_settings_dict_from_server() {
+        const graph_layout = this.data['states']['graph_layout'];
+
+        this.settings_dict = {
+            'condtr': parseInt(graph_layout['grouping_threshold']),
+            'maxlength': parseInt(graph_layout['max_edge_length']),
+            'groupcompress': parseFloat(graph_layout['group_compression']),
+            'component': this.data['meta']['component'] || 'CP_0001',
+            'genomes': (this.data['meta']['genomes_of_interest'] || this.genomes).slice(),
+        };
+    }
+
     start_draw(on_complete) {
         var new_settings_dict = {};
 
@@ -3744,11 +3763,7 @@ class PangenomeGraphUserInterface {
         // which ordering the buttons last applied, so 'Descending' has something to flip
         this._genome_order_key = null;
 
-        this.settings_dict['condtr'] = JSON.parse(JSON.stringify(this.data['states']['graph_layout']['grouping_threshold']))
-        this.settings_dict['maxlength'] = JSON.parse(JSON.stringify(this.data['states']['graph_layout']['max_edge_length']))
-        this.settings_dict['groupcompress'] = JSON.parse(JSON.stringify(this.data['states']['graph_layout']['group_compression']))
-        this.settings_dict['component'] = $('#component_select').val() || 'CP_0001'
-        this.settings_dict['state'] = JSON.parse(JSON.stringify(this.data['meta']['state']))
+        this.seed_settings_dict_from_server();
 
         // Delegated handlers for amino acid conservation checkboxes in the alignment modal
         $(document).on('change', '.pangraph-aa-checkbox', () => this.recolor_alignment());
@@ -5392,6 +5407,8 @@ class PangenomeGraphUserInterface {
                 this.data = response['data'];
                 this.initialize_variables();
                 this.set_UI_settings();
+                // the server laid the graph out again with the loaded state's settings
+                this.seed_settings_dict_from_server();
                 this.main_draw();
                 toastr.success(`State "${this.state}" has been loaded.`, 'State loaded');
             },
