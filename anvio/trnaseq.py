@@ -75,7 +75,7 @@ Nc: N with truncated profile
 Nb: N with subs but not indels
 Nqf: Nf with full profile but no subs (only important as queries in finding indels)
 Nq: Nqf or Nc queried against Nb targets to find indels
-Ni: N with indels and optionally subs
+Ni: N with indels and optionally subs, or with only mismatches if these fit equally well
 Nu: N that is not part of M, unlike Nb and Ni (only used in `anvi-merge-trnaseq`)
 
 T: Trimmed seq
@@ -84,7 +84,7 @@ Tp: T with profile
 Tf: T with full profile
 Tc: T with truncated profile
 Tm: Mapped T
-Ti: T that is part of Ni (Ti does not necessarily contain indels, though Ni does)
+Ti: T that is part of Ni (Ti does not necessarily contain indels, even if Ni does)
 Tip: Ti derived from Tp
 Tim: Ti derived from Tm
 
@@ -96,7 +96,7 @@ Uc: U with truncated profile
 Uf: U with full profile
 Us: U with full profile transferred from another Uf
 Um: Mapped U
-Ui: U that is part of Ti and Ni (Ui does not necessarily contain indels, though Ni does)
+Ui: U that is part of Ti and Ni (Ui does not necessarily contain indels, even if Ni does)
 Uif: Ui derived from Uf
 Uim: Ui derived from Um
 """
@@ -1094,9 +1094,10 @@ class ModifiedSequence(object):
     cluster that only differ from it by potential mod-induced subs (3-4 different nts at ≥1 aligned
     positions) make an M. An Nf can only be in one M. M is instantiated with the list of these Nf,
     starting with the seed, which is longest or tied for longest, and with the sub positions in M.
-    The workflow later finds Ni and adds them to M. Lists of indel positions in M and indel lengths
-    are needed. The `init` method of M is called to calculate coverages and other information from
-    nts, subs, and indels, if present.
+    The workflow later finds Ni and adds them to M. Ni aligned without indels add their mismatches
+    to the sub positions, even where there are only 2 different nts. Lists of indel positions in M
+    and indel lengths are needed. The `init` method of M is called to calculate coverages and other
+    information from nts, subs, and indels, if present.
 
     The workflow requires that Ni be assigned to 1 M for simplicity's sake. If the same Ni can arise
     from indels in multiple M, then Ni is assigned to the M with the most reads, and to M with a
@@ -3886,7 +3887,7 @@ class TRNASeqDataset(object):
                 results_M_dict = None
                 seq_M = dict_M[name_M]
 
-            # Nq is now known to have indels. Their locations are to be determined.
+            # Nq joins M. The locations of its indels, if it has any, are to be determined.
             count_of_Nq_with_indels += 1
 
             seq_Nq = dict_N.pop(name_Nq)
@@ -3994,7 +3995,7 @@ class TRNASeqDataset(object):
         stops_Nq_in_M = starts_Nq_in_M + lengths_Nq - insert_nt_counts + del_nt_counts
         match_df['Nq_start_in_M'] = starts_Nq_in_M
         match_df['Nq_stop_in_M'] = stops_Nq_in_M
-        match_df['unmatched_nt_count'] = insert_nt_counts + del_nt_counts + unmatched_5prime_nt_counts
+        match_df['unmatched_nt_count'] = match_df['diff_count'] + unmatched_5prime_nt_counts
         match_df['Nb_read_count'] = [dict_Nf[name_Nb].spec_read_count for name_Nb in match_df['Nb_name']]
 
         dict_M_is_complete = {}
@@ -4246,6 +4247,17 @@ class TRNASeqDataset(object):
             starts_Ni_in_M.append(start_Ni_in_M)
             seqs_Ni.append(seq_Ni)
             seqs_Ti_in_Ni.append(seqs_Tip + seqs_Tim)
+
+        # Ni that were aligned without indels add their mismatches to the subs of M.
+        string_M = self.dict_Nf[seq_M.name].string
+        sub_positions = set(seq_M.sub_positions)
+        for seq_Ni, start_Ni_in_M in zip(seqs_Ni, starts_Ni_in_M):
+            if seq_Ni.insert_starts_Ni or seq_Ni.del_starts_Ni:
+                continue
+            for position, nt_Ni in enumerate(seq_Ni.string, start_Ni_in_M):
+                if nt_Ni != string_M[position]:
+                    sub_positions.add(position)
+        seq_M.sub_positions = tuple(sorted(sub_positions))
 
         # Ti can be in more than one Ni of M, so the specificity of Ti is only known once all Ni of
         # M are formed.
@@ -5039,7 +5051,8 @@ def align_with_indels(query_dict,
     Whole queries are aligned to the 3' ends of targets. Of all alignments of a query and target,
     including those with mismatches, only the ones with the fewest differences count, where a
     difference is a mismatch or an inserted or deleted nt. The pair is reported if one of these
-    alignments has no mismatches, even if others do.
+    alignments has no mismatches, even if others do. If one of the others has no indels, only this
+    one is returned, since substitutions are more common than indels.
 
     An indel in a repeat can be placed at different positions. Of the alignments without mismatches,
     the ones with the fewest separate indels are returned, in all their placements. If one of these
@@ -5073,7 +5086,8 @@ def align_with_indels(query_dict,
     pandas.DataFrame
         Each row is an alignment. Indels are given by tuples of their lengths and their starts in
         the aligned parts of the query and target. The start of an insertion is its first nt in the
-        query and the nt before it in the target, and vice versa for a deletion.
+        query and the nt before it in the target, and vice versa for a deletion. The last column is
+        the number of differences, which are mismatches if there are no indels.
     """
     # Sequences are aligned from the 3' end, so nts are stored in reverse.
     target_names = list(target_dict)
@@ -5094,17 +5108,20 @@ def align_with_indels(query_dict,
                                           right_buffer,
                                           max_overhang)
 
-        alignments = groupby(indels, key=itemgetter(0, 1, 2))
-        for (target_index, query_start, _), alignment_indels in alignments:
+        alignments = groupby(indels, key=itemgetter(0, 1, 2, 3))
+        for (target_index, diff_count, query_start, _), alignment_indels in alignments:
             insertions = []
             deletions = []
             for *_, is_insertion, query_indel_start, target_indel_start, length in alignment_indels:
+                if length == 0:
+                    continue
                 typed_indels = insertions if is_insertion else deletions
                 typed_indels.append((query_indel_start, target_indel_start, length))
 
             row = [query_name, target_names[target_index], query_start]
             for typed_indels in (insertions, deletions):
                 row.extend(zip(*typed_indels) if typed_indels else [(), (), ()])
+            row.append(diff_count)
             rows.append(row)
 
     return pd.DataFrame(rows, columns=['query_name',
@@ -5115,7 +5132,8 @@ def align_with_indels(query_dict,
                                        'insert_lengths',
                                        'query_align_del_starts',
                                        'target_align_del_starts',
-                                       'del_lengths'])
+                                       'del_lengths',
+                                       'diff_count'])
 
 
 @jit(nopython=True)
@@ -5127,8 +5145,9 @@ def get_indels_in_alignments(query,
                              right_buffer,
                              max_overhang):
     """This helper function for `align_with_indels` compares a query to every target. It returns a
-    tuple for each indel in the alignments, with the index of the target followed by what
-    `place_indels` returns."""
+    tuple for each indel in the alignments, with the index of the target and the number of
+    differences followed by what `place_indels` returns. An alignment without indels has one tuple,
+    with an indel of length 0."""
     indels = []
     # The aligned part of the target can be longer than the query by this number of deleted nts.
     max_diff_count = max_indel_percent * len(query) // (100 - max_indel_percent)
@@ -5152,9 +5171,24 @@ def get_indels_in_alignments(query,
                                      left_buffer,
                                      right_buffer,
                                      reach[0])
+        if placed_indels:
+            query_start = find_gapless_alignment(query, target, diff_count, max_overhang)
+            if query_start >= 0:
+                indels.append((target_index, diff_count, query_start, 0, False, 0, 0, 0))
+                continue
         for indel in placed_indels:
-            indels.append((target_index,) + indel)
+            indels.append((target_index, diff_count) + indel)
     return indels
+
+
+@jit(nopython=True)
+def find_gapless_alignment(query, target, mismatch_count, max_overhang):
+    """This helper function for `get_indels_in_alignments` returns the start of the query in the
+    target in an alignment with this number of mismatches and no indels, or -1 if there is none."""
+    for overhang in range(min(max_overhang, len(target) - len(query)) + 1):
+        if np.sum(query != target[overhang: overhang + len(query)]) == mismatch_count:
+            return len(target) - overhang - len(query)
+    return -1
 
 
 @jit(nopython=True)
