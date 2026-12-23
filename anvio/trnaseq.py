@@ -8102,8 +8102,11 @@ class ResultTabulator(object):
         sample_rel_discriminator_spec_cov_dict = {}
         for contig_name, contig_df in spec_aux_df.groupby('contig_name'):
             spec_covs_dict[contig_name] = dict(zip(contig_df['sample_name'], contig_df['coverages']))
-            sample_rel_discriminator_spec_cov_dict[contig_name] = tuple([round(covs[-1] / total_discriminator_cov, 8) for covs, total_discriminator_cov
-                                                                         in zip(contig_df['coverages'], sample_total_discriminator_spec_covs)])
+            # The total is zero if the sample has no coverage in any of the seeds.
+            sample_rel_discriminator_spec_cov_dict[contig_name] = tuple([
+                round(covs[-1] / total_discriminator_cov, 8) if total_discriminator_cov else 0.0
+                for covs, total_discriminator_cov
+                in zip(contig_df['coverages'], sample_total_discriminator_spec_covs)])
 
         if do_nonspec:
             nonspec_covs_dict = {}
@@ -8175,8 +8178,10 @@ class ResultTabulator(object):
                 t_domain, t_phylum, t_class, t_order, t_family, t_genus, t_species, t_percent_id = ('', ) * 8
 
             sample_mean_spec_covs = mean_spec_cov_dict[contig_name]
-            sample_rel_mean_spec_covs = [round(mean_spec_cov / total_mean_spec_cov, 8) for mean_spec_cov, total_mean_spec_cov
-                                         in zip(sample_mean_spec_covs, sample_total_mean_spec_covs)]
+            sample_rel_mean_spec_covs = [
+                round(mean_spec_cov / total_mean_spec_cov, 8) if total_mean_spec_cov else 0.0
+                for mean_spec_cov, total_mean_spec_cov
+                in zip(sample_mean_spec_covs, sample_total_mean_spec_covs)]
             sample_rel_discriminator_spec_covs = sample_rel_discriminator_spec_cov_dict[contig_name]
 
             if do_nonspec:
