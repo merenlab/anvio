@@ -28,6 +28,15 @@ anvi-trnaseq -f %(trnaseq-fasta)s \
              --overwrite-output-destinations
 {{ codestop }}
 
+## How modified sequences are formed
+
+Many modified nucleotides are misread in reverse transcription, so reads of the same tRNA can have different nucleotides at a modified position. `anvi-trnaseq` predicts such a position where similar normalized sequences (see %(trnaseq-db)s) have 3 or 4 different nucleotides, and groups these sequences into a **modified sequence**. How similar they must be is set by `--agglomeration-max-mismatch-freq`. Positions with only 2 different nucleotides are treated as differences between tRNAs, which are kept apart.
+
+A normalized sequence that fits more than one modified sequence is kept in only one of them. The modified sequence that gets it is the one whose longest normalized sequence ranks first by the following criteria, in order:
+
+* a complete tRNA feature profile, and
+* greater length.
+
 ## Parameterize tRNA feature profiling
 
 Feature profiling parameters can be modified by the user by in an optional `.ini` file. For example, the user may want a more permissive definition of a tRNA (more false positive identifications of sequences as tRNA, fewer false negative failures to identify sequences as tRNA), increasing the number of unpaired nucleotides allowed in the T stem or increasing the number of unconserved canonical nucleotides allowed in the anticodon loop. Numerous structural parameters like these can be altered.
