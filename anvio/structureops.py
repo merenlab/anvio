@@ -3,9 +3,9 @@
 
 import os
 import sys
-import glob
 import json
 import time
+import shlex
 import numpy as np
 import shutil
 import pandas as pd
@@ -39,6 +39,7 @@ from anvio.dbops import ContigsSuperclass, PanSuperclass
 from anvio.version import structure_db_version
 
 J = lambda x, y: os.path.join(x, y)
+P = terminal.pluralize
 
 from Bio.PDB.PDBExceptions import PDBConstructionWarning
 warnings.simplefilter(action='ignore', category=PDBConstructionWarning)
@@ -90,6 +91,12 @@ class StructureDatabase(object):
 
         if not ignore_hash:
             self.check_hash()
+
+        self.clear_entries()
+
+
+    def clear_entries(self):
+        """Empty the rows waiting in self.entries to be stored, e.g. those of a gene that failed to store"""
 
         # entries initialized as empty list are added with insert_many()
         # entries initialized as empty DataFrame are added with insert_rows_from_dataframe()
@@ -271,6 +278,10 @@ class StructureDatabase(object):
         """Remove a gene from the structure database"""
 
         # Remove from tables
+        self.db.remove_some_rows_from_table(
+            t.pdb_data_table_name,
+            where_clause="protein_id = %d" % protein_id,
+        )
         self.db.remove_some_rows_from_table(
             t.residue_info_table_name,
             where_clause="protein_id = %d" % protein_id,
@@ -671,7 +682,9 @@ class PangenomeSource(StructureInputSource):
       - all members (default): every gene of every selected gene cluster becomes a protein.
       - representative (--select-representative): a single medoid-like representative gene is picked per
         gene cluster (see utils.get_representative_sequence_from_gene_cluster). The representative is a
-        real gene from the cluster, so it still resolves to a concrete (genome_name, gene_callers_id).
+        real gene from the cluster, so it still resolves to a concrete (genome_name, gene_callers_id). It
+        is a gene with a clean amino acid sequence whenever the cluster has one; if none of its genes is
+        clean, the unclean representative is skipped by the clean-gene check before modelling.
 
     On update, protein_ids are reconciled against the existing proteins table by the natural key
     (genome_name, gene_callers_id) -- which is populated in *both* modes -- so re-running or adding
@@ -1456,6 +1469,11 @@ class StructureSuperclass(object):
         predictor batches internally and reuses the compiled model across sequences, which is far more
         efficient on a GPU. Per-gene output files are then located, parsed, and stored.
 
+        If ColabFold does not predict every gene (e.g. a protein too long for the memory available, or
+        colabfold_batch being killed partway), the structures it did predict are still stored, and anvi'o
+        reports which genes are missing, why when it can tell, and the anvi-update-structure-database
+        command that predicts them (see report_colabfold_missing_genes).
+
         The optional checkpoint flags split this into two resumable steps: --only-msa runs only the
         (CPU-heavy, local) MSA step and stops, and --only-predict resumes from those MSAs to run the
         (GPU-heavy) prediction step and build the database. Genes are sorted so the query FASTA is
@@ -1482,7 +1500,8 @@ class StructureSuperclass(object):
             # so for --only-msa / full runs it lives inside out_dir
             fasta_path = os.path.join(out_dir, 'genes_of_interest.fa')
 
-        clean_genes = self.export_clean_genes_to_fasta(genes_of_interest, fasta_path)
+        clean_sequences = self.export_clean_genes_to_fasta(genes_of_interest, fasta_path)
+        clean_genes = list(clean_sequences.keys())
 
         if self.only_predict:
             # make sure this checkpoint was built from exactly these sequences before predicting
@@ -1502,59 +1521,106 @@ class StructureSuperclass(object):
         # so its fasta_path is ignored by the driver -- run_batch reads the checkpoint's .a3m directory)
         self.colabfold.process(fasta_path, out_dir)
 
-        # parse each gene's output and store it
-        num_with_structure = 0
+        # parse and store each gene's output. Whatever ColabFold predicted is stored even if it did not
+        # finish, so a failed run loses none of the structures it already paid for.
+        genes_predicted = set([])
+        genes_with_wrong_sequence = set([])
+        genes_not_stored = {}
         self.progress.new('Storing ColabFold results', progress_total_items=len(clean_genes))
-        for i, gene in enumerate(clean_genes):
-            self.progress.increment(i + 1)
-            self.progress.update('Processing gene %d ...' % gene)
+        try:
+            for i, gene in enumerate(clean_genes):
+                self.progress.increment(i + 1)
+                self.progress.update('Processing gene %d ...' % gene)
 
-            self.structure_db.genes_queried.add(gene)
-            self.structure_db.register_protein(self.input_source.get_protein_spec(gene))
-
-            structure_info = self.process_colabfold_gene(gene, out_dir)
-            self.store_gene(structure_info)
-
-            if structure_info['has_structure']:
-                num_with_structure += 1
-                self.structure_db.genes_with_structure.add(gene)
-            else:
-                self.structure_db.genes_without_structure.add(gene)
-
-            self.structure_db.persist_proteins()
-        self.progress.end()
-
-        # genes that were skipped for not being 'clean' were still attempted, so record them as queried
-        # but without a structure
-        for gene in genes_of_interest:
-            if gene not in clean_genes:
                 self.structure_db.genes_queried.add(gene)
-                self.structure_db.genes_without_structure.add(gene)
                 self.structure_db.register_protein(self.input_source.get_protein_spec(gene))
-        self.structure_db.persist_proteins()
 
-        if not num_with_structure:
-            raise ConfigError("Well this is really sad. ColabFold did not produce a structure for any of your genes, so "
-                              "there is nothing to do. Please check the ColabFold log file in the output directory to "
-                              "find out what happened. Bye :'(")
+                # output that anvi'o cannot read or store (e.g., a PDB file cut short when colabfold_batch was
+                # killed) costs only its own gene. A gene that fails while being stored has its rows removed,
+                # since store_gene may have written some of them, or removed its earlier structure already
+                storing = False
+                try:
+                    structure_info = self.process_colabfold_gene(gene, out_dir, clean_sequences[gene])
+                    storing = True
+                    self.store_gene(structure_info)
+                except Exception as e:
+                    genes_not_stored[gene] = getattr(e, 'e', None) or str(e) or type(e).__name__
+                    self.structure_db.clear_entries()
+                    if storing:
+                        self.structure_db.remove_gene(gene, remove_from_self=False)
+                        self.structure_db.genes_with_structure.discard(gene)
+                        self.structure_db.genes_without_structure.add(gene)
+                    continue
+
+                if structure_info['has_structure']:
+                    genes_predicted.add(gene)
+                    self.structure_db.genes_with_structure.add(gene)
+                else:
+                    if structure_info.get('wrong_sequence'):
+                        genes_with_wrong_sequence.add(gene)
+                    self.structure_db.genes_without_structure.add(gene)
+
+            # genes that were skipped for not being 'clean' were still attempted, so record them as queried
+            # but without a structure
+            for gene in genes_of_interest:
+                if gene not in clean_sequences:
+                    self.structure_db.genes_queried.add(gene)
+                    self.structure_db.genes_without_structure.add(gene)
+                    self.structure_db.register_protein(self.input_source.get_protein_spec(gene))
+        finally:
+            # the structures stored so far are kept whatever happens, so the proteins table must list them
+            self.structure_db.persist_proteins()
+            self.progress.end()
+
+        self.run.info('Genes sent to ColabFold', len(clean_genes))
+        self.run.info('Genes with a new structure', len(genes_predicted), mc='green' if len(genes_predicted) == len(clean_genes) else 'red')
+
+        # the query FASTA --only-predict regenerated in a temporary directory of its own is no longer needed,
+        # whether or not anvi'o raises below
+        if self.only_predict and not anvio.DEBUG and filesnpaths.is_file_exists(os.path.dirname(fasta_path), dont_raise=True):
+            shutil.rmtree(os.path.dirname(fasta_path), ignore_errors=True)
+
+        genes_missing = [gene for gene in clean_genes if gene not in genes_predicted]
+        if genes_missing:
+            self.report_colabfold_missing_genes(genes_missing, genes_with_wrong_sequence, genes_not_stored, clean_sequences, out_dir)
+
+        colabfold_failed = self.colabfold.batch_exit_code not in [None, 0]
+
+        if colabfold_failed and not genes_missing:
+            # every gene has its structure, so the database is complete whatever happened after the last one
+            self.run.warning("ColabFold's '%s' ended with %s, but only after it predicted every gene, so anvi'o "
+                             "stored them all and your structure database is complete. ColabFold's own log is "
+                             "in '%s' if you want to know what happened." %
+                             (self.colabfold.batch_program, self.colabfold.describe_batch_exit(), os.path.join(out_dir, 'log.txt')))
+
+        if colabfold_failed and genes_missing:
+            self.structure_db.disconnect()
+            raise ConfigError("ColabFold's '%s' stopped before predicting all your genes (%s). Anvi'o stored "
+                              "the %s it did predict in '%s', and the messages above say which genes are "
+                              "missing and how to predict them. ColabFold's own log is in '%s'." %
+                              (self.colabfold.batch_program, self.colabfold.describe_batch_exit(), P('structure', len(genes_predicted)),
+                               self.structure_db_path, os.path.join(out_dir, 'log.txt')))
+
+        if not genes_predicted:
+            self.structure_db.disconnect()
+            raise ConfigError("Well this is really sad. ColabFold did not produce a structure for any of your genes. "
+                              "Please check the ColabFold log file in '%s' to find out what happened. Bye :'(" % out_dir)
 
         # clean up, unless the user is debugging. When no --dump-dir was given, out_dir is a temporary
-        # directory we own, so we remove it. When --dump-dir was given we leave it in place (the user
-        # asked to keep the raw output), but for --only-predict the query FASTA we regenerated lives in
-        # its own temp directory that we should still tidy up.
-        if not anvio.DEBUG:
-            if not self.dump_dir and filesnpaths.is_file_exists(out_dir, dont_raise=True):
-                shutil.rmtree(out_dir, ignore_errors=True)
-            elif self.only_predict and filesnpaths.is_file_exists(os.path.dirname(fasta_path), dont_raise=True):
-                shutil.rmtree(os.path.dirname(fasta_path), ignore_errors=True)
+        # directory we own, so we remove it, unless genes are missing or ColabFold failed, since its logs
+        # explain why. When --dump-dir was given we leave it in place (the user asked to keep the raw output).
+        if not anvio.DEBUG and not self.dump_dir and not genes_missing and not colabfold_failed \
+                and filesnpaths.is_file_exists(out_dir, dont_raise=True):
+            shutil.rmtree(out_dir, ignore_errors=True)
 
         self.structure_db.disconnect()
         self.run.info("Structure database", self.structure_db_path)
 
         # we never delete a --dump-dir ourselves (the user asked to keep the raw output, and for the
         # checkpoint flow they may still want the MSAs), but once the database is built its contents are
-        # no longer needed, so let the user know they can remove it if they like
-        if self.dump_dir:
+        # no longer needed, so let the user know they can remove it if they like (unless genes are
+        # missing or ColabFold failed, as its logs explain why)
+        if self.dump_dir and not genes_missing and not colabfold_failed:
             self.run.info_single("Anvi'o kept the raw ColabFold output%s in '%s'. It is not needed now that the "
                                  "structure database is built, so feel free to delete it if you want the space back "
                                  "(anvi'o will not remove it for you)."
@@ -1563,12 +1629,12 @@ class StructureSuperclass(object):
 
 
     def export_clean_genes_to_fasta(self, genes_of_interest, fasta_path):
-        """Write the amino-acid FASTA of 'clean' genes of interest for ColabFold and return the list of
-        gene caller ids actually written.
+        """Write the amino-acid FASTA of 'clean' genes of interest for ColabFold and return
+        {protein_id: amino_acid_sequence} for the genes actually written, in FASTA order.
 
-        Each FASTA header is a gene caller id, which becomes the ColabFold 'jobname' (and thus the prefix
-        of that gene's output files). This is shared by the full run, --only-msa, and --only-predict, so
-        all three produce an identical FASTA for the same inputs.
+        Each FASTA header is the protein's ColabFold jobname (see colabfold.ColabFold.get_jobname), which
+        becomes the prefix of that protein's output files. This is shared by the full run, --only-msa,
+        and --only-predict, so all three produce an identical FASTA for the same inputs.
         """
 
         self.progress.new('ColabFold')
@@ -1576,7 +1642,7 @@ class StructureSuperclass(object):
         aa_sequences = self.input_source.get_amino_acid_sequences(genes_of_interest)
         self.progress.end()
 
-        clean_genes = []
+        clean_sequences = {}
         with open(fasta_path, 'w') as fasta:
             for gene in genes_of_interest:
                 sequence = aa_sequences[gene]
@@ -1586,14 +1652,14 @@ class StructureSuperclass(object):
                     continue
                 if self.skip_gene_if_not_clean(gene, sequence=sequence):
                     continue
-                fasta.write('>%d\n%s\n' % (gene, sequence))
-                clean_genes.append(gene)
+                fasta.write('>%s\n%s\n' % (self.colabfold.get_jobname(gene), sequence))
+                clean_sequences[gene] = sequence
 
-        if not clean_genes:
+        if not clean_sequences:
             raise ConfigError("None of your genes of interest passed anvi'o's 'clean gene' checks, so there is nothing "
                               "for ColabFold to predict. Bye :'(")
 
-        return clean_genes
+        return clean_sequences
 
 
     def write_colabfold_checkpoint_manifest(self, out_dir, clean_genes, fasta_path):
@@ -1656,32 +1722,311 @@ class StructureSuperclass(object):
             raise ConfigError("The genes and sequences --only-predict is about to work on do not match the ones the MSA "
                               "checkpoint in '%s' was built from. This usually means the genes of interest changed, the "
                               "genes were re-called, or the contigs database was edited between the --only-msa and "
-                              "--only-predict steps. Because ColabFold's MSAs are tied to the exact sequences they were "
-                              "generated from, anvi'o will not predict structures against a mismatched checkpoint. If "
-                              "your input really has changed, re-run --only-msa to regenerate the MSAs." % out_dir)
+                              "--only-predict steps, or that the checkpoint was written by a different version of anvi'o. "
+                              "Because ColabFold's MSAs are tied to the exact sequences they were generated from, anvi'o "
+                              "will not predict structures against a mismatched checkpoint. Please re-run --only-msa "
+                              "(with a new --dump-dir) to regenerate the MSAs." % out_dir)
 
-        # finally, make sure the MSAs are actually present
-        msa_dir = os.path.join(out_dir, 'msas')
-        if not os.path.isdir(msa_dir) or not len(glob.glob(os.path.join(msa_dir, '*.a3m'))):
-            raise ConfigError("The MSA checkpoint in '%s' does not contain any MSA (.a3m) files under a 'msas/' "
-                              "subdirectory. The --only-msa step may not have finished successfully. Please re-run it "
-                              "before --only-predict." % out_dir)
+        # finally, make sure there is exactly one MSA per gene, each built for that gene's sequence
+        self.colabfold.check_msas(os.path.join(out_dir, 'msas'), fasta_path)
 
 
-    def process_colabfold_gene(self, protein_id, out_dir):
-        """Locate and parse a single gene's ColabFold output into a structure_info dict"""
+    def report_colabfold_missing_genes(self, genes_missing, genes_with_wrong_sequence, genes_not_stored, clean_sequences, out_dir):
+        """Tell the user which genes ColabFold did not predict, why when anvi'o can tell, and how to get them.
+
+        The missing genes are split in two. Those that ran out of memory (ColabFold reported its GPU
+        memory was not enough, or colabfold_batch was killed while working on them) would fail the same
+        way on the same machine, so they are set aside, and so are the genes colabfold_batch never got to
+        before it was killed that are at least as long as the gene it was killed on. All the others (shorter
+        genes it never got to, genes it never got to because it stopped for another reason, or genes that
+        failed for another reason) can simply be predicted again. Each
+        group's selection is written to a file next to the structure database, and the
+        anvi-update-structure-database command that predicts it is printed.
+        genes_not_stored is {gene: error} for the genes whose output anvi'o could not read or store.
+        """
+
+        diagnosis = self.colabfold.diagnose_batch_run(out_dir)
+
+        out_of_memory, in_progress, not_reached, msa_failed, features_failed, wrong_sequence, not_stored, unexplained = [], [], [], [], [], [], [], []
+        for gene in genes_missing:
+            jobname = self.colabfold.get_jobname(gene)
+            if gene in genes_not_stored:
+                not_stored.append(gene)
+            elif gene in genes_with_wrong_sequence:
+                wrong_sequence.append(gene)
+            elif jobname in diagnosis['gpu_memory']:
+                out_of_memory.append(gene)
+            elif jobname == diagnosis['in_progress']:
+                in_progress.append(gene)
+            elif jobname in diagnosis['msa_failed']:
+                msa_failed.append(gene)
+            elif jobname in diagnosis['features_failed']:
+                features_failed.append(gene)
+            elif diagnosis['crashed']:
+                not_reached.append(gene)
+            else:
+                unexplained.append(gene)
+
+        # with --rerun-genes, a gene ColabFold did not predict again keeps the structure it had
+        def no_structure(genes):
+            kept = len([gene for gene in genes if gene in self.structure_db.genes_with_structure])
+            verb = 'has' if len(genes) == 1 else 'have'
+            if not kept:
+                return '%s no structure' % verb
+            elif kept == len(genes):
+                return '%s no new structure (%s the structure %s had)' % (verb, 'it kept' if kept == 1 else 'they all kept', 'it' if kept == 1 else 'they')
+            else:
+                return '%s no new structure (%d of them kept the structure they had)' % (verb, kept)
+
+        if diagnosis['crashed']:
+            self.run.warning("ColabFold's '%s' %s before it was done, so %d of the %d genes anvi'o sent to ColabFold "
+                             "%s. Here is what anvi'o could learn about them from ColabFold's log (%s)." %
+                             (self.colabfold.batch_program,
+                              'was killed (most often by the system, for using more memory than it was allowed)' if diagnosis['killed'] else 'stopped with an error',
+                              len(genes_missing), len(clean_sequences), no_structure(genes_missing), os.path.join(out_dir, 'log.txt')),
+                             header="COLABFOLD DID NOT FINISH")
+        else:
+            self.run.warning("%d of the %d genes anvi'o sent to ColabFold %s. Here is what anvi'o could learn about "
+                             "them, from ColabFold's log (%s) and from its output." %
+                             (len(genes_missing), len(clean_sequences), no_structure(genes_missing), os.path.join(out_dir, 'log.txt')),
+                             header="SOME GENES HAVE NO STRUCTURE")
+
+        longest = lambda genes: max([len(clean_sequences[gene]) for gene in genes])
+        if out_of_memory:
+            self.run.info('Not enough GPU memory', '%s (the longest is %d aa)' % (P('gene', len(out_of_memory)), longest(out_of_memory)))
+        if in_progress:
+            self.run.info('Being predicted when ColabFold %s' % ('was killed' if diagnosis['killed'] else 'stopped'),
+                          '%s (%d aa)' % (P('gene', len(in_progress)), longest(in_progress)))
+        if not_reached:
+            self.run.info('Never reached', '%s (the longest is %d aa)' % (P('gene', len(not_reached)), longest(not_reached)))
+        if msa_failed:
+            self.run.info('MSA failed', P('gene', len(msa_failed)))
+        if features_failed:
+            self.run.info('Input features failed', P('gene', len(features_failed)))
+        if wrong_sequence:
+            self.run.info('Structure of another sequence', P('gene', len(wrong_sequence)), mc='red')
+        if not_stored:
+            self.run.info('Output anvi\'o could not store', P('gene', len(not_stored)), mc='red')
+        if unexplained:
+            self.run.info('No reason given by ColabFold', P('gene', len(unexplained)))
+
+        if wrong_sequence:
+            self.run.warning("ColabFold produced structures for %s that do not match their amino acid sequence "
+                             "(e.g., gene %s), so anvi'o did not store them. This should never happen, and the anvi'o "
+                             "developers would love to hear about it." %
+                             (P('gene', len(wrong_sequence)), ', '.join([str(g) for g in wrong_sequence[:5]])), header="WRONG STRUCTURES")
+
+        if not_stored:
+            self.run.warning("Anvi'o could not read or store what ColabFold produced for %s, so %s %s. Here is "
+                             "the error for gene %d: \"%s\"" %
+                             (P('gene', len(not_stored)), 'it' if len(not_stored) == 1 else 'they', no_structure(not_stored),
+                              not_stored[0], genes_not_stored[not_stored[0]]),
+                             header="OUTPUT ANVI'O COULD NOT STORE")
+
+        # the memory a prediction needs grows with the length of the protein, so when colabfold_batch was
+        # killed for its memory, the genes it never got to that are at least as long as the gene it was
+        # killed on would most likely be killed too. ColabFold predicts the shortest queries first by
+        # default, so these are usually all the genes it never got to
+        too_long = []
+        if diagnosis['killed'] and in_progress:
+            too_long = [gene for gene in not_reached if len(clean_sequences[gene]) >= longest(in_progress)]
+
+        set_aside = out_of_memory + (in_progress if diagnosis['killed'] else []) + too_long
+        to_retry = [gene for gene in genes_missing if gene not in set_aside]
+
+        prefix = os.path.splitext(self.structure_db_path)[0]
+        genes_reached_by_retry = set([])
+
+        if to_retry:
+            retry_path = self.get_path_not_taken(prefix + '-COLABFOLD-RETRY', '.txt')
+            genes_reached_by_retry = self.write_colabfold_selection_file(to_retry, retry_path)
+            num_to_rerun = len(genes_reached_by_retry & self.structure_db.genes_with_structure)
+
+            notes = ''
+            if self.input_source.input_type == 'pangenome':
+                # a pangenome is updated by gene cluster, so the update reaches every member of these
+                # clusters, not only the missing ones
+                gene_cluster_of = lambda gene: self.input_source.get_protein_spec(gene)['gene_cluster_id']
+                notes += "A pangenome is updated by gene cluster, so the file lists the gene clusters of these genes. "
+                shared = sorted(set([gene_cluster_of(g) for g in to_retry]) & set([gene_cluster_of(g) for g in set_aside]))
+                if shared:
+                    notes += ("Careful: %s (%s) also %s a gene that ran out of memory, which the command will try again too, "
+                              "and which may run out of memory again. " %
+                              (P('gene cluster', len(shared)), ', '.join(shared[:5]) + (', ...' if len(shared) > 5 else ''),
+                               'has' if len(shared) == 1 else 'have'))
+            if num_to_rerun:
+                notes += ("Since %s this command reaches already %s a structure in the database, the command includes "
+                          "--rerun-genes, which replaces %s. " %
+                          (P('gene', num_to_rerun), 'has' if num_to_rerun == 1 else 'have', 'it' if num_to_rerun == 1 else 'them'))
+
+            self.run.warning("Anvi'o wrote the %s that can be predicted again to '%s'. The command below will predict "
+                             "them and add them to your structure database. %s%s" %
+                             (P('gene', len(to_retry)), retry_path, notes, self.get_colabfold_update_command_notes()),
+                             header="HOW TO PREDICT THE MISSING GENES", lc='green')
+            # written as is, so the command is not wrapped and can be copied as a single line
+            self.run.write(self.get_colabfold_update_command(retry_path, num_to_rerun > 0, '-RETRY') + '\n\n')
+
+        if set_aside:
+            memory_path = self.get_path_not_taken(prefix + '-COLABFOLD-OUT-OF-MEMORY', '.txt')
+            genes_reached = self.write_colabfold_selection_file(set_aside, memory_path)
+            # the command above gives a structure to the genes it reaches, so this one must be able to
+            # predict them again whichever of the two runs first
+            rerun_needed = len(genes_reached & (self.structure_db.genes_with_structure | genes_reached_by_retry)) > 0
+            num_ran_out = len(set_aside) - len(too_long)
+            self.run.warning("%s ran out of memory%s (the longest is %d aa), so %s would %s on the same machine%s. "
+                             "Predicting a protein takes memory that grows with the square of its length, and ColabFold "
+                             "uses the main memory of the machine once the GPU memory is full. Anvi'o wrote %s to '%s'. "
+                             "To try again on a machine with more memory, run the command below there%s. %s" %
+                             (P('gene', num_ran_out),
+                              (", and ColabFold never got to %s that %s at least as long as the gene it was killed on" %
+                               (P('more gene', len(too_long)), 'is' if len(too_long) == 1 else 'are')) if too_long else '',
+                              longest(set_aside), 'it' if len(set_aside) == 1 else 'they',
+                              'most likely fail' if too_long else 'fail again',
+                              (" and anvi'o left %s out of the command above" % ('it' if len(set_aside) == 1 else 'them')) if to_retry else '',
+                              'it' if len(set_aside) == 1 else 'them', memory_path,
+                              ' (it includes --rerun-genes, since it reaches genes that have a structure or that the command above will predict)' if rerun_needed else '',
+                              # the notes are only given once, with the first command
+                              ('What anvi\'o said about the command above applies to this one too.' if self.get_colabfold_update_command_notes() else '')
+                               if to_retry else self.get_colabfold_update_command_notes()),
+                             header="GENES THAT RAN OUT OF MEMORY")
+            self.run.write(self.get_colabfold_update_command(memory_path, rerun_needed, '-OUT-OF-MEMORY') + '\n\n')
+
+
+    @staticmethod
+    def get_path_not_taken(stem, extension=''):
+        """Return stem + extension, or stem-2 + extension, stem-3 + extension, ... if it exists.
+
+        Files and directories that report on a ColabFold run get a path of their own, so they do not replace
+        those of an earlier run, which may list other genes or be the input of this run.
+        """
+
+        path = stem + extension
+        suffix = 2
+        while os.path.exists(path):
+            path = '%s-%d%s' % (stem, suffix, extension)
+            suffix += 1
+
+        return path
+
+
+    def write_colabfold_selection_file(self, genes, output_path):
+        """Write the selection that makes anvi-update-structure-database predict `genes` into output_path.
+
+        For a contigs database this is one gene caller id per line (--genes-of-interest). A pangenome is
+        updated by gene cluster (--gene-clusters-of-interest), so it is the gene clusters of these genes.
+        Returns the genes the update would reach: `genes`, and, when every member of a gene cluster is
+        modelled, the other members of these gene clusters. The update refuses to predict those that already
+        have a structure without --rerun-genes, such as genes that kept their structure from an earlier run
+        when a --rerun-genes update failed to predict them again.
+        """
+
+        genes_reached = set(genes)
+
+        if self.input_source.input_type == 'pangenome':
+            gene_clusters = sorted(set([self.input_source.get_protein_spec(gene)['gene_cluster_id'] for gene in genes]))
+            selection = gene_clusters
+
+            if not self.input_source.select_representative:
+                proteins = self.structure_db.get_proteins_dataframe()
+                genes_reached |= set(proteins.loc[proteins['gene_cluster_id'].isin(gene_clusters), 'protein_id'].astype(int))
+        else:
+            selection = [str(gene) for gene in sorted(genes)]
+
+        with open(output_path, 'w') as output:
+            output.write('\n'.join(selection) + '\n')
+
+        return genes_reached
+
+
+    # stands for the path to the ColabFold database in the commands anvi'o prints, when it does not know it. It has
+    # no characters the shell would act on, so a command pasted without replacing it fails with a missing path
+    colabfold_db_placeholder = 'PATH/TO/COLABFOLD_DB'
+
+    def get_colabfold_update_command(self, selection_path, rerun_needed, dump_dir_suffix):
+        """Return the anvi-update-structure-database command that predicts the selection in selection_path.
+
+        dump_dir_suffix is added to the --dump-dir of this run, so commands printed together each get their own.
+        """
+
+        A = lambda x: self.args.__dict__.get(x)
+
+        cmd = ['anvi-update-structure-database', '-s', self.structure_db_path]
+
+        if self.input_source.input_type == 'pangenome':
+            cmd += ['--pan-db', self.pan_db_path, '--genomes-storage', self.input_source.genomes_storage_path]
+            if self.input_source.select_representative:
+                cmd += ['--select-representative']
+            cmd += ['--gene-clusters-of-interest', selection_path]
+        else:
+            cmd += ['--contigs-db', self.contigs_db_path, '--genes-of-interest', selection_path]
+
+        if A('colabfold_conda_env'):
+            cmd += ['--colabfold-conda-env', A('colabfold_conda_env')]
+
+        # the MSA source is fixed by the database; a local database path is machine-specific and is only
+        # known here if it was given to this run (--only-predict does not need one)
+        if self.colabfold_params['colabfold_msa_source'] == 'local':
+            cmd += ['--colabfold-db', A('colabfold_db') or self.colabfold_db_placeholder]
+        else:
+            cmd += ['--colabfold-msa-server']
+
+        if self.num_threads:
+            cmd += ['--num-threads', str(self.num_threads)]
+
+        if self.dump_dir:
+            # the update writes fresh ColabFold output, so it needs a --dump-dir that does not exist yet
+            cmd += ['--dump-dir', self.get_path_not_taken(self.dump_dir.rstrip('/') + dump_dir_suffix)]
+
+        if rerun_needed:
+            cmd += ['--rerun-genes']
+
+        return ' '.join([shlex.quote(str(x)) for x in cmd])
+
+
+    def get_colabfold_update_command_notes(self):
+        """Return what the user needs to know to run the commands of get_colabfold_update_command, if anything"""
+
+        notes = ''
+
+        if self.only_predict:
+            notes += ("This run predicted structures from the MSAs of an earlier --only-msa run. Run the command as it is "
+                      "to make the MSAs and predict structures in one go, or, to split the two steps the same way, run it "
+                      "first with --only-msa, then again with --only-predict. ")
+
+        if self.colabfold_params['colabfold_msa_source'] == 'local' and not self.args.__dict__.get('colabfold_db'):
+            notes += ("Replace %s with the path to your ColabFold database, which this run did not need and so does not "
+                      "know. " % self.colabfold_db_placeholder)
+
+        return notes.strip()
+
+
+    def process_colabfold_gene(self, protein_id, out_dir, sequence):
+        """Locate and parse a single gene's ColabFold output into a structure_info dict.
+
+        The structure is only accepted if its residues spell `sequence`, the gene's amino acid sequence;
+        otherwise `wrong_sequence` is set and the gene is treated as having no structure. A structure
+        without its scores file raises, since ColabFold writes both for every query it finishes. Missing
+        genes are reported together after all genes are processed (see report_colabfold_missing_genes).
+        """
 
         structure_info = {
             'protein_id': protein_id,
             'has_structure': False,
         }
 
-        pdb_path, scores_path = self.colabfold.get_output_paths(out_dir, str(protein_id))
+        pdb_path, scores_path = self.colabfold.get_output_paths(out_dir, self.colabfold.get_jobname(protein_id))
 
         if not pdb_path:
-            self.run.warning("ColabFold did not produce a structure for gene ID %d. Anvi'o will move on to the next "
-                             "gene." % protein_id)
             return structure_info
+
+        # the case is ignored, as when the MSAs are checked (see colabfold.ColabFold.check_msas)
+        if Structure(pdb_path).get_sequence().upper() != sequence.upper():
+            structure_info['wrong_sequence'] = True
+            return structure_info
+
+        if not scores_path:
+            raise ConfigError("ColabFold wrote a structure for this gene, but not its scores file. This happens when "
+                              "colabfold_batch stops while it is saving the results of a gene.")
 
         # parse the scores JSON once here and pass the dict to both consumers below
         scores = self.read_colabfold_scores(scores_path)
@@ -1742,10 +2087,7 @@ class StructureSuperclass(object):
 
 
     def read_colabfold_scores(self, scores_path):
-        """Load a ColabFold scores JSON file, or return None if it is missing"""
-
-        if not scores_path or not filesnpaths.is_file_exists(scores_path, dont_raise=True):
-            return None
+        """Load a ColabFold scores JSON file"""
 
         with open(scores_path) as f:
             return json.load(f)
@@ -1857,7 +2199,7 @@ class StructureSuperclass(object):
         self.progress.end(timing_filepath='anvio.debug.timing.txt' if anvio.DEBUG else None)
 
         if not num_with_structure:
-            raise ConfigError("Well this is really sad. No structures were modelled, so there is nothing to do. Bye :'(")
+            self.warn_no_structures_modelled()
 
         self.structure_db.disconnect()
 
@@ -1914,11 +2256,18 @@ class StructureSuperclass(object):
         self.progress.end(timing_filepath='anvio.debug.timing.txt' if anvio.DEBUG else None)
 
         if not num_with_structure:
-            raise ConfigError("Well this is really sad. No structures were modelled, so there is nothing to do. Bye :'(")
+            self.warn_no_structures_modelled()
 
         self.structure_db.disconnect()
 
         self.run.info("Structure database", self.structure_db_path)
+
+
+    def warn_no_structures_modelled(self):
+        """A structure database without any structure is a valid outcome, so we only let the user know."""
+        self.run.warning("None of your genes of interest got a structure. Anvi'o will still finish the structure "
+                         "database, which records the genes it tried.",
+                         header="NO STRUCTURES")
 
 
     def msg(self):

@@ -12,6 +12,7 @@ import anvio.filesnpaths as filesnpaths
 
 from anvio.errors import ConfigError
 from anvio.workflows import WorkflowSuperClass
+from anvio.workflows.structure import StructureModule
 
 
 __copyright__ = "Copyleft 2015-2024, The Anvi'o Project (http://anvio.org/)"
@@ -22,7 +23,7 @@ __maintainer__ = "Alon Shaiber"
 __email__ = "alon.shaiber@gmail.com"
 
 
-class ContigsDBWorkflow(WorkflowSuperClass):
+class ContigsDBWorkflow(StructureModule, WorkflowSuperClass):
     def __init__(self, args=None, run=terminal.Run(), progress=terminal.Progress()):
         self.init_workflow_super_class(args, workflow_name='contigs')
 
@@ -42,10 +43,14 @@ class ContigsDBWorkflow(WorkflowSuperClass):
                            'anvi_import_taxonomy_for_genes', 'anvi_run_scg_taxonomy', 'anvi_run_trna_scan', 'anvi_run_hmms', 'anvi_run_ncbi_cogs',
                            'annotate_contigs_database', 'anvi_get_sequences_for_gene_calls', 'emapper',
                            'anvi_script_run_eggnog_mapper', 'reformat_external_gene_calls_table',
-                           'reformat_external_functions', 'import_external_functions', 'anvi_run_pfams', 'anvi_run_kegg_kofams'])
+                           'reformat_external_functions', 'import_external_functions', 'anvi_run_pfams', 'anvi_run_kegg_kofams',
+                           'anvi_run_amrfinder'])
+
+        StructureModule.__init__(self)
 
         self.dirs_dict.update({"FASTA_DIR": "01_FASTA",
-                               "CONTIGS_DIR": "02_CONTIGS"})
+                               "CONTIGS_DIR": "02_CONTIGS",
+                               "STRUCTURE_DIR": "03_STRUCTURE"})
 
 
 
@@ -65,6 +70,8 @@ class ContigsDBWorkflow(WorkflowSuperClass):
             self.sanity_check_for_fasta_txt()
 
         self.sanity_check_contigs_project_name()
+
+        self.init_structure()
 
         # check and warn user regarding risky change of parameters with wildcards as default values
         self.warn_user_regarding_param_with_wildcard_default_value('anvi_run_ncbi_cogs', '--temporary-dir-path', '{group}')
@@ -103,6 +110,16 @@ class ContigsDBWorkflow(WorkflowSuperClass):
 
         if self.get_param_value_from_config(["anvi_run_ncbi_cogs", "run"]) == True:
             optional_targets.append(os.path.join(self.dirs_dict["CONTIGS_DIR"], "{group}-steps", "anvi_run_ncbi_cogs.done"))
+
+        if self.get_param_value_from_config(["anvi_run_amrfinder", "run"]) == True:
+            full_amrfinder_report = self.get_param_value_from_config(["anvi_run_amrfinder", "--full-amrfinder-report"])
+            if full_amrfinder_report and '{group}' not in full_amrfinder_report:
+                raise ConfigError(f"The path you set for `--full-amrfinder-report` in the rule `anvi_run_amrfinder` "
+                                  f"('{full_amrfinder_report}') does not include the wildcard `{{group}}`, which means "
+                                  f"every contigs database in your workflow would write its report to the same file. "
+                                  f"Please include `{{group}}` in that path (e.g., `{{group}}-AMRFINDER-REPORT.txt`) "
+                                  f"so each one gets its own report.")
+            optional_targets.append(os.path.join(self.dirs_dict["CONTIGS_DIR"], "{group}-steps", "anvi_run_amrfinder.done"))
 
         run_anvi_run_kofams = self.get_param_value_from_config(["anvi_run_kegg_kofams", "run"]) == True
         if run_anvi_run_kofams:

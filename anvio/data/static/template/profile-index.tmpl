@@ -203,6 +203,9 @@
                                             <th class="text-center">Compl.</th>
                                             <th class="text-center">Red.</th>
                                             <th class="text-center">SCG Domain</th>
+                                            {% if meta|lookup:"identity_histograms_available" %}
+                                            <th class="text-center" data-defaultsort='disabled'>Read identity</th>
+                                            {% endif %}
                                         </tr>
                                     </thead>
                                     <tbody>
@@ -229,6 +232,14 @@
                                             {% else %}
                                             <td class="text-center" style="vertical-align: middle;">N\A</td>
                                             <td class="text-center" style="vertical-align: middle;">N\A</td>
+                                            <td class="text-center" style="vertical-align: middle;">N\A</td>
+                                            {% endif %}
+                                            {% if meta|lookup:"identity_histograms_available" %}
+                                            {% if collection|lookup:bin|lookup:"identity_histograms" %}
+                                            <td class="text-center" style="vertical-align: middle;"><button type="button" class="btn btn-outline-secondary btn-sm" data-toggle="modal" data-target="#modIdentityHistograms_{{bin}}"><i class="bi bi-bar-chart"></i> Histograms</button></td>
+                                            {% else %}
+                                            <td class="text-center" style="vertical-align: middle;">N\A</td>
+                                            {% endif %}
                                             {% endif %}
                                         </tr>
                                         {% endfor %}
@@ -355,6 +366,68 @@
           </table>
             <p class="section-paragraph"></p>
           <p style="color: #AAAAAA; padding: 10px;">See the documentation for more information on single-copy gene data.
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-outline-danger" data-dismiss="modal">Close</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    {% endif %}
+
+    <!-- READ IDENTITY HISTOGRAMS FOR GROUP -->
+    {% if collection|lookup:bin|lookup:"identity_histograms" %}
+    <div class="modal fade" id="modIdentityHistograms_{{bin}}" role="dialog" aria-labelledby="modIdentityHistograms" aria-hidden="true">
+      <div class="modal-dialog" style="min-width: min-content;">
+        <div class="modal-content">
+          <div class="modal-header">
+            <h4 class="modal-title">Read identity histograms for "{{ bin|humanize }}"</h4>
+            <button type="button" class="close" data-dismiss="modal" aria-label="Close"><span aria-hidden="true">&times;</span></button>
+          </div>
+          <div class="modal-body">
+            <p style="color: #555555; max-width: 600px;">The percent identity of reads mapped to the contigs of this bin in each sample as a smoothed histogram. The dashed line marks the peak, which is reported in the <code>read_identity_peak</code> and <code>fraction_of_reads_near_peak</code> columns of the <a href="{{ files|lookup:"discov_bins" }}">discov output</a>. The rightmost gray bar indicates the number of reads below the first bin (if any), and the red background indicates reads with at least 95% identity. Hover over the histograms to see the number of reads in each bin.</p>
+            {% for plot in collection|lookup:bin|lookup:"identity_histograms" %}
+            <div style="margin-top: 15px;">
+              <div><b>{{ plot.sample_name }}</b> <span style="color: #888888;">(n={{ plot.num_reads }}{% if plot.peak %}; peak: {{ plot.peak.identity }}%; fraction of reads near peak: {{ plot.peak.fraction }}{% endif %})</span></div>
+              <div style="color: #555555; max-width: 466px; font-size: 0.9em; margin: 4px 0px;">{{ plot.discov_label|safe }}</div>
+              <svg width="{{ plot.width }}" height="{{ plot.height }}" style="font-family: sans-serif;">
+                <g transform="translate({{ plot.margin_left }},{{ plot.margin_top }})">
+                  <rect x="0" y="0" width="{{ plot.panel_width }}" height="{{ plot.bars_height }}" fill="#000000" fill-opacity="0.03"></rect>
+                  {% if plot.species_cutoff %}
+                  <rect x="0" y="0" width="{{ plot.species_cutoff.width }}" height="{{ plot.bars_height }}" fill="#FF0000" fill-opacity="0.08"><title>{{ plot.species_cutoff.label }}</title></rect>
+                  {% endif %}
+                  {% if plot.has_reads %}
+                    {% if plot.min_percent_identity_cutoff %}
+                    <rect x="{{ plot.min_percent_identity_cutoff.x }}" y="0" width="{{ plot.min_percent_identity_cutoff.width }}" height="{{ plot.bars_height }}" fill="#999999" fill-opacity="0.25"><title>{{ plot.min_percent_identity_cutoff.label }}</title></rect>
+                    <line x1="{{ plot.min_percent_identity_cutoff.x }}" x2="{{ plot.min_percent_identity_cutoff.x }}" y1="0" y2="{{ plot.bars_height }}" stroke="#666666" stroke-dasharray="2,2"></line>
+                    {% endif %}
+                    <path d="{{ plot.area_path }}" fill="{{ plot.color }}" fill-opacity="0.5"></path>
+                    <path d="{{ plot.line_path }}" fill="none" stroke="{{ plot.color }}" stroke-width="1.2"></path>
+                    {% if plot.peak %}
+                    <line x1="{{ plot.peak.x }}" x2="{{ plot.peak.x }}" y1="0" y2="{{ plot.bars_height }}" stroke="#333333" stroke-width="1" stroke-dasharray="4,3"><title>Peak: {{ plot.peak.identity }}% (fraction of reads near peak: {{ plot.peak.fraction }})</title></line>
+                    {% endif %}
+                    <rect x="{{ plot.below_min_bar.x }}" y="{{ plot.below_min_bar.y }}" width="{{ plot.below_min_bar.width }}" height="{{ plot.below_min_bar.height }}" fill="#888888" fill-opacity="0.6"><title>{{ plot.below_min_bar.label }}</title></rect>
+                    {% for bar in plot.bin_bars %}
+                    <rect x="{{ bar.x }}" y="0" width="{{ bar.width }}" height="{{ plot.bars_height }}" fill="{{ plot.color }}" fill-opacity="0"><title>{{ bar.label }}</title></rect>
+                    {% endfor %}
+                    <line x1="{{ plot.panel_width }}" x2="{{ plot.panel_width }}" y1="0" y2="{{ plot.bars_height }}" stroke="#000000" stroke-width="0.5"></line>
+                    {% for tick in plot.y_ticks %}
+                    <line x1="{{ plot.panel_width }}" x2="{{ plot.panel_width|add:"4" }}" y1="{{ tick.y }}" y2="{{ tick.y }}" stroke="#000000" stroke-width="0.5"></line>
+                    <text x="{{ plot.panel_width|add:"6" }}" y="{{ tick.y }}" dominant-baseline="middle" font-size="10px" fill="#333333">{{ tick.label }}</text>
+                    {% endfor %}
+                  {% else %}
+                    <text x="{{ plot.center_x }}" y="{{ plot.center_y }}" dominant-baseline="middle" text-anchor="middle" font-size="11px" fill="#999999">no reads</text>
+                  {% endif %}
+                  <line x1="0" x2="{{ plot.panel_width }}" y1="{{ plot.bars_height }}" y2="{{ plot.bars_height }}" stroke="#000000" stroke-width="0.5"></line>
+                  {% for tick in plot.x_ticks %}
+                  <line x1="{{ tick.x }}" x2="{{ tick.x }}" y1="{{ plot.bars_height }}" y2="{{ plot.bars_height|add:"3" }}" stroke="#000000" stroke-width="0.5"></line>
+                  <text x="{{ tick.x }}" y="{{ plot.bars_height|add:"14" }}" text-anchor="middle" font-size="10px" fill="#333333">{{ tick.label }}</text>
+                  {% endfor %}
+                </g>
+              </svg>
+            </div>
+            {% endfor %}
+            <p style="color: #AAAAAA; padding: 10px 0px;">Percent identity of reads (x-axis, decreasing from left to right) and the percentage of reads (y-axis).</p>
           </div>
           <div class="modal-footer">
             <button type="button" class="btn btn-outline-danger" data-dismiss="modal">Close</button>

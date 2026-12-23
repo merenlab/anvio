@@ -214,6 +214,7 @@ class WorkflowSuperClass:
             'TRNASeqWorkflow': 'trnaseq',
             'EcoPhyloWorkflow': 'ecophylo',
             'SRADownloadWorkflow': 'sra_download',
+            'StructureModule': 'structure',
         }
 
         merged = {'general_params': {}, 'rules': {}}
@@ -404,7 +405,15 @@ class WorkflowSuperClass:
         workflow_manifest_path = None
         original_manifest_env_var = os.environ.get('ANVIO_WORKFLOW_MANIFEST_PATH')
         workflow_name = getattr(self.args, 'workflow', self.name)
-        if not self.list_dependencies:
+        params_hiding_finished_jobs = [param for param in self.additional_params or []
+                                       if param in ('--quiet', '-q', '--immediate-submit', '--is')]
+        if not self.list_dependencies and params_hiding_finished_jobs:
+            found_params = ', '.join(f"`{param}`" for param in params_hiding_finished_jobs)
+            self.run.warning(f"anvi'o found {found_params} among your `--additional-params`. "
+                             "Snakemake does not report finished jobs when it is quiet or submits "
+                             "all jobs at once, so anvi'o will not write a workflow manifest for "
+                             "this run.")
+        elif not self.list_dependencies:
             from anvio.workflows.scripts.manifest import initialize_manifest
 
             workflow_manifest_path = os.path.join(self.dirs_dict["LOGS_DIR"], f"{workflow_name}-workflow-manifest.tsv")
@@ -454,15 +463,26 @@ class WorkflowSuperClass:
                 # also pass the same budget as `--resources nodes=N` to cap the total number of threads
                 # in flight across dispatched jobs too. We skip this if the user set `--resources`
                 # themselves via `--additional-params`, in which case their value takes precedence.
+                # We also skip it with `--immediate-submit` (`--is`), since snakemake then never
+                # frees resources and would wait forever once the submitted jobs used up the budget.
                 user_set_resources = self.additional_params and '--resources' in self.additional_params
-                if not user_set_resources:
+                immediate_submit = any(param in ('--immediate-submit', '--is')
+                                       for param in self.additional_params or [])
+                if not user_set_resources and not immediate_submit:
                     sys.argv.extend(['--resources', f'nodes={max_num_cpus_requested_by_the_workflow}'])
                     self.run.info('Total thread budget (--cores & --resources nodes)', max_num_cpus_requested_by_the_workflow)
-                else:
+                elif user_set_resources:
                     self.run.warning("anvi'o found a `--resources` parameter in your `--additional-params`, so it did "
                                      "NOT auto-set the `nodes` resource from your config's `max_threads`. Your "
                                      "`--resources` value takes precedence, and you are responsible for making sure "
                                      "it includes a sensible `nodes` budget if you are submitting jobs to a cluster.")
+                else:
+                    self.run.warning("anvi'o found `--immediate-submit` or `--is` among your "
+                                     "`--additional-params`, so it set no `nodes` budget from your "
+                                     "config's `max_threads`. Snakemake never frees resources when "
+                                     "it submits all jobs at once, and would wait forever once the "
+                                     "submitted jobs used up the budget. For the same reason, `-j` "
+                                     "must be at least the number of jobs.")
             else:
                 sys.argv.extend(['-p'])
             try:
@@ -509,8 +529,29 @@ class WorkflowSuperClass:
             args.extend(['--dag'])
 
         log_file_path = filesnpaths.get_temp_file_path()
-        u.run_command(args, log_file_path)
+        exit_code = u.run_command(args, log_file_path)
         self.progress.end()
+
+        # Whether a failed dry run is an error depends on what the user asked for.
+        # With --dry-run or --save-workflow-graph, nothing runs after this dry run, so its result is
+        # the answer the user gets. If snakemake failed here and an error were NOT raised, anvi'o
+        # would exit with status 0 and report success for a workflow that cannot run.
+        # In every other case, go() starts snakemake again right after this function, and that run
+        # prints its own errors and exits with a non-zero status, so raising here adds nothing. It
+        # would also be wrong: unlike this dry run, that run includes the user's
+        # --additional-params, and those can make it succeed where this dry run fails. For example,
+        # after a workflow is interrupted, snakemake marks its unfinished output files as
+        # incomplete. This dry run then fails on those files, while the next run with
+        # '--additional-params --rerun-incomplete' recreates them and continues.
+        if exit_code and self.dry_run_only:
+            with open(log_file_path) as log_file:
+                # skip the date and command lines that `run_command` writes first
+                snakemake_lines = log_file.readlines()[2:]
+            snakemake_output = ' '.join(''.join(snakemake_lines).split())
+
+            raise ConfigError(f"Snakemake could not complete a dry run of this workflow. It said "
+                              f"\"{snakemake_output}\". The same text, with its line breaks, is in "
+                              f"'{log_file_path}'.")
 
         # here we're getting the graph info from the log file like a dirty hacker
         # we are (it still may be better to do it elsewhere more appropriate .. so
@@ -935,7 +976,7 @@ class WorkflowSuperClass:
                 if not filesnpaths.is_file_exists(external_genomes_file, dont_raise=True):
                     run.warning('There is no file %s. No worries, one will be created for you.' % external_genomes_file)
                 else:
-                    filesnpaths.is_file_tab_delimited
+                    filesnpaths.is_file_tab_delimited(external_genomes_file)
 
                 d['external_genomes_file'] = external_genomes_file
 

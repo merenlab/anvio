@@ -1,0 +1,2 @@
+gene	accession	hmmsource
+Amt	PF00909.27	Amt

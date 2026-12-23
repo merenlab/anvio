@@ -12,6 +12,7 @@ __copyright__ = "Copyleft 2015-2024, The Anvi'o Project (http://anvio.org/)"
 __license__ = "GPL 3.0"
 __version__ = anvio.__version__
 __authors__ = ['ivagljiva', 'semiller10']
+__resources__ = [("A publication that validates the bitscore relaxation heuristic (Kananen & Veseli et al 2025)", "https://doi.org/10.1093/bioadv/vbaf039"),]
 __requires__ = ["contigs-db", "kegg-data",]
 __provides__ = ["kegg-functions", "functions"]
 __description__ = "Run KOfam HMMs on an anvi'o contigs database"

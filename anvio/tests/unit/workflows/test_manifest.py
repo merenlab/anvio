@@ -250,6 +250,29 @@ class SnakemakeLogHandlerTestCase(unittest.TestCase):
         self.assertEqual(rows[1], 'failed\tanvi_merge\tG01\t\t00_LOGS/metagenomics/anvi_merge/G01.log\t.snakemake/log/2026-01-21T005403.112748.snakemake.log')
 
 
+    def test_handler_records_unfinished_jobs_as_failed_when_run_ends(self):
+        self.log_handler.log_handler({'level': 'job_info',
+                                      'jobid': 3,
+                                      'name': 'anvi_profile',
+                                      'wildcards': {'group': 'G01', 'readset': 'S01'},
+                                      'log': ['00_LOGS/metagenomics/anvi_profile/G01-S01.log']})
+        self.log_handler.log_handler({'level': 'job_info',
+                                      'jobid': 4,
+                                      'name': 'anvi_profile',
+                                      'wildcards': {'group': 'G01', 'readset': 'S02'},
+                                      'log': ['00_LOGS/metagenomics/anvi_profile/G01-S02.log']})
+        self.log_handler.log_handler({'level': 'job_finished',
+                                      'jobid': 3})
+        self.log_handler.log_handler({'level': 'info',
+                                      'msg': 'Complete log: .snakemake/log/2026-01-21T005403.112748.snakemake.log'})
+
+        with open(self.manifest_path) as manifest_file:
+            rows = manifest_file.read().splitlines()
+
+        self.assertEqual(rows[1:], ['succeeded\tanvi_profile\tG01\tS01\t00_LOGS/metagenomics/anvi_profile/G01-S01.log\t.snakemake/log/2026-01-21T005403.112748.snakemake.log',
+                                    'failed\tanvi_profile\tG01\tS02\t00_LOGS/metagenomics/anvi_profile/G01-S02.log\t.snakemake/log/2026-01-21T005403.112748.snakemake.log'])
+
+
     def test_handler_records_representative_jobs_for_each_runnable_workflow(self):
         for jobid, workflow_case in enumerate(WORKFLOW_MANIFEST_CASES, start=100):
             workflow = workflow_case['workflow']

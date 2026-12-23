@@ -1,0 +1,5 @@
+gene_callers_id	contig	start	stop	direction	partial	call_type	source	version
+0	G_SCM1_SCM1_L16_1	400	910	r	0	1	mock_gene_calls	v1
+1	G_SCM1_SCM1_Amt_1	400	1708	f	0	1	mock_gene_calls	v1
+2	G_SCM1_SCM1_Amt_2	400	1966	r	0	1	mock_gene_calls	v1
+3	G_SCM1_SCM1_decoy_1	400	1567	r	0	1	mock_gene_calls	v1

@@ -75,7 +75,9 @@ dependencies = [
     "pulp==2.7.0",
     "biopython",
     "reportlab",
+    "rl_accel",
     "pymupdf",
+    "pillow",
     "tomli==2.2.1",
     "pyyaml"
 ]
@@ -169,6 +171,7 @@ Contact = "https://anvio.org/people"
 "anvi-get-codon-usage-bias"                         = "anvio.cli.get_codon_usage_bias:main"
 "anvi-get-metabolic-model-file"                     = "anvio.cli.get_metabolic_model_file:main"
 "anvi-get-pn-ps-ratio"                              = "anvio.cli.get_pn_ps_ratio:main"
+"anvi-get-sequences-for-function-hits"              = "anvio.cli.get_sequences_for_function_hits:main"
 "anvi-get-sequences-for-gene-calls"                 = "anvio.cli.get_sequences_for_gene_calls:main"
 "anvi-get-sequences-for-gene-clusters"              = "anvio.cli.get_sequences_for_gene_clusters:main"
 "anvi-get-sequences-for-hmm-hits"                   = "anvio.cli.get_sequences_for_hmm_hits:main"
@@ -213,6 +216,7 @@ Contact = "https://anvio.org/people"
 "anvi-report-circularity"                           = "anvio.cli.report_circularity:main"
 "anvi-report-inversions"                            = "anvio.cli.report_inversions:main"
 "anvi-report-linkmers"                              = "anvio.cli.report_linkmers:main"
+"anvi-run-amrfinder"                                = "anvio.cli.run_amrfinder:main"
 "anvi-run-cazymes"                                  = "anvio.cli.run_cazymes:main"
 "anvi-run-hmms"                                     = "anvio.cli.run_hmms:main"
 "anvi-run-interacdome"                              = "anvio.cli.run_interacdome:main"
@@ -220,6 +224,7 @@ Contact = "https://anvio.org/people"
 "anvi-run-globdb-functions"                         = "anvio.cli.run_globdb_functions:main"
 "anvi-run-ncbi-cogs"                                = "anvio.cli.run_ncbi_cogs:main"
 "anvi-run-pfams"                                    = "anvio.cli.run_pfams:main"
+"anvi-run-antismash"                                = "anvio.cli.run_antismash:main"
 "anvi-run-scg-taxonomy"                             = "anvio.cli.run_scg_taxonomy:main"
 "anvi-run-trna-taxonomy"                            = "anvio.cli.run_trna_taxonomy:main"
 "anvi-run-workflow"                                 = "anvio.cli.run_workflow:main"
@@ -229,6 +234,7 @@ Contact = "https://anvio.org/people"
 "anvi-search-primers"                               = "anvio.cli.search_primers:main"
 "anvi-search-sequence-motifs"                       = "anvio.cli.search_sequence_motifs:main"
 "anvi-self-test"                                    = "anvio.cli.self_test:main"
+"anvi-setup-amrfinder"                              = "anvio.cli.setup_amrfinder:main"
 "anvi-setup-cazymes"                                = "anvio.cli.setup_cazymes:main"
 "anvi-setup-interacdome"                            = "anvio.cli.setup_interacdome:main"
 "anvi-setup-kegg-data"                              = "anvio.cli.setup_kegg_data:main"
@@ -264,6 +270,7 @@ Contact = "https://anvio.org/people"
 "anvi-script-fix-homopolymer-indels"                     = "anvio.cli.fix_homopolymer_indels:main"
 "anvi-script-gen-CPR-classifier"                         = "anvio.cli.gen_CPR_classifier:main"
 "anvi-script-gen-defense-finder-models-to-hmm-directory" = "anvio.cli.gen_defense_finder_models_to_hmm_directory:main"
+"anvi-script-gen-antismash-matrix"                       = "anvio.cli.gen_antismash_matrix:main"
 "anvi-script-gen-distribution-of-genes-in-a-bin"         = "anvio.cli.gen_distribution_of_genes_in_a_bin:main"
 "anvi-script-gen-function-matrix-across-genomes"         = "anvio.cli.gen_function_matrix_across_genomes:main"
 "anvi-script-gen-functions-per-group-stats-output"       = "anvio.cli.gen_functions_per_group_stats_output:main"
@@ -271,7 +278,6 @@ Contact = "https://anvio.org/people"
 "anvi-script-gen-help-pages"                             = "anvio.cli.gen_help_pages:main"
 "anvi-script-gen-hmm-hits-matrix-across-genomes"         = "anvio.cli.gen_hmm_hits_matrix_across_genomes:main"
 "anvi-script-gen-programs-network"                       = "anvio.cli.gen_programs_network:main"
-"anvi-script-gen-programs-vignette"                      = "anvio.cli.gen_programs_vignette:main"
 "anvi-script-gen-pseudo-paired-reads-from-fastq"         = "anvio.cli.gen_pseudo_paired_reads_from_fastq:main"
 "anvi-script-gen-scg-domain-classifier"                  = "anvio.cli.gen_scg_domain_classifier:main"
 "anvi-script-gen-reads"                                  = "anvio.cli.gen_reads:main"
@@ -317,6 +323,7 @@ script-files = [
 anvio = [
     "cli/**/*",
     "data/**/*",
+    "data/interactive/.npmrc",
     "docs/**/*",
     "drivers/**/*",
     "migrations/**/*",

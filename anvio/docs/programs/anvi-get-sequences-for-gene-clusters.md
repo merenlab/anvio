@@ -30,7 +30,7 @@ anvi-get-sequences-for-gene-clusters -g %(genomes-storage-db)s \
                                      -o %(genes-fasta)s
 {{ codestop }}
 
-Anvi'o picks the representative using a medoid-based strategy: it discards length outliers, prefers complete (non-partial) gene calls, and selects the sequence that is most similar to the others in the gene cluster. The resulting %(fasta)s uses the gene cluster names as deflines and contains no gap characters.
+Anvi'o picks the representative using a medoid-based strategy: it discards length outliers, prefers complete (non-partial) gene calls, and selects the sequence that is most similar to the others in the gene cluster. Anvi'o also prefers a gene with a 'clean' amino acid sequence: if the most representative sequence contains an ambiguous residue such as X, anvi'o picks the next best clean one instead. If no sequence in a gene cluster is clean, anvi'o still reports the best one and lists these gene clusters in a warning, since such sequences may not suit every downstream analysis (structure prediction with %(anvi-gen-structure-database)s, for instance, skips them). The resulting %(fasta)s uses the gene cluster names as deflines and contains no gap characters.
 
 This flag requires a pangenome for which gene alignments were computed (i.e., **not** created with `--skip-alignments`), and it cannot be combined with `--concatenate-gene-clusters` or `--report-DNA-sequences`. It honors all the same selection and filtering options described below, as well as `--split-output-per-gene-cluster`.
 

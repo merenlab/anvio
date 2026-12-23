@@ -9,7 +9,7 @@ import anvio.taxonomyops.scg as scgtaxonomyops
 from anvio.errors import ConfigError, FilesNPathsError
 
 
-__copyright__ = "Copyleft 2015-2024, The Anvi'o Project (http://anvio.org/)"
+__copyright__ = "Copyleft 2015-2026, The Anvi'o Project (http://anvio.org/)"
 __credits__ = []
 __license__ = "GPL 3.0"
 __version__ = anvio.__version__
@@ -107,7 +107,7 @@ def get_args():
     groupF.add_argument(*anvio.A('update-profile-db-with-taxonomy'), **anvio.K('update-profile-db-with-taxonomy'))
 
     groupG = parser.add_argument_group('BORING', "Options that you will likely never need.")
-    groupG.add_argument(*anvio.A('taxonomy-database'), **anvio.K('taxonomy-database'))
+    groupG.add_argument(*anvio.A('scgs-taxonomy-data-dir'), **anvio.K('scgs-taxonomy-data-dir'))
 
     return parser.get_args(parser)
 

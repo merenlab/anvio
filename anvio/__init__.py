@@ -156,7 +156,12 @@ def TABULATE(table, header, numalign="right", max_width=0):
 
     from tabulate import tabulate
 
-    tablefmt = "fancy_grid" if sys.stdout.encoding == "UTF-8" else "grid"
+    # `anvio.terminal` imports `anvio`, but we need something from terminal :/ so
+    # here is the sneaky import to avoid that circular dependency (we keep our
+    # fingers crossed that this doesn't explode soon):
+    import anvio.terminal as terminal
+
+    tablefmt = "fancy_grid" if terminal.stdout_supports_unicode() else "grid"
     table = tabulate(table, headers=header, tablefmt=tablefmt, numalign=numalign)
 
     if max_width:
@@ -956,16 +961,6 @@ D = {
                      "can instruct anvi'o to do that and find information on taxonomy in the `layers` tab of your "
                      "interactive interface."}
                 ),
-    'taxonomy-database': (
-            ['-r', '--taxonomy-database'],
-            {'default': None,
-             'type': str,
-             'metavar': 'PATH',
-             'help': "Path to the directory that contains the BLAST databases for single-copy core "
-                     "genes. You will almost never need to use this parameter unless you are "
-                     "trying something very fancy. But when you do, you can tell anvi'o where "
-                     "to look for database files through this parameter."}
-                ),
     'scgs-taxonomy-data-dir': (
             ['--scgs-taxonomy-data-dir'],
             {'default': None,
@@ -1052,6 +1047,108 @@ D = {
              'type': str,
              'help': "The directory path for your Pfam setup. Anvi'o will try to use the default path "
                      "if you do not specify anything."}
+                ),
+    'amrfinder-data-dir': (
+            ['--amrfinder-data-dir'],
+            {'default': None,
+             'type': str,
+             'metavar': 'DIR_PATH',
+             'help': "This is optional and allows you to specify a directory path for your AMRFinderPlus database. "
+                     "Anvi'o will use the default path if you do not specify anything."}
+                ),
+    'full-amrfinder-report': (
+            ['--full-amrfinder-report'],
+            {'metavar': 'FILE',
+             'default': None,
+             'help': "The contigs database only stores the gene, its classification, and the HMM e-value of each "
+                     "AMRFinderPlus hit. Using this flag, you can generate a table that includes everything "
+                     "AMRFinderPlus knows about each hit, including the percent identity to and the coverage of the "
+                     "closest reference protein, the HMM e-value, the HMM bit score, and the curated HMM cutoff. The "
+                     "protein ids in this file are identical to the gene caller ids in the contigs-db."}
+                ),
+    'antismash-dir': (
+            ['--antismash-dir'],
+            {'default': None,
+             'type': str,
+             'metavar': 'DIR_PATH',
+             'help': "The directory antiSMASH is installed in (its conda environment), e.g. "
+                     "~/miniforge3/envs/antismash. You usually do NOT need this: anvi'o first looks for "
+                     "'antismash' on your PATH, and failing that automatically searches your conda "
+                     "environments for it. If anvi'o cannot find antiSMASH on its own, or if you have "
+                     "several antiSMASH installations and would like to point to a specific one you can "
+                     "use this flag."}
+                ),
+    'antismash-data-dir': (
+            ['--antismash-data-dir'],
+            {'default': None,
+             'type': str,
+             'metavar': 'DIR_PATH',
+             'help': "This points to the antiSMASH database and you only need this flag if you did not "
+                     "store the database in the default directory, in which case the program does not know "
+                     "where to look."}
+                ),
+    'antismash-taxon': (
+            ['--taxon'],
+            {'default': 'bacteria',
+             'type': str,
+             'choices': ['bacteria', 'fungi'],
+             'help': "Source organism kingdom for antiSMASH. Default: %(default)s. You can change it to fungi."}
+                ),
+    'antismash-add-on': (
+            ['--antismash-add-on'],
+            {'default': '',
+             'type': str,
+             'metavar': 'ANTISMASH_FLAGS',
+             'help': "Using this flag you can ask anvi-run-antismash to include additional analyses "
+                     "available in antiSMASH, including --fullhmmer, --clusterhmmer, --tigrfam, --pfam2go, "
+                     "--tfbs and --cassis. Please use the '=' form with quotes, e.g., --antismash-add-on=\"--fullhmmer --tfbs\", so "
+                     "they are not mistaken for flags of the anvi'o program itself. Flags "
+                     "anvi'o already sets for you (such as --cpus or --taxon) are not allowed here."}
+                ),
+    'include-detailed-antismash-output': (
+            ['--include-detailed-output'],
+            {'default': False,
+             'action': 'store_true',
+             'help': "To include ClusterBlast and MIBiG analysis, smCOG trees as well as the per-region "
+                     "GenBank (.gbk) files (useful as input to tools like BiG-SCAPE), the raw JSON, and "
+                     "the comparison tabs. This slows down the analysis and generates quite a few files, "
+                     "but gives you a more comprehensive output of which we can't judge if it is useful "
+                     "to you or not."}
+                ),
+    'antismash-regions-output': (
+            ['--regions-output'],
+            {'default': None,
+             'type': str,
+             'metavar': 'FILE_PATH',
+             'help': "Can be used to set the path for the per-region dataframe. The default is to include "
+                     "it as antismash_regions.txt inside the report directory. This is only relevant if you "
+                     "run anvi-run-antismash on a single database, if you use an external-genomes.txt "
+                     "anvi-run-antismash creates individual directories automatically."}
+                ),
+    'antismash-work-dir': (
+            ['--work-dir'],
+            {'default': None,
+             'type': str,
+             'metavar': 'DIR_PATH',
+             'help': "You can use this directory to store the intermediates instead of a tempdir "
+                     "(helpful for debugging). This is only relevant if you run anvi-run-antismash on a "
+                     "single database."}
+                ),
+    'antismash-genes-matrix': (
+            ['--genes'],
+            {'default': False,
+             'action': 'store_true',
+             'help': "Build a per-gene matrix: rows are distinct gene signatures (role, function, "
+                     "smCOG and domains as separate columns), columns are genomes, and each cell is "
+                     "how many genes in that genome match the signature."}
+                ),
+    'antismash-regions-matrix': (
+            ['--regions'],
+            {'default': False,
+             'action': 'store_true',
+             'help': "Build a per-cluster matrix: rows are BGC product types (terpene, NRPS, ...), "
+                     "columns are genomes, and each cell is how many regions (clusters) of that type "
+                     "the genome has."}
                 ),
     'pdb-database-path': (
             ['--pdb-database-path'],
@@ -1305,6 +1402,13 @@ D = {
                      "character (i.e., '--annotation-sources source_1,source_2,source_3'). The default "
                      "behavior is to return everything"}
                 ),
+    'accession-ids': (
+            ['--accession-ids'],
+            {'metavar': 'ACCESSION_IDS',
+             'help': "One or more accession ids from a functional annotation source to focus on. You can provide them "
+                     "as a comma-separated list (e.g., 'PF00117,PF02786'), or as a path to a file with one accession "
+                     "id per line. Accession ids are matched exactly and they are case-sensitive for science."}
+                ),
     'list-annotation-sources': (
             ['-l', '--list-annotation-sources'],
             {'default': False,
@@ -1351,18 +1455,40 @@ D = {
             ['--add-per-population-copy-number'],
             {'default': False,
              'action': 'store_true',
-             'help': "Request an additional output matrix that reports the per-population copy number (PPCN) of each "
-                     "function in every metagenomic assembly (or long-read metagenome). anvi'o divides the frequency of a "
-                     "function in a given assembly by the number of populations estimated to be present in that same "
-                     "assembly (estimated from single-copy core genes: the mode of the number of hits to the single-copy "
-                     "core genes of each domain, summed across Bacteria, Archaea, and Eukarya, just like "
-                     "`anvi-display-contigs-stats` does). This normalization is useful for metagenomic assemblies, where the "
-                     "raw frequency of a function scales with the number of populations in the assembly and is therefore "
-                     "not comparable across samples of vastly different community sizes. It follows the per-population copy "
-                     "number normalization introduced by Iva Veseli (Veseli et al. 2025). It requires that your "
-                     "contigs databases have been annotated with single-copy core genes via `anvi-run-hmms`, and it works "
-                     "only with an external-genomes file (`-e`), since population normalization is meaningful for whole "
-                     "metagenomic assemblies but not for individual genomes or a genomes storage database."}
+             # Please NOTE: The following help text describes only the normalization method that is common to every
+             # program that accepts this flag. But each program will have to prepend its own sentence(s) on WHAT is
+             # being normalized :) Please see the examples in `anvi-gen-function-matrix` and `anvi-estimate-metabolism`.
+             # This strategy enables the common description of the method to live in only one place.
+             'help': "anvi'o divides that number by the number of populations estimated to be present in the same "
+                     "assembly from single-copy core genes (SCGs). By default, anvi'o uses the 'mode' of the number "
+                     "of hits to the SCGs of each domain, but other statistics to work with the SCG hits are available "
+                     "(see `--num-population-estimator-statistic` and the online help for this program). For instance "
+                     "'median' may be more accurate when comparing normalized values across extremely complex "
+                     "metagenomic assemblies. This normalization logic follows the per-population copy number (PPCN) "
+                     "normalization introduced by Veseli et al. (2025), and it requires that your contigs-db files "
+                     "have been annotated with single-copy core genes via `anvi-run-hmms`."}
+                ),
+    'num-population-estimator-statistic': (
+            ['--num-population-estimator-statistic'],
+            {'default': None,
+             'metavar': 'ESTIMATOR',
+             'choices': ['mode', 'median'],
+             'help': "With this parameter you tell anvi'o 'how' to summarize the SCG frequencies into an estimated "
+                     "number of microbial populations when reporting per-population copy numbers (only relevant with "
+                     "`--add-per-population-copy-number`). The default statistic of doing that, which is 'mode', takes "
+                     "the most frequent hit count, which is what anvi'o has always done. Another option, 'median' "
+                     "takes the median SCG hit count instead. In complex metagenomes the hit counts can spread widely "
+                     "across single-copy core genes, and the most frequent value may be decided by a tie among a few "
+                     "genes that sits far from the center of the distribution, which CAN inflate or deflate PPCN of "
+                     "functions in a given sample by the same factor. The median is less sensitive to that, at the "
+                     "expense of being more responsive to systematic shifts across many genes. So what does this "
+                     "mean now? Well, if a large fraction of SCGs are missed or fragmented in the assembly, the median "
+                     "will drift with them, whereas the mode can still hold on to a clear peak if there is one. The "
+                     "salient point is the following (which often is the case with serious omics analyses): even how to "
+                     "normalize your SCG counts to estimate the number of populations in your samples will depend on "
+                     "your very specific dataset. Thus, it is a good idea to run your analysis with multiple "
+                     "normalization strategies (i.e., with mode and median in this case), and make sure that the signal "
+                     "you are focusing on does not depend on this choice (or you can explain the differences)."}
                 ),
 
     'include-gc-identity-as-function': (
@@ -1706,6 +1832,31 @@ D = {
                      "exceeds the length of the contig, then the output will include the sequence until the end "
                      "of the contig."}
               ),
+    'skip-computing-gene-level-normalized-coverages': (
+            ['--skip-computing-gene-level-normalized-coverages'],
+            {'default': False,
+             'action': 'store_true',
+             'help': "By default, when anvi'o generates gene-level coverage stats for a genes database, it "
+                     "also computes five normalizations of the non_outlier_mean_coverage values for each "
+                     "gene in each sample, stores them in the genes database, and makes them available "
+                     "as additional views in gene mode: (1) log1p: log(x + 1), which reduces dynamic range; "
+                     "(2) cov_per_million: mean coverage depth per million mapped reads, which accounts for differences "
+                     "in sequencing depth across samples; (3) zscore_raw: per-gene z-score of raw "
+                     "non_outlier_mean_coverage across samples; (4) zscore_log1p: per-gene z-score "
+                     "of log1p-transformed values; (5) zscore_cov_per_million: per-gene z-score of cov_per_million-normalized "
+                     "values. Z-scores show how many standard deviations a gene's coverage in a given "
+                     "sample deviates from that gene's mean coverage across all samples. They are not "
+                     "comparable between genes within the same sample. With transcriptomic data they "
+                     "reflect each gene's own expression pattern; with metagenomic data, genes of a "
+                     "single population tend to follow the population's abundance, so z-scores mostly "
+                     "help spot genes whose coverage deviates from the rest of their genome. Using this "
+                     "flag will prevent anvi'o from generating these data, and these views will not be "
+                     "available. If the genes database already contains them from an earlier run, they "
+                     "will still be shown. Since z-scores are not meaningful with a single sample, anvi'o "
+                     "will force you to include this flag when it creates a new genes database for a profile "
+                     "database that has only one sample (on behalf of anvi'o, we apologize for the "
+                     "inconvenience if/when that happens)."}
+                ),
     'gene-mode': (
             ['--gene-mode'],
             {'default': False,
@@ -1950,9 +2101,11 @@ D = {
              'action': 'store_true',
              'help': "Instead of selecting every gene in each gene cluster of interest, select a single "
                      "representative gene per gene cluster. Anvi'o picks the representative using a medoid-based "
-                     "strategy over the aligned amino acid sequences (it discards length outliers and prefers "
-                     "complete gene calls), so this requires a pangenome for which gene-cluster alignments were "
-                     "computed. The representative is a real gene from the cluster (not a consensus sequence)."}
+                     "strategy over the aligned amino acid sequences (it discards length outliers, prefers "
+                     "complete gene calls, and prefers a gene whose amino acid sequence is clean, i.e., "
+                     "without ambiguous residues such as X; if no gene in a cluster is clean, its "
+                     "representative is skipped for structure prediction), so this requires a pangenome "
+                     "for which gene-cluster alignments were computed. The representative is a real gene from the cluster (not a consensus sequence)."}
                 ),
     'split-output-per-gene-cluster': (
             ['--split-output-per-gene-cluster'],
@@ -1969,8 +2122,10 @@ D = {
                      "representative amino acid sequence per gene cluster. Anvi'o picks the representative "
                      "using a medoid-based strategy: it discards length outliers, prefers complete "
                      "(non-partial) gene calls, and selects the sequence that is most similar to the others "
-                     "in the cluster. The resulting FASTA uses gene cluster names as deflines and contains "
-                     "no gap characters. This flag requires a pangenome for which gene alignments were computed "
+                     "in the cluster. If that sequence is not clean (e.g., it contains an ambiguous residue "
+                     "such as X), anvi'o picks the next best clean one; if no sequence in the cluster is "
+                     "clean, anvi'o reports the unclean one and tells you about it. The resulting FASTA "
+                     "uses gene cluster names as deflines and contains no gap characters. This flag requires a pangenome for which gene alignments were computed "
                      "(i.e., not created with `--skip-alignments`), and cannot be combined with "
                      "`--concatenate-gene-clusters` or `--report-DNA-sequences`."}
                 ),
@@ -2880,16 +3035,17 @@ D = {
              'help': "When declared, the deflines in the resulting FASTA file will contain more information."}
                 ),
     'manual-mode': (
-            ['--manual-mode'],
+            ['--manual-mode', '--manual'],
             {'default': False,
              'action': 'store_true',
-             'help': "Using this flag, you can run the interactive interface in an ad hoc manner using "
-                     "input files you curated instead of standard output files generated by an anvi'o "
-                     "run. In the manual mode you will be asked to provide a profile database. In this "
-                     "mode a profile database is only used to store 'state' of the interactive interface "
-                     "so you can reload your visual settings when you re-analyze the same files again. If "
-                     "the profile database you provide does not exist, anvi'o will create an empty one for "
-                     "you."}
+             'help': "You will rarely need this flag, since anvi'o starts the interactive interface in "
+                     "manual mode automatically when it is given ad hoc input files (such as a tree or a "
+                     "view data file) without a contigs database. But if there are anvi'o databases in "
+                     "your work directory, anvi'o may not be sure whether you want to visualize your files "
+                     "alone or on top of those databases, and ask you to use this flag to be precise. In "
+                     "the manual mode the profile database is only used to store the 'state' of the "
+                     "interface and collections, and if it does not exist, anvi'o will create an empty "
+                     "one for you."}
                 ),
     'hmm-profile-dir': (
             ['-H', '--hmm-profile-dir'],
@@ -3063,10 +3219,10 @@ D = {
             ['--report-discov'],
             {'default': False,
              'action': 'store_true',
-             'help': "Compute the Distribution of Coverage (DisCov) metric for each bin and each contig within each bin. "
-                     "DisCov combines a spread score S (proportion of windows with at least some coverage) "
-                     "and an evenness score E (proportion of covered bases within a fold-range of the median nonzero "
-                     "coverage). Requires access to the auxiliary data file (AUXILIARY-DATA.db). Results are written to "
+             'help': "Compute the Distribution of Coverage (discov) metric for each bin and each contig within each bin. "
+                     "Discov combines a spread score S (proportion of windows with at least some coverage) "
+                     "and an evenness score E (based on the coefficient of variation of mean coverage depth across "
+                     "windows). Requires access to the auxiliary data file (AUXILIARY-DATA.db). Results are written to "
                      "'bins_across_samples/discov_bins.txt' (one row per bin x sample) and "
                      "'bins_across_samples/discov_contigs.txt' (one row per contig x sample)."}
                 ),
@@ -3403,14 +3559,6 @@ D = {
              'type': str,
              'help': "Source repository to download releases, currently only Github is supported. Enter in 'merenlab/anvio' format."}
                 ),
-    'inseq-stats': (
-            ['--inseq-stats'],
-            {'required': False,
-             'action': 'store_true',
-             'default': False,
-             'help': "Provide if working with INSeq/Tn-Seq genomic data. With this, all gene level "
-                     "coverage stats will be calculated using INSeq/Tn-Seq statistical methods."}
-                ),
     'migrate-safely': (
             ['--migrate-safely'],
             {'required': False,
@@ -3517,7 +3665,10 @@ D = {
             {'default': False,
              'action': 'store_true',
              'help': "Use this flag to generate a tab-delimited text file containing the bit scores "
-                     "of every KOfam hit that is put in the contigs database."}
+                     "of every KOfam hit that is put in the contigs database. For each hit, the file also "
+                     "reports the KO's bit score threshold and score type (i.e., whether the threshold applies "
+                     "to the full-sequence or domain bit score), and whether the hit was annotated because it "
+                     "passed the threshold or because of the bitscore heuristic."}
                 ),
     'skip-brite-hierarchies': (
             ['--skip-brite-hierarchies'],
@@ -4376,48 +4527,62 @@ D = {
              'metavar': 'INTEGER',
              'help': "Use with --window-length-as-percentage to ensure that percentage-based window lengths never fall below this value."}
     ),
-    'foldrange-lower': (
-            ['--foldrange-lower'],
-            {'default': 0.5,
-             'type': float,
-             'metavar': 'FLOAT',
-             'help': "When computing evenness of coverage depth (E), count any bases with coverage OVER this value * the "
-                     "median nonzero coverage. In typical use-cases, this value will be the inverse of --foldrange-upper. "
-                     "The default is '%(default)s'."}
-    ),
-    'foldrange-upper': (
-            ['--foldrange-upper'],
-            {'default': 2.0,
-             'type': float,
-             'metavar': 'FLOAT',
-             'help': "When computing evenness of coverage depth (E), count any bases with coverage UNDER this value * the "
-                     "median nonzero coverage. In typical use-cases, this value will be the inverse of --foldrange-lower. "
-                     "The default is '%(default)s'."}
+    'max-window-length': (
+            ['--max-window-length'],
+            {'default': None,
+             'type': int,
+             'metavar': 'INTEGER',
+             'help': "Use with --window-length-as-percentage to ensure that percentage-based window lengths never exceed this value. "
+                     "Set it to 0 if you want percentage-based window lengths to be unbounded (i.e., no maximum)."}
     ),
     'alpha': (
             ['--alpha'],
             {'default': 0.5,
              'type': float,
              'metavar': 'FLOAT',
-             'help': "How much to weight S over E in the DisCov score. Should be a value in the range [0,1]. The default "
-                     "is '%(default)s'."}
+             'help': "How much to weight S over E when combining them into the spread-evenness score (C) that underlies "
+                     "the discov score. Should be a value in the range [0,1]. The default is '%(default)s'."}
     ),
     'discov-formula': (
             ['--discov-formula'],
-            {'default': 'linear',
+            {'default': 'geometric',
              'type': str,
              'metavar': 'STRING',
-             'help': "Which formula to use when combining S and E into the DisCov score. Options are 'linear' "
-                     "(DisCov = αS + (1-α)E) and 'geometric' (DisCov = S^α * E^(1-α)). The default is '%(default)s'."}
+             'help': "Which formula to use when combining S and E into the spread-evenness score (C) that underlies the "
+                     "discov score. Options are 'linear' (C = αS + (1-α)E) and 'geometric' (C = S^α * E^(1-α)). The "
+                     "default is '%(default)s'."}
+    ),
+    'discov-min-reads': (
+            ['--discov-min-reads'],
+            {'default': constants.discov_default_min_reads,
+             'type': int,
+             'metavar': 'INTEGER',
+             'help': "The minimum number of reads that must map to a sequence for anvi'o to compute the normalized spread (S) "
+                     "and evenness (E) components of discov. With very few reads, there is not enough information to estimate "
+                     "either of them reliably (for instance, a handful of reads landing randomly in separate windows can "
+                     "look perfectly spread and even). For sequences with fewer mapped reads than this value, S and E are "
+                     "set to 0, so discov collapses to detection squared. Set this to 0 to always compute S and E. The "
+                     "default is '%(default)s'."}
+    ),
+    'discov-threshold': (
+            ['--discov-threshold'],
+            {'default': constants.discov_default_presence_threshold,
+             'type': float,
+             'metavar': 'FLOAT',
+             'help': "The minimum discov score for a genome (or bin) to be considered present in a sample. Anvi'o uses "
+                     "discov, together with the peak of the read identity histogram, to interpret what is in a sample "
+                     "(e.g., whether a population that is closely related to the reference is present). This interpretation "
+                     "is only reported for genomes and bins, not individual contigs. The threshold should be a value in the "
+                     "range [0,1]. The default is '%(default)s'."}
     ),
     'gen-window-level-output': (
             ['--gen-window-level-output'],
             {'default': False,
              'action': 'store_true',
              'help': "Generate an additional output file with per-window coverage statistics. For each window used to "
-                     "compute the DisCov metric, the output includes the window's start/stop positions in the "
-                     "sequence, its length, whether it has any coverage, and the number of bases within the fold-range "
-                     "of the median nonzero coverage. The file is named after the main output file with '-WINDOWS' "
+                     "compute the discov metric, the output includes the window's start/stop positions in the "
+                     "sequence, its length, whether it has any coverage, its mean coverage, and the number of bases with "
+                     "nonzero coverage. The file is named after the main output file with '-WINDOWS' "
                      "inserted before the extension. Not compatible with --gene-mode or --report-minimal."}
     ),
 }

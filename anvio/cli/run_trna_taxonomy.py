@@ -9,7 +9,7 @@ import anvio.taxonomyops.trna as trnataxonomyops
 from anvio.errors import ConfigError, FilesNPathsError
 
 
-__copyright__ = "Copyleft 2015-2024, The Anvi'o Project (http://anvio.org/)"
+__copyright__ = "Copyleft 2015-2026, The Anvi'o Project (http://anvio.org/)"
 __credits__ = []
 __license__ = "GPL 3.0"
 __version__ = anvio.__version__
@@ -57,6 +57,15 @@ def get_args():
                         whatsoever, only then you may want to play with this value. In those cases you can run anvi-estimate-trna-taxonomy\
                         with a `--debug` flag to see what is really going on. We strongly advice you to do this only with single genomes,\
                         and never with metagenomes.", 'default': 90}))
+    groupA.add_argument(*anvio.A('min-alignment-fraction'), **anvio.K('min-alignment-fraction', {
+                        'default': 0.9,
+                        'help': "The minimum fraction of a tRNA sequence that an alignment must "
+                                "cover for its hit to be considered. The default is %(default)g. A "
+                                "short alignment can have a higher percent identity than "
+                                "full-length ones, and without this cutoff it would decide the "
+                                "consensus taxonomy, often wrongly. A sequence goes unannotated if "
+                                "none of its alignments covers this fraction. Set this to 0 to "
+                                "consider all alignments."}))
     groupA.add_argument(*anvio.A('max-num-target-sequences'), **anvio.K('max-num-target-sequences', {'help': "This parameter is used to determine \
                         how many hits from the database that has a reasonable match to the query sequence should be taken into consideration \
                         to make a final decision about the consensus taxonomy for each individual transfer RNA gene sequence. The default \

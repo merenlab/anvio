@@ -523,8 +523,8 @@ def tar_extract_file(input_file_path, output_file_path=None, keep_original=True)
         os.remove(input_file_path)
 
 
-def validate_discov_params(window_length, window_length_as_percentage, min_window_length, foldrange_lower, foldrange_upper, alpha, discov_formula, require_window_param=True):
-    """Validate Distribution of Coverage (DisCov) parameters and raise ConfigError for any invalid combination.
+def validate_discov_params(window_length, window_length_as_percentage, min_window_length, max_window_length, alpha, discov_formula, min_reads, require_window_param=True, presence_threshold=None):
+    """Validate distribution of coverage (discov) parameters and raise ConfigError for any invalid combination.
 
     Parameters
     ==========
@@ -534,21 +534,26 @@ def validate_discov_params(window_length, window_length_as_percentage, min_windo
         Window length as a percentage of the sequence length.
     min_window_length : int or None
         Minimum window length when using window_length_as_percentage.
-    foldrange_lower : float
-        Lower fold-range boundary for evenness score E.
-    foldrange_upper : float
-        Upper fold-range boundary for evenness score E.
+    max_window_length : int or None
+        Maximum window length when using window_length_as_percentage. 0 means no maximum. When either the minimum or the maximum
+        is None, the default from constants.py is used in its place to check that the minimum is not larger than
+        the maximum, since callers apply those defaults to percentage-based windows.
     alpha : float
-        Weight of S in the DisCov score. Must be in [0, 1].
+        Weight of S in the discov score. Must be in [0, 1].
     discov_formula : str
         Combination formula. Must be 'linear' or 'geometric'.
+    min_reads : int
+        Minimum number of mapped reads required to compute S and E. Must be a non-negative integer.
     require_window_param : bool
         When True, raise an error if neither window_length nor window_length_as_percentage
         is set. Set to False for callers (e.g. anvi-summarize) that supply context-sensitive
         defaults when the user omits both flags.
+    presence_threshold : float or None
+        The minimum discov score for a genome to be considered present (see `get_discov_interpretation`). Must be
+        in [0, 1]. Not checked if None.
     """
     if require_window_param and not window_length and not window_length_as_percentage:
-        raise ConfigError("In order to compute distribution of coverage (DisCov), we need you to specify a scheme "
+        raise ConfigError("In order to compute distribution of coverage (discov), we need you to specify a scheme "
                           "for setting the window length. Either provide an exact length using --window-length or a "
                           "percentage value (as an integer) using --window-length-as-percentage.")
 
@@ -556,7 +561,7 @@ def validate_discov_params(window_length, window_length_as_percentage, min_windo
         raise ConfigError("Please choose either --window-length or --window-length-as-percentage, not both.")
 
     if (window_length and window_length <= 0) or (window_length_as_percentage and window_length_as_percentage <= 0):
-        raise ConfigError("A positive window length (or percentage) is required for computing distribution of coverage (DisCov).")
+        raise ConfigError("A positive window length (or percentage) is required for computing distribution of coverage (discov).")
 
     if window_length_as_percentage and window_length_as_percentage > 100:
         raise ConfigError("We cannot work with windows that are longer than 100% of a given sequence. Please change your "
@@ -568,26 +573,121 @@ def validate_discov_params(window_length, window_length_as_percentage, min_windo
     if min_window_length and min_window_length < 0:
         raise ConfigError("The --min-window-length parameter has to be a positive integer.")
 
-    if foldrange_lower is None or foldrange_upper is None or alpha is None:
+    if window_length and max_window_length:
+        raise ConfigError("The --max-window-length is only relevant when using the --window-length-as-percentage option.")
+
+    if max_window_length and max_window_length < 0:
+        raise ConfigError("The --max-window-length parameter has to be a positive integer (or 0, if you want "
+                          "percentage-based window lengths to be unbounded).")
+
+    if not window_length:
+        default_min = constants.discov_default_contig_min_window_length
+        default_max = constants.discov_default_contig_max_window_length
+        effective_min_window_length = min_window_length if min_window_length is not None else default_min
+        effective_max_window_length = max_window_length if max_window_length is not None else default_max
+        if effective_max_window_length and effective_min_window_length > effective_max_window_length:
+            raise ConfigError(f"The minimum window length for discov ({effective_min_window_length}) cannot be larger than "
+                              f"the maximum window length ({effective_max_window_length}). Please note that whenever "
+                              f"percentage-based windows are used, anvi'o sets a default minimum of {default_min} and a "
+                              f"default maximum of {default_max} unless you provide --min-window-length or "
+                              f"--max-window-length yourself, so please adjust whichever one is relevant.")
+
+    if alpha is None:
         raise ConfigError("You'd better be a programmer messing with stuff, because it is not supposed to be possible "
-                          "to pass None values for DisCov foldrange or alpha parameters. Nor is it advisable (because it will "
+                          "to pass a None value for the discov alpha parameter. Nor is it advisable (because it will "
                           "throw off the calculation), so we are stopping the show right here.")
 
-    if foldrange_lower < 0 or foldrange_upper < 0:
-        raise ConfigError("Please provide positive numbers for the fold-range boundary values.")
-
-    if foldrange_lower >= foldrange_upper:
-        raise ConfigError(f"The --foldrange-lower value ({foldrange_lower}) cannot be greater than the --foldrange-upper value "
-                          f"({foldrange_upper}).")
-
     if alpha < 0 or alpha > 1:
-        raise ConfigError("The --alpha parameter for DisCov should take a value between 0 and 1 (inclusive). Keep in "
-                          "mind that it is going to be used in the following equation: DisCov = αS + (1-α)E. Hopefully "
-                          "that helps explain these restrictions :)")
+        raise ConfigError("The --alpha parameter for discov should take a value between 0 and 1 (inclusive). Keep in "
+                          "mind that it is going to be used to combine S and E into the spread-evenness score as either "
+                          "C = αS + (1-α)E or C = S^α * E^(1-α). Hopefully that helps explain these restrictions :)")
 
     if discov_formula not in ('linear', 'geometric'):
         raise ConfigError(f"The --discov-formula parameter must be either 'linear' or 'geometric', but you provided "
                           f"'{discov_formula}'. Please fix that and try again.")
+
+    if min_reads is None or min_reads < 0:
+        raise ConfigError(f"The --discov-min-reads parameter must be a non-negative integer, but you provided "
+                          f"'{min_reads}'. Please use 0 if you want S and E to be computed regardless of how many reads "
+                          f"map to a given sequence.")
+
+    if presence_threshold is not None and not 0 <= presence_threshold <= 1:
+        raise ConfigError(f"The --discov-threshold parameter must be a value between 0 and 1 (inclusive), since that is "
+                          f"the range of discov scores, but you provided '{presence_threshold}'.")
+
+
+# interpretations of discov and read identity peaks (see `get_discov_interpretation`)
+DISCOV_INTERPRETATION_ABSENT = 'no environmental population with similarity to the reference'
+DISCOV_INTERPRETATION_HIGHLY_SIMILAR = 'a highly similar population (likely >= 99% ANI) is present'
+DISCOV_INTERPRETATION_CLOSELY_RELATED = 'a closely-related population (likely >= 95% ANI) is present'
+DISCOV_INTERPRETATION_SOMEWHAT_CLOSELY_RELATED = 'a somewhat closely-related population (likely >= 90% ANI) is present'
+DISCOV_INTERPRETATION_DISTANTLY_RELATED_80 = 'a distantly-related population (likely >= 80% ANI) is present'
+DISCOV_INTERPRETATION_DISTANTLY_RELATED = 'a distantly-related population is present'
+DISCOV_INTERPRETATION_NO_READ_IDENTITIES = ('a population with similarity to the reference is present (read identities are not '
+                                            'available to tell how closely related it is)')
+
+
+def get_discov_interpretation(discov, discov_threshold, read_identity_peak, fraction_of_reads_near_peak):
+    """Interprets what is in a sample, based on the discov score of a genome and the peak of its read identity histogram
+
+    Discov determines whether an environmental population with similarity to the reference genome is present in a
+    sample. If it is, the peak of the read identity histogram (see `bamops.ReadIdentityBins.get_histogram_peak`)
+    indicates how closely related that population is to the reference, since for populations with ANI of about 80%
+    or higher to the reference, the peak increases linearly with ANI. Below that, reads that map to the reference
+    either have identities that look random, or all have very high identities because they come from genomic
+    regions that are shared between the reference and the environmental population. So when discov is below the
+    threshold, the peak is not used. The interpretation is the first of these that applies:
+
+        - discov < discov_threshold: DISCOV_INTERPRETATION_ABSENT
+        - the peak is NA: DISCOV_INTERPRETATION_NO_READ_IDENTITIES (e.g., because the reads lack MD tags)
+        - the peak is 100 and fraction_of_reads_near_peak > 0.5: DISCOV_INTERPRETATION_HIGHLY_SIMILAR
+        - the peak is > 97: DISCOV_INTERPRETATION_CLOSELY_RELATED
+        - the peak is > 93: DISCOV_INTERPRETATION_SOMEWHAT_CLOSELY_RELATED
+        - the peak is > 87: DISCOV_INTERPRETATION_DISTANTLY_RELATED_80
+        - otherwise: DISCOV_INTERPRETATION_DISTANTLY_RELATED
+
+    These thresholds were determined with genomes, so they should not be used to interpret individual contigs.
+
+    Parameters
+    ==========
+    discov : float or str
+        The discov score.
+    discov_threshold : float
+        The minimum discov score for the genome to be considered present.
+    read_identity_peak : float, str, or None
+        The peak of the read identity histogram, or 'NA' (or None) if there is none.
+    fraction_of_reads_near_peak : float, str, or None
+        The fraction of reads near that peak, or 'NA' (or None) if there is none.
+
+    The values can also be given as they are reported in output files (i.e., as strings), and it is best to do so,
+    so that the interpretation is consistent with the values users see (e.g., a discov of 0.59996 that is reported
+    as 0.6 is not considered to be below a threshold of 0.6).
+
+    Returns
+    =======
+    (present, interpretation) : tuple
+        Whether the genome is considered present (a bool), and the interpretation (a str).
+    """
+
+    if float(discov) < discov_threshold:
+        return False, DISCOV_INTERPRETATION_ABSENT
+
+    if read_identity_peak in [None, 'NA'] or fraction_of_reads_near_peak in [None, 'NA']:
+        return True, DISCOV_INTERPRETATION_NO_READ_IDENTITIES
+
+    read_identity_peak = float(read_identity_peak)
+    fraction_of_reads_near_peak = float(fraction_of_reads_near_peak)
+
+    if read_identity_peak == 100 and fraction_of_reads_near_peak > 0.5:
+        return True, DISCOV_INTERPRETATION_HIGHLY_SIMILAR
+    elif read_identity_peak > 97:
+        return True, DISCOV_INTERPRETATION_CLOSELY_RELATED
+    elif read_identity_peak > 93:
+        return True, DISCOV_INTERPRETATION_SOMEWHAT_CLOSELY_RELATED
+    elif read_identity_peak > 87:
+        return True, DISCOV_INTERPRETATION_DISTANTLY_RELATED_80
+    else:
+        return True, DISCOV_INTERPRETATION_DISTANTLY_RELATED
 
 
 class CoverageStats:
@@ -595,14 +695,37 @@ class CoverageStats:
 
     FIXME: This class should replace `coverage_c` function in bamops to avoid redundancy.
 
-    In addition to the classic stats, this class also computes a distribution of coverage (DisCov)
-    score, which combines a metric for assessing spread of coverage across the sequence (proportion
-    of fixed-length windows with at least some coverage, S) and a metric for assessing the
-    evenness of nonzero coverage depth (proportion of bases with nonzero coverage that are within some
-    fold-range of the median nonzero coverage, E).
+    In addition to the classic stats, this class can also compute a distribution of coverage (discov)
+    score, which can be used to assess presence-absence of the reference sequence in a metagenomic
+    sample. Discov combines a metric for assessing spread of coverage across the sequence (S), a
+    metric for assessing the evenness of nonzero coverage depth (E), and detection.
 
-    These metrics can be combined linearly with a weight α following the formula: DisCov = αS + (1-α)E.
-    Or, they can be combined by taking a weighted geometric mean following the formula: DisCov = S^α * E^(1-α)
+    S is the proportion of non-overlapping, equal-sized windows that contain at least some coverage.
+    If the last window is shorter than 10% of the window length, it's dropped before counting. We
+    normalize S with the 'expected spread' computed by assuming reads distribute randomly; that is,
+    S_exp = 1 − e^(−(B + N·w)/G), where B is the total aligned read length, N is number of reads that mapped,
+    w is the window length, and G is the reference length. Normalized spread is therefore min(1, S / S_exp),
+    so it will be closer to 1 if reads truly distribute randomly and the observed proportion of covered windows
+    is as high (or higher) than we expect.
+
+    E is a 0-1 evenness score that computes the coefficient of variation (CV) on the nonzero mean coverages
+    of the same non-overlapping, equal-sized windows used in S. E = 1 / (1 + CV). If fewer than 3 windows have
+    coverage (which can happen on short or poorly covered sequences), we do not compute CV and E is set to 0
+    (maximum unevenness).
+
+    If fewer than `discov_min_reads` reads map to the sequence, there is not enough information to estimate
+    either S or E (a handful of reads landing randomly in separate windows can look perfectly spread and even),
+    so both normalized S and E are set to 0. The observed and expected proportions of covered windows are
+    still reported. Discov then collapses to detection squared.
+
+    We combine (normalized) S and E into a 'spread-evenness score'. They can be combined linearly
+    with a weight α following the formula: C = αS_norm + (1-α)E. Or, they can be combined by
+    taking a weighted geometric mean following the formula: C = S_norm^α * E^(1-α).
+
+    Finally, we compute discov by adding detection on top of the spread-evenness score. The boost
+    provided by the detection value is modulated so that large values yield a disproportionately larger
+    boost than small values (since small detection does not necessarily imply absence).
+    discov = min(1, C + D^2)
 
     Parameters
     ==========
@@ -617,21 +740,27 @@ class CoverageStats:
     discov_min_window_len : int, None
         Specifies the minimum window length when discov_window_percentage is used. If None is passed, it will
         be converted to 0
-    discov_foldrange_lower : float
-        When computing E, count any bases with coverage over this value * the median nonzero coverage
-    discov_foldrange_upper : float
-        When computing E, count any bases with coverage under this value * the median nonzero coverage
+    discov_max_window_len : int, None
+        Specifies the maximum window length when discov_window_percentage is used. If None or 0 is passed, the
+        percentage-based window length is not capped
     discov_alpha : float
-        A value in [0,1] that indicates how much to weight S over E in the Discov score
+        A value in [0,1] that indicates how much to weight S over E in the discov score
     discov_formula : string
         Can be 'linear' or 'geometric', to choose which formula to use.
+    discov_min_reads : int
+        Minimum number of reads mapping to the sequence for normalized S and E to be computed. Below this
+        threshold, both are set to 0
+    num_reads : int, None
+        Number of reads mapping to the sequence, needed to compute the normalized spread
+    report_discov : boolean
+        Whether or not to compute discov and its sub-metrics. All discov-related attributes are None otherwise
     """
 
     def __init__(self, coverage, skip_outliers=False, discov_window_length=10000, discov_window_percentage=None,
-                discov_min_window_len=500, discov_foldrange_lower=0.25, discov_foldrange_upper=4, discov_alpha=0.5,
-                return_window_info=False, discov_formula='geometric'):
-        if discov_min_window_len is None:
-            discov_min_window_len = 0
+                discov_min_window_len=500, discov_max_window_len=None, discov_alpha=0.5,
+                return_window_info=False, discov_formula='geometric', discov_min_reads=constants.discov_default_min_reads,
+                num_reads=None, report_discov=False):
+        self.num_reads = num_reads
 
         self.min: float = np.amin(coverage)
         self.max: float = np.amax(coverage)
@@ -653,9 +782,31 @@ class CoverageStats:
         else:
             self.is_outlier = get_list_of_outliers(coverage, median=self.median) # this is an array not a list
 
-        # compute proportion of windows that have at least some coverage
+        self.num_windows = None
+        self.prop_win_covered = None
+        self.window_depth_evenness = None
+        self.spread_expected = None
+        self.spread_norm = None
+        self.spread_evenness_score = None
+        self.discov = None
+        self.windows = None
+
+        if report_discov:
+            self.compute_discov_stats(coverage, discov_window_length, discov_window_percentage, discov_min_window_len, discov_max_window_len,
+                                      discov_alpha, discov_formula, discov_min_reads, return_window_info)
+
+
+    def compute_discov_stats(self, coverage, discov_window_length, discov_window_percentage, discov_min_window_len, discov_max_window_len, discov_alpha, discov_formula, discov_min_reads, return_window_info):
+        """Computes discov and its sub-metrics (see the class docstring), and sets them as attributes of this object."""
+
+        if discov_min_window_len is None:
+            discov_min_window_len = 0
+
+        # divide reference sequence into non-overlapping windows
         if discov_window_percentage:
             discov_window_length = int(len(coverage) * discov_window_percentage / 100)
+            if discov_max_window_len and discov_window_length > discov_max_window_len:
+                discov_window_length = discov_max_window_len
             if discov_window_length < discov_min_window_len:
                 discov_window_length = discov_min_window_len
         windows = self.get_window_regions(coverage, window_length=discov_window_length)
@@ -663,22 +814,33 @@ class CoverageStats:
             final_window_len = windows[-1][1] - windows[-1][0]
             if final_window_len < 0.1*discov_window_length: # don't count the last window if it is too small
                 windows = windows[:-1]
-        nonzero_window_means = [x for x in windows if x[2] > 0]
+
+        # compute spread (S) and evenness (E) from the windows
+        nonzero_window_means = [x[2] for x in windows if x[2] > 0]
         self.num_windows = len(windows)
         self.prop_win_covered = len(nonzero_window_means) / self.num_windows
+        cv_of_means = self.compute_CV(nonzero_window_means) if len(nonzero_window_means) >= 3 else None
+        if cv_of_means is not None:
+            self.window_depth_evenness = 1 / (1 + cv_of_means)
+        else:
+            self.window_depth_evenness = 0.0 # maximum unevenness
 
-        nonzero_coverage = coverage[coverage > 0]
-        self.fold_range_coverage_depth = self.fold_range_of_median_detection(nonzero_coverage, fold_lower=discov_foldrange_lower, fold_upper=discov_foldrange_upper)
+        # get_window_regions() shrinks the window to the sequence length when the sequence is shorter than
+        # discov_window_length, so we take the length of the first window as the one actually used for S
+        actual_window_length = windows[0][1] - windows[0][0]
+        self.spread_expected = self.expected_spread(B=np.sum(coverage), N=self.num_reads, w=actual_window_length, G=len(coverage))
+        self.spread_norm = self.normalized_spread(self.prop_win_covered, self.spread_expected)
 
-        if discov_formula == 'linear':
-            self.discov = discov_alpha * self.prop_win_covered + (1-discov_alpha) * self.fold_range_coverage_depth
-        else: # 'geometric'
-            self.discov = (self.prop_win_covered ** discov_alpha) * (self.fold_range_coverage_depth ** (1-discov_alpha))
+        # too few reads to estimate S or E, so discov collapses to D^2
+        if self.num_reads < discov_min_reads:
+            self.spread_norm = 0.0
+            self.window_depth_evenness = 0.0
+
+        self.spread_evenness_score = self.compute_spread_evenness_score(S=self.spread_norm, E=self.window_depth_evenness, alpha=discov_alpha, formula=discov_formula)
+        self.discov = self.compute_discov(C=self.spread_evenness_score, D=self.detection)
 
         if return_window_info:
-            self.windows = self._get_window_info(coverage, windows, nonzero_coverage, discov_foldrange_lower, discov_foldrange_upper)
-        else:
-            self.windows = None
+            self.windows = self._get_window_info(coverage, windows)
 
 
     def get_window_regions(self, coverage, window_length):
@@ -710,7 +872,7 @@ class CoverageStats:
         return windows
 
 
-    def _get_window_info(self, coverage, windows, nonzero_coverage, fold_lower, fold_upper):
+    def _get_window_info(self, coverage, windows):
         """Return a dict-of-dicts with per-window stats for optional window-level output.
 
         Parameters
@@ -719,51 +881,78 @@ class CoverageStats:
             Full nucleotide-level coverage array.
         windows : list
             List of (start, stop, mean_coverage) tuples from get_window_regions().
-        nonzero_coverage : array
-            coverage[coverage > 0], pre-computed by the caller.
-        fold_lower : float
-            Lower fold-range boundary (same as discov_foldrange_lower).
-        fold_upper : float
-            Upper fold-range boundary (same as discov_foldrange_upper).
 
         Returns
         =======
         window_info : dict
             Dict-of-dicts keyed by sequential integer index. Each inner dict has keys:
-            start, stop, length, has_coverage, num_bases_within_foldrange,
+            start, stop, length, has_coverage, mean_coverage,
             num_bases_with_coverage.
         """
         window_info = {}
-
-        if not len(nonzero_coverage):
-            for i, (start, stop, _) in enumerate(windows):
-                window_info[i] = {'start': start, 'stop': stop, 'length': stop - start,
-                                  'has_coverage': 0, 'num_bases_within_foldrange': 0,
-                                  'num_bases_with_coverage': 0}
-            return window_info
-
-        global_median = np.median(nonzero_coverage)
-        lower_bound = fold_lower * global_median
-        upper_bound = fold_upper * global_median
-
         for i, (start, stop, mean_cov) in enumerate(windows):
-            window_cov = coverage[start:stop]
-            num_within = int(np.sum((window_cov >= lower_bound) & (window_cov <= upper_bound)))
             window_info[i] = {'start': start, 'stop': stop, 'length': stop - start,
-                              'has_coverage': int(mean_cov > 0), 'num_bases_within_foldrange': num_within,
-                              'num_bases_with_coverage': int(np.count_nonzero(window_cov))}
+                              'has_coverage': int(mean_cov > 0), 'mean_coverage': mean_cov,
+                              'num_bases_with_coverage': int(np.count_nonzero(coverage[start:stop]))}
 
         return window_info
 
 
-    def fold_range_of_median_detection(self, coverage, fold_lower=0.25, fold_upper=4):
-        """Returns the fraction of bases within the fold-range of the median coverage."""
+    def expected_spread(self, B, N, w, G):
+        """Returns the spread expected if reads were placed randomly: S_exp = 1 - e^(-(B + N*w) / G)
 
-        if not len(coverage):
+        B is the sum of aligned lengths (sum of the coverage array), N is the number of reads mapping to the reference,
+        w is the window length used to compute the observed spread, and G is the reference length.
+        """
+
+        if N is None:
+            raise ConfigError("The expected_spread() function needs the number of reads mapping to the sequence (N) "
+                              "to compute the expected spread, but it was not provided. If you are seeing this error, "
+                              "whichever part of anvi'o initialized CoverageStats should have passed the `num_reads` "
+                              "parameter but did not. This is a programmer error, so please let the developers know.")
+        return 1 - np.exp(-(B + N * w) / G)
+
+
+    def normalized_spread(self, S_obs, S_exp):
+        """Returns observed spread relative to the spread expected if reads were placed randomly: min(1, S_obs / S_exp)
+
+        Returns None if S_obs is not available, and 0 if there is no coverage (S_exp is then 0).
+        """
+
+        if S_obs is None:
+            return None
+        if S_exp == 0:
             return 0.0
-        median = np.median(coverage)
-        num_within_range = len(coverage[(coverage >= fold_lower*median) & (coverage <= fold_upper*median)])
-        return num_within_range/len(coverage)
+        return min(1.0, S_obs / S_exp)
+
+
+    def compute_spread_evenness_score(self, S, E, alpha, formula='geometric'):
+        """Computes the Spread-Evenness score."""
+
+        if formula == 'linear':
+            return alpha * S + (1-alpha) * E
+        else: # 'geometric'
+            return (S ** alpha) * (E ** (1-alpha))
+
+
+    def compute_discov(self, C, D, beta=1, k=2):
+        """Adds a detection-dependent bonus to C, capped at 1: F = min(1, C + β·D^k)"""
+
+        if C is None or D is None:
+            return None
+        return min(1.0, C + beta * D**k)
+
+
+    def compute_CV(self, array):
+        """Returns coefficient of variation from an input array. Returns None if array is empty or mean is 0."""
+
+        if not len(array):
+            return None
+        mean = np.mean(array)
+        std = np.std(array)
+        if mean == 0:
+            return None
+        return std / mean
 
 
 class RunInDirectory(object):
@@ -858,8 +1047,13 @@ def start_command(cmdline, log_file_path, stdout=subprocess.PIPE, stderr=subproc
         raise ConfigError("The command failed for the following reason: '%s' ('%s')" % (e, cmdline))
 
 
-def run_command_STDIN(cmdline, log_file_path, input_data, first_line_of_log_is_cmdline=True, remove_log_file_if_exists=True):
-    """Uses subprocess.Popen and sends data to your `cmdline` through STDIN"""
+def run_command_STDIN(cmdline, log_file_path, input_data, first_line_of_log_is_cmdline=True,
+                      remove_log_file_if_exists=True, return_exit_code=False):
+    """Uses subprocess.Popen and sends data to your `cmdline` through STDIN.
+
+    Returns the STDOUT of the command, or, with `return_exit_code`, a tuple containing the STDOUT
+    and the exit code. STDERR goes to the log file.
+    """
     cmdline = format_cmdline(cmdline)
 
     filesnpaths.is_output_file_writable(log_file_path)
@@ -871,8 +1065,14 @@ def run_command_STDIN(cmdline, log_file_path, input_data, first_line_of_log_is_c
         if first_line_of_log_is_cmdline:
             with open(log_file_path, "a") as log_file: log_file.write('# DATE: %s\n# CMD LINE: %s\n' % (get_date(), ' '.join(cmdline)))
 
-        p = subprocess.Popen(cmdline, stdout=subprocess.PIPE, stdin=subprocess.PIPE, stderr=subprocess.STDOUT)
-        ret_val = p.communicate(input=input_data.encode('utf-8'))[0]
+        with open(log_file_path, 'a') as log_file:
+            p = subprocess.Popen(cmdline, stdout=subprocess.PIPE, stdin=subprocess.PIPE,
+                                 stderr=log_file)
+            ret_val = p.communicate(input=input_data.encode('utf-8'))[0]
+
+        if return_exit_code:
+            return ret_val.decode(), p.returncode
+
         return ret_val.decode()
     except OSError as e:
         raise ConfigError("command was failed for the following reason: '%s' ('%s')" % (e, cmdline))
@@ -1222,10 +1422,18 @@ def is_all_npm_packages_installed():
     # Check if node_modules exists and is not empty
     node_modules_path = os.path.join(interactive_dir_path, 'node_modules')
 
-    def show_npm_install_commands():
-        run.info_single(f"1) cd {interactive_dir_path}", level=0, overwrite_verbose=True)
-        run.info_single("2) npm install", level=0, overwrite_verbose=True)
-        run.info_single("3) cd -", level=0, overwrite_verbose=True)
+    # package-lock.json is not part of anvi'o, so a clean install drops the one a previous install left
+    # behind, which may still point to versions npm upgraded
+    def show_npm_install_commands(restore_package_json=False, clean_install=False):
+        commands = [f"cd {interactive_dir_path}"]
+        if restore_package_json:
+            commands.append("git restore package.json")
+        if clean_install:
+            commands.append("rm -rf node_modules package-lock.json")
+        commands.extend(["npm install", "cd -"])
+
+        for i, command in enumerate(commands):
+            run.info_single(f"{i + 1}) {command}", level=0, overwrite_verbose=True)
 
     if not os.path.exists(node_modules_path) or not os.listdir(node_modules_path):
         run.warning("Anvi'o recently changed its use of external libraries for interactive interfaces"
@@ -1241,11 +1449,57 @@ def is_all_npm_packages_installed():
         raise ConfigError("Some npm packages seem to be missing in your interactive directory. "
                           "Please run 'npm install' in the interactive directory and try again.")
 
-    # Check if every package listed in package.json is in node_modules, since a node_modules
-    # directory from an earlier `npm install` lacks the packages added to anvi'o after it
     with open(os.path.join(interactive_dir_path, 'package.json')) as package_json:
         dependencies = json.load(package_json).get('dependencies', {})
 
+    # Anvi'o pins every package to an exact version, since the interfaces only work with those
+    # versions (e.g., Bootstrap 4 refuses to run with jQuery 4). A version range in package.json
+    # (e.g., '^4.0.0') means `npm audit fix --force` or `npm install <package>` rewrote it, and an
+    # installed version that differs from its pin means node_modules no longer matches package.json
+    installed_versions = {}
+    for package in dependencies:
+        installed_package_json_path = os.path.join(node_modules_path, package, 'package.json')
+        if os.path.exists(installed_package_json_path):
+            with open(installed_package_json_path) as installed_package_json:
+                installed_versions[package] = json.load(installed_package_json).get('version')
+
+    unpinned_packages = [p for p, v in dependencies.items() if not all(part.isdigit() for part in v.split('.'))]
+    mismatched_packages = [p for p in installed_versions if p not in unpinned_packages and installed_versions[p] != dependencies[p]]
+
+    if unpinned_packages or mismatched_packages:
+        changed_packages = [f"{p} ({installed_versions.get(p, 'not installed')}, package.json asks for '{dependencies[p]}')" for p in unpinned_packages] + \
+                           [f"{p} ({installed_versions[p]}, expected {dependencies[p]})" for p in mismatched_packages]
+
+        is_git_checkout = os.path.exists(os.path.join(os.path.dirname(anvio_module_path), '.git'))
+
+        explanation = (f"The npm packages in your interactive directory do not match the versions anvi'o "
+                       f"was tested with: {', '.join(changed_packages)}. This most often happens after "
+                       f"running `npm audit fix --force` or `npm install <package>`, which upgrade packages "
+                       f"to versions the interactive interfaces do not work with (e.g., the interface hangs "
+                       f"on its loading screen). The vulnerabilities `npm audit` reports concern websites "
+                       f"served to the open internet, and do not apply to anvi'o interfaces running on your "
+                       f"own computer, so you can safely ignore them.")
+
+        if unpinned_packages and not is_git_checkout:
+            run.warning(f"{explanation} Since npm rewrote the package.json file of your anvi'o installation, "
+                        f"which is not a git checkout anvi'o could restore it from, please reinstall anvi'o "
+                        f"to get the original package.json back, and run `npm install` in the interactive "
+                        f"directory again.", header="⚠️  YOUR ATTENTION PLEASE ⚠️", overwrite_verbose=True,
+                        lc='yellow')
+
+            raise ConfigError("The package.json file in your interactive directory no longer pins the npm "
+                              "package versions anvi'o needs. Please reinstall anvi'o and try again.")
+
+        run.warning(f"{explanation} If you run the commands below in your terminal, you will reinstall "
+                    f"the correct versions:", header="⚠️  YOUR ATTENTION PLEASE ⚠️", overwrite_verbose=True,
+                    lc='yellow')
+        show_npm_install_commands(restore_package_json=bool(unpinned_packages), clean_install=True)
+
+        raise ConfigError("Some npm packages in your interactive directory are not the versions anvi'o "
+                          "needs. Please reinstall them with the commands above and try again.")
+
+    # Check if every package listed in package.json is in node_modules, since a node_modules
+    # directory from an earlier `npm install` lacks the packages added to anvi'o after it
     missing_packages = [p for p in dependencies if not os.path.exists(os.path.join(node_modules_path, p, 'package.json'))]
 
     if missing_packages:
@@ -1488,7 +1742,14 @@ def get_representative_sequence_from_gene_cluster(sequence_entries):
     1) exclude length outliers using the median length of non-partial genes (fall back to all genes).
     2) compute a medoid based on pairwise similarity of the aligned sequences.
     3) prefer non-partial genes; if all are partial, fall back to the best partial medoid.
-    4) if only one sequence exists, return it.
+    4) prefer a 'clean' gene (see `is_gene_sequence_clean`; e.g., no ambiguous residue such as X).
+       Unclean genes still take part in steps 1 and 2, so they shape which gene is the most central
+       one. If the medoid is unclean, the best clean gene is picked instead, in this order: clean genes
+       within the length window before clean length outliers, then non-partial before partial, then by
+       the same ranking as in step 2.
+    5) if no gene in the cluster is clean, the (unclean) medoid is returned anyway. Whether such a
+       sequence is usable is up to the caller: an exported FASTA can carry it, while structure prediction
+       skips it through its own clean-gene check.
 
     Parameters
     ==========
@@ -1503,20 +1764,34 @@ def get_representative_sequence_from_gene_cluster(sequence_entries):
 
     Returns
     =======
-    representative_entry : dict
-        The winning entry from `sequence_entries`, returned unchanged. Its 'align_sequence' value is
-        the aligned amino acid sequence (still with gaps); callers that want the raw sequence should
-        strip the gap characters themselves. Any identity keys the caller included (e.g.,
-        'genome_name', 'gene_callers_id') are carried through untouched.
+    (representative_entry, cleanliness_note) : tuple
+        `representative_entry` is the winning entry from `sequence_entries`, returned unchanged. Its
+        'align_sequence' value is the aligned amino acid sequence (still with gaps); callers that want
+        the raw sequence should strip the gap characters themselves. Any identity keys the caller included
+        (e.g., 'genome_name', 'gene_callers_id') are carried through untouched. `cleanliness_note` is None
+        when the medoid is clean, 'clean-fallback' when the medoid was unclean and another clean gene was
+        picked in its place, and 'unclean' when no gene in the cluster is clean and the returned entry is
+        the unclean medoid.
     """
 
     if not len(sequence_entries):
         raise ConfigError("get_representative_sequence_from_gene_cluster :: was called with an empty list of "
                           "sequence entries, which should never happen.")
 
+    def is_clean(entry):
+        sequence = entry['align_sequence'].replace('-', '')
+        # is_gene_sequence_clean indexes the first and last residues, so an empty sequence is handled here
+        if not len(sequence):
+            return False
+        try:
+            is_gene_sequence_clean(sequence, amino_acid=True, can_end_with_stop=False, must_start_with_met=False)
+            return True
+        except ConfigError:
+            return False
+
     # short-circuit: single-member cluster
     if len(sequence_entries) == 1:
-        return sequence_entries[0]
+        return sequence_entries[0], (None if is_clean(sequence_entries[0]) else 'unclean')
 
     # compute median length excluding partials if possible
     non_partial_lengths = [e['length'] for e in sequence_entries if not e['is_partial']]
@@ -1544,33 +1819,53 @@ def get_representative_sequence_from_gene_cluster(sequence_entries):
             return 0
         return matches / positions
 
+    # average distance of `entry` to every OTHER entry in `entries`; `entry` itself may or may not be
+    # one of `entries` (clean length outliers are scored against the length-filtered set)
     def average_distance(entry, entries):
-        if len(entries) == 1:
+        others = [other for other in entries if other is not entry]
+        if not len(others):
             return 0
         total = 0
-        for other in entries:
-            if other is entry:
-                continue
+        for other in others:
             sim = pairwise_similarity(entry['align_sequence'], other['align_sequence'])
             total += (1 - sim)
-        return total / (len(entries) - 1)
+        return total / len(others)
 
     # rank candidates by average distance, then gaps, then length (longer preferred). The trailing
     # index is a deterministic tiebreaker that also keeps the sort from ever comparing the entries.
-    ranked = []
-    for idx, entry in enumerate(filtered_entries):
-        avg_dist = average_distance(entry, filtered_entries)
-        ranked.append((avg_dist, entry['gap_count'], -entry['length'], entry['is_partial'], entry['align_sequence'], idx))
+    def rank(candidates):
+        ranked = []
+        for idx, entry in enumerate(candidates):
+            avg_dist = average_distance(entry, filtered_entries)
+            ranked.append((avg_dist, entry['gap_count'], -entry['length'], entry['is_partial'], entry['align_sequence'], idx))
+        ranked.sort()
+        return [candidates[r[5]] for r in ranked]
 
-    ranked.sort()
+    # prefer non-partial medoid if available; all sequences may be partial
+    def best_of(ranked_entries):
+        for entry in ranked_entries:
+            if not entry['is_partial']:
+                return entry
+        return ranked_entries[0]
 
-    # prefer non-partial medoid if available
-    for _, _, _, is_partial, _, idx in ranked:
-        if not is_partial:
-            return filtered_entries[idx]
+    ranked_entries = rank(filtered_entries)
+    medoid = best_of(ranked_entries)
 
-    # all sequences are partial
-    return filtered_entries[ranked[0][5]]
+    if is_clean(medoid):
+        return medoid, None
+
+    # the medoid can't be used: take the best clean gene within the length window, and only if there is
+    # none, the best clean length outlier
+    clean_in_window = [e for e in ranked_entries if is_clean(e)]
+    if len(clean_in_window):
+        return best_of(clean_in_window), 'clean-fallback'
+
+    clean_outliers = [e for e in sequence_entries if not any(e is f for f in filtered_entries) and is_clean(e)]
+    if len(clean_outliers):
+        return best_of(rank(clean_outliers)), 'clean-fallback'
+
+    # no gene is clean: the medoid remains the best representative of the cluster
+    return medoid, 'unclean'
 
 
 def get_column_data_from_TAB_delim_file(input_file_path, column_indices=[], expected_number_of_fields=None, separator='\t'):

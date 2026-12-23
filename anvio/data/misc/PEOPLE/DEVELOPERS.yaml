@@ -1,6 +1,6 @@
 - github: meren
   name: A. Murat Eren (Meren)
-  twitter: merenbey
+  bluesky: merenbey.bsky.social
   web: http://merenlab.org
   avatar: meren.jpg
   email: a.murat.eren@gmail.com
@@ -45,7 +45,7 @@
 
 - github: FlorianTrigodet
   name: Florian Trigodet
-  email: trigodet.florian@gmail.com
+  email: florian.trigodet@hifmb.de
   git_records:
     - trigodet.florian@gmail.com
     - frigodet@MED42038.local
@@ -160,7 +160,7 @@
 
 - github: ivagljiva
   name: Iva Veseli
-  email: iva.veseli@gmail.com
+  email: iva.veseli@hifmb.de
   git_records:
     - iva.veseli@gmail.com
     - iveseli@uchicago.edu
@@ -338,17 +338,21 @@
   email: ozcanesen@gmail.com
   git_records:
     - ozcanesen@gmail.com
-  twitter: ozcanesen
+  bluesky: ozcan.me
   avatar: ozcan.jpg
-  web: http://blog.ozcanesen.com/
   bio: "Computer engineer interested in developing tools for the visualization of complex data."
   intellectual-contributions:
     - contribution: "Spearheaded the development of interactive interfaces of anvi'o"
     - contribution: "Implemented the framework for seamless migration of anvi'o databases between versions"
   affiliations:
+    - title: Senior AI Engineer
+      inst: Galytix
+      inst_link: https://www.galytix.com/
+      current: true
     - title: Programmer
       inst: The Department of Medicine at the University of Chicago
       inst_link: http://medicine.uchicago.edu/
+      current: false
 
 - github: mahmoudyousef98
   name: Mahmoud Yousef
@@ -629,6 +633,7 @@
   email: benjamin.coltman@univie.ac.at
   git_records:
     - benjamin.coltman@univie.ac.at
+    - ben-coltman@live.co.uk
   linkedin: bencoltman
   orcid: 0000-0001-8573-0229
   bio: "Bioinformatician working on simplifying microbiome complexity"
@@ -860,13 +865,18 @@
   git_records:
     - isa.wilkie@googlemail.com
   linkedin: isabella-wilkie-337a62162
+  bluesky: iwilkie.bsky.social
   orcid: 0000-0003-1072-8081
   bio: "Marine microbiologist specialising in bioinformatic analysis of microbial populations, with experience developing pipelines for metagenomics, structural annotation, and population-level variation."
   affiliations:
     - title: Postdoctoral Scientist
+      inst: Institute for Chemistry and Biology of the Marine Environment, University of Oldenburg
+      inst_link: https://uol.de/icbm
+      current: true
+    - title: Postdoctoral Scientist
       inst: Max-Planck-Institute for Marine Microbiology
       inst_link: https://www.mpi-bremen.de/
-      current: true
+      current: false
 
 - github: l-gallucci
   name: Luigi Gallucci

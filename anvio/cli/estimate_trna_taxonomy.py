@@ -11,7 +11,7 @@ import anvio.taxonomyops.trna as trnataxonomyops
 from anvio.errors import ConfigError, FilesNPathsError
 
 
-__copyright__ = "Copyleft 2015-2024, The Anvi'o Project (http://anvio.org/)"
+__copyright__ = "Copyleft 2015-2026, The Anvi'o Project (http://anvio.org/)"
 __credits__ = []
 __license__ = "GPL 3.0"
 __version__ = anvio.__version__
@@ -36,6 +36,12 @@ def main():
             if args.anticodon_for_metagenome_mode:
                 anticodon = args.anticodon_for_metagenome_mode
                 genomic_sequence = args.dna_sequence
+
+                if anticodon not in trnataxonomyops.ctx.anticodons:
+                    known_anticodons = ', '.join(trnataxonomyops.ctx.anticodons)
+                    raise ConfigError(f"You gave `--anticodon-for-metagenome-mode` the anticodon "
+                                      f"'{anticodon}', for which anvi'o has no tRNA taxonomy "
+                                      f"database. Please use one of these: {known_anticodons}.")
             else:
                 # learn about the anticodon
                 import anvio.trnaidentifier as trnaidentifier
@@ -48,10 +54,17 @@ def main():
                 # Allow for args.dna_sequence to be a tRNA transcript: remove the 3'-CCA acceptor
                 # regardless of whether it is encoded in the gene or added post-transcriptionally.
                 genomic_sequence = args.dna_sequence[: -3] if sequence_profile.has_encoded_acceptor else args.dna_sequence
-            anticodon = sequence_profile.predicted_profile.anticodon_seq
+                anticodon = sequence_profile.predicted_profile.anticodon_seq
 
-            if not anticodon:
-                raise ConfigError("Anvi'o couldn't identify the anticodon in this sequence. Perhaps it is not a proper tRNA sequence?")
+                if not anticodon:
+                    raise ConfigError("Anvi'o couldn't identify the anticodon in this sequence. "
+                                      "Perhaps it is not a proper tRNA sequence?")
+
+                if anticodon not in trnataxonomyops.ctx.anticodons:
+                    raise ConfigError(f"Anvi'o found the anticodon '{anticodon}' in this sequence "
+                                      f"but has no tRNA taxonomy database for it. You can choose "
+                                      f"the database to search by giving its anticodon with "
+                                      f"`--anticodon-for-metagenome-mode`.")
 
             # setup search
             fasta_formatted_sequence = f'>{anticodon}\n{genomic_sequence}'
@@ -143,7 +156,7 @@ def get_args():
     groupG.add_argument(*anvio.A('update-profile-db-with-taxonomy'), **anvio.K('update-profile-db-with-taxonomy'))
 
     groupH = parser.add_argument_group('BORING', "Options that you will likely never need.")
-    groupH.add_argument(*anvio.A('taxonomy-database'), **anvio.K('taxonomy-database'))
+    groupH.add_argument(*anvio.A('trna-taxonomy-data-dir'), **anvio.K('trna-taxonomy-data-dir'))
 
     return parser.get_args(parser)
 

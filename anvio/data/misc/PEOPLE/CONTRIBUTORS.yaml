@@ -98,6 +98,7 @@
   name: Simon Roux
   avatar: bio-simroux.jpg
   twitter: simroux_virus
+  bluesky: simrouxvirus.bsky.social
   email: sroux@lbl.gov
   git_records:
     - sroux@lbl.gov
@@ -113,6 +114,7 @@
 - github: xvazquezc
   name: Xabier Vázquez-Campos
   twitter: XabiVC
+  bluesky: xabivc.bsky.social
   web: https://www.researchgate.net/profile/Xabier-Vazquez-Campos
   avatar: bio-xabi.jpg
   email: xvazquezc@gmail.com
@@ -282,4 +284,3 @@
       inst: Department of Microbiology, University of Helsinki
       inst_link: https://www.helsinki.fi/en/faculty-agriculture-and-forestry/research/disciplines/microbiology
       current: true
-

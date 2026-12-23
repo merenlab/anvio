@@ -622,12 +622,22 @@ class BinSplitter(summarizer.Bin, XSplitter):
                                                                                    self.summary.a_meta['contigs_db_hash'],
                                                                                    db_variant=self.db_variant)
 
+        identity_histograms_stored = parent_profile_auxiliary.identity_histograms_stored()
+
         for split_name in self.split_names:
             sample_coverages = parent_profile_auxiliary.get(split_name)
             for sample_name in sample_coverages:
                 bin_profile_auxiliary.append(split_name, sample_name, sample_coverages[sample_name])
 
+            if identity_histograms_stored:
+                for sample_name, (num_below_min, histogram) in parent_profile_auxiliary.get_identity_histograms(split_name).items():
+                    bin_profile_auxiliary.append_identity_histogram(split_name, sample_name, num_below_min, histogram)
+
         bin_profile_auxiliary.store()
+
+        if identity_histograms_stored:
+            bin_profile_auxiliary.set_identity_histogram_meta(parent_profile_auxiliary.get_identity_histogram_bins())
+
         bin_profile_auxiliary.close()
         parent_profile_auxiliary.close()
 
@@ -687,6 +697,11 @@ class BinSplitter(summarizer.Bin, XSplitter):
                     tables[new_table_name] = ('item', contig_names_in_bin)
                 else:
                     tables[new_table_name] = ('item', self.split_names)
+
+        # the number of reads tables follow the same structure as view tables (and are already created by `touch`)
+        tables[t.num_reads_splits_table_name] = ('item', self.split_names)
+        tables[t.num_reads_contigs_table_name] = ('item', contig_names_in_bin)
+        tables[t.zero_read_splits_table_name] = ('item', self.split_names)
 
         # copy zero_coverage tables for splits/contigs in this bin
         tables[t.zero_coverage_splits_table_name] = ('item', self.split_names)
