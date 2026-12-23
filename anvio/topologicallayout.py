@@ -58,8 +58,10 @@ def _impact_of(nodes, gc_size):
 
 def _build_layout_graph(G):
     """Working copy of G with virtual START/STOP brackets added.
-    Every original edge gets weight=-1 so Bellman-Ford yields the
-    longest path."""
+    Every original edge gets weight=-1. The spine search no longer reads
+    these weights (see `_find_spine`), but later passes do: the bracket
+    edges injected after it get weight=0, and the layout tells them apart
+    from real edges by that."""
     L = nx.DiGraph()
     L.add_nodes_from(G.nodes(data=True))
     for u, v, data in G.edges(data=True):
@@ -73,6 +75,46 @@ def _build_layout_graph(G):
     for s in sinks:
         L.add_edge(s, STOP_NODE, weight=-1)
     return L
+
+
+def _find_spine(L, gc_size):
+    """The spine is the longest START -> STOP path in L, counted in nodes.
+
+    L is a DAG, so one pass over a topological order finds it in O(V + E).
+    Many paths are often equally long. Among those, this function picks the
+    one that carries the most genomes, i.e. the largest sum of `gc_size`
+    (the number of genomes with a gene call in a node) over the spine nodes,
+    which is the same measure `_impact_of` uses to rank branches. Every node
+    keeps the best (length, genome weight) pair over its predecessors, and
+    comparing these pairs lexicographically yields a path that is optimal in
+    both. If predecessors still tie, the one with the smallest name wins, so
+    the spine depends on the graph alone and never on the order in which
+    networkx, sets, or dicts happen to iterate.
+
+    This replaces `nx.bellman_ford_path` on the weight=-1 edges, which finds
+    a path of the same length, but takes seconds to minutes on large graphs
+    and breaks ties by the order of its internal queue.
+
+    Note that `nx.dag_longest_path(L, weight="weight")` would be wrong here,
+    since it would read the weight=-1 edges as negative lengths.
+    """
+    # START sits at length 1 and carries no genomes. Every other node of L is
+    # reachable from START by construction (see `_build_layout_graph`), so
+    # each one will have at least one scored predecessor when its turn comes.
+    best = {START_NODE: (1, 0)}
+    previous = {}
+    for node in nx.topological_sort(L):
+        if node == START_NODE:
+            continue
+        pred = min(L.predecessors(node), key=lambda p: (-best[p][0], -best[p][1], str(p)))
+        best[node] = (best[pred][0] + 1, best[pred][1] + gc_size.get(node, 0))
+        previous[node] = pred
+
+    spine = [STOP_NODE]
+    while spine[-1] != START_NODE:
+        spine.append(previous[spine[-1]])
+    spine.reverse()
+    return spine
 
 
 def _inject_bracket_edges(L, spine, gc_size, total_genomes):
@@ -577,7 +619,7 @@ class TopologicalLayout():
 
         L = _build_layout_graph(sub)
 
-        spine = nx.bellman_ford_path(L, START_NODE, STOP_NODE, weight="weight")
+        spine = _find_spine(L, gc_size)
         spine_set = set(spine) - {START_NODE, STOP_NODE}
         self.run.info("Spine length", len(spine_set))
 
