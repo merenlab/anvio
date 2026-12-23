@@ -24,6 +24,22 @@ anvi-gen-genomes-storage -e external-genomes.txt \
                          -o TEST-GENOMES.db \
                          --no-progress
 
+INFO "Checking multiple hits from the same annotation source in genomes storage"
+# Gene 106 in E_faecalis_6240 has two KOfam hits. K18941 has the lower E-value.
+anvi-gen-genomes-storage -e external-genomes.txt \
+                         -o ALL-HITS-GENOMES.db \
+                         --return-all-function-hits-for-each-gene \
+                         --no-progress
+
+for mode in TEST ALL-HITS; do
+    anvi-export-table "$mode-GENOMES.db" --table gene_function_calls \
+                      --fields genome_name,gene_callers_id,source,accession \
+                      -o "$mode-functions.txt" --no-progress
+done
+
+grep -Fxq $'E_faecalis_6240\t106\tKOfam\tK18941' TEST-functions.txt
+grep -Exq $'E_faecalis_6240\t106\tKOfam\t(K02483!!!K18941|K18941!!!K02483)' ALL-HITS-functions.txt
+
 INFO "Running the pangenome analysis with default parameters"
 anvi-pan-genome -g TEST-GENOMES.db \
                 -n TEST \
