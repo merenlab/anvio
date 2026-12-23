@@ -4063,7 +4063,7 @@ class TRNASeqDataset(object):
         position of the adjacent 5' nt."""
         count_of_Nq_with_indels = 0
         dict_M = self.dict_M
-        match_df = self.rank_indel_alignments(match_df, queries_are_Nb)
+        match_df = self.rank_indel_alignments(match_df, dict_N, queries_are_Nb)
         for name_Nq, match_df_Nq in match_df.groupby('Nq_name'):
             if len(set(match_df_Nq['M_name'])) > 1:
                 # Ignore Nq with indels that can arise from multiple M for simplicity's sake. This
@@ -4183,7 +4183,7 @@ class TRNASeqDataset(object):
         return count_of_Nq_with_indels
 
 
-    def rank_indel_alignments(self, match_df, queries_are_Nb):
+    def rank_indel_alignments(self, match_df, dict_N, queries_are_Nb):
         """This helper method for `process_Nq_with_indels` removes alignments that do not show Nq to
         be a variant of M with indels, and sorts the others to put the best one of each Nq first.
 
@@ -4221,6 +4221,14 @@ class TRNASeqDataset(object):
             # this would be the only case in the workflow where the 5' part of a chimera is counted
             # as tRNA.
             are_variants = stops_Nq_in_M - lengths_M <= self.max_length_3prime_terminus
+            if dict_N is dict_Nf:
+                # Do not trim Nf that hold more of a tRNA than M or Nb: those that start before an
+                # incomplete M, and complete ones that start before Nb in M. Other Nf can have extra
+                # 5' nts before Nb.
+                are_M_complete = match_df['M_name'].map({name_M: bool(dict_Nf[name_M].has_complete_feature_set) for name_M in dict_M})
+                are_Nq_complete = match_df['Nq_name'].map(lambda name_Nq: bool(dict_Nf[name_Nq].has_complete_feature_set))
+                are_variants &= (starts_Nq_in_M >= 0) | are_M_complete
+                are_variants &= (unmatched_5prime_nt_counts == 0) | ~are_Nq_complete
         else:
             # Nq must align to the 3' end of M.
             are_variants = stops_Nq_in_M == lengths_M
