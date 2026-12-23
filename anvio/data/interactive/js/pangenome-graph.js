@@ -17,6 +17,7 @@ class PangenomeGraphUserInterface {
         this.current_bin_number = 1;
         this.data = null;
         this.settings_dict = {};
+        this._initial_data_is_current = false;
         this.state = 'default';
         this.server_offline = false;
 
@@ -1500,10 +1501,24 @@ class PangenomeGraphUserInterface {
             return;
         }
 
-        if (JSON.stringify(this.settings_dict) !== JSON.stringify(new_settings_dict)) {
+        const needs_rerun = JSON.stringify(this.settings_dict) !== JSON.stringify(new_settings_dict);
+
+        if (needs_rerun) {
             this.rerun_JSON(new_settings_dict);
         }
-        
+
+        // On the very first draw, `this.data` is what initialize_JSON has just received,
+        // and get_pangraph_json_data would send back the very same thing unless the layout
+        // was re-run above. For a large graph that is many megabytes to serialize, send,
+        // and parse a second time for nothing, so draw what is already here.
+        const initial_data_is_current = this._initial_data_is_current && !needs_rerun;
+        this._initial_data_is_current = false;
+
+        if (initial_data_is_current) {
+            this.draw_received_data(this.data, new_settings_dict, on_complete);
+            return;
+        }
+
         $('#svgbox').css('opacity', '0.2');
 
         $.ajax({
@@ -1513,32 +1528,37 @@ class PangenomeGraphUserInterface {
             contentType: "application/json",
             dataType: "json",
             success: (data) => {
-                this.data = data['data'];
-                this.initialize_variables();
-                // Dropping genomes can dissolve a component or split one in two, so the
-                // dropdown is rebuilt here rather than only at startup. The server has
-                // already fallen back to the lowest-numbered component if the one we
-                // asked for is gone, so follow whatever it decided to send back.
-                this.populate_component_select();
-                new_settings_dict['component'] = this.data['meta']['component'];
-                $('#component_select').val(new_settings_dict['component']);
-                this.settings_dict = JSON.parse(JSON.stringify(new_settings_dict));
-                this.main_draw();
-                $('#svgbox').css('opacity', '');
-                // start_draw is also bound directly as a jQuery event handler
-                // (#redraw click, #component_select change), so on_complete may
-                // arrive as an Event object -- guard against non-functions.
-                if (typeof on_complete === 'function') requestAnimationFrame(() => requestAnimationFrame(on_complete));
-                if (!this._description_panel_shown && description_panel.description) {
-                    this._description_panel_shown = true;
-                    description_panel.show();
-                }
+                this.draw_received_data(data['data'], new_settings_dict, on_complete);
             },
             error: (err) => {
                 $('#svgbox').css('opacity', '');
                 toastr.error('Failed to reload pan-graph data.', 'Error');
             }
         })
+    }
+
+    // The second half of start_draw: take the graph data from the server and draw it.
+    draw_received_data(data, new_settings_dict, on_complete) {
+        this.data = data;
+        this.initialize_variables();
+        // Dropping genomes can dissolve a component or split one in two, so the
+        // dropdown is rebuilt here rather than only at startup. The server has
+        // already fallen back to the lowest-numbered component if the one we
+        // asked for is gone, so follow whatever it decided to send back.
+        this.populate_component_select();
+        new_settings_dict['component'] = this.data['meta']['component'];
+        $('#component_select').val(new_settings_dict['component']);
+        this.settings_dict = JSON.parse(JSON.stringify(new_settings_dict));
+        this.main_draw();
+        $('#svgbox').css('opacity', '');
+        // start_draw is also bound directly as a jQuery event handler
+        // (#redraw click, #component_select change), so on_complete may
+        // arrive as an Event object -- guard against non-functions.
+        if (typeof on_complete === 'function') requestAnimationFrame(() => requestAnimationFrame(on_complete));
+        if (!this._description_panel_shown && description_panel.description) {
+            this._description_panel_shown = true;
+            description_panel.show();
+        }
     }
 
     hide_tippy(instance) {
@@ -2486,6 +2506,8 @@ class PangenomeGraphUserInterface {
                 this.initialize_user_interface();
                 this.set_UI_settings();
                 description_panel.setup(this.data['meta']['description']);
+                // lets the first start_draw use this data instead of fetching it again
+                this._initial_data_is_current = true;
                 this.start_draw(toggleLeftPanel);
             },
             error: (err) => {
