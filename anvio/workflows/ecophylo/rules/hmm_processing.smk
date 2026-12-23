@@ -241,7 +241,7 @@ rule filter_hmm_hits_by_model_coverage:
         else:
             no_hmm_hits_string = f"The hmm source {hmm_source} was not found in the hmm_hits of the contigs_db: {contigs_db}"
             print(no_hmm_hits_string)
-            with open(log, "w") as logfile:
+            with open(log[0], "w") as logfile:
                 logfile.write(no_hmm_hits_string)
         # Get hmm_hits.txt
         get_hmm_hits_txt(contigs_db, output.hmm_hits_filtered)

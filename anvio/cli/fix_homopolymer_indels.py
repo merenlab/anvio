@@ -2,6 +2,7 @@
 
 import os
 import sys
+import glob
 import xml.etree.ElementTree as ET
 
 import anvio
@@ -141,7 +142,7 @@ class RefBasedHomopolymerINDELCorrector:
 
         # clean after yourself unless --debug
         if not anvio.DEBUG:
-            for f in ['blast-log-file.txt', 'blast_output.xml', self.reference_fasta + '.nin', self.reference_fasta + '.nhr', self.reference_fasta + '.nsq']:
+            for f in ['blast-log-file.txt', 'blast_output.xml', *self.reference_db_paths]:
                 try:
                     os.remove(f)
                 except:
@@ -259,7 +260,15 @@ class RefBasedHomopolymerINDELCorrector:
         blast = BLAST(self.input_fasta, target_fasta=self.reference_fasta)
         blast.search_program = 'blastn'
         blast.search_output_path = self.blast_output_path
+        blast.log_file_path = 'blast-log-file.txt'
+
+        # Versions of BLAST write different database files, so the cleanup removes whichever files
+        # appear beside the reference FASTA while the database is made.
+        reference_paths_pattern = glob.escape(self.reference_fasta) + '.*'
+        paths_before_makedb = set(glob.glob(reference_paths_pattern))
         blast.makedb(dbtype='nucl')
+        self.reference_db_paths = set(glob.glob(reference_paths_pattern)) - paths_before_makedb
+
         blast.num_threads = self.num_threads
         blast.max_target_seqs = 1
         blast.blast(outputfmt='5')

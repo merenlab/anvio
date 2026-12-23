@@ -19,13 +19,14 @@ from collections import defaultdict
 
 import anvio
 import anvio.utils as utils
+import anvio.fastalib as fastalib
 import anvio.terminal as terminal
 import anvio.filesnpaths as filesnpaths
 
 from anvio.errors import ConfigError
 
 
-__copyright__ = "Copyleft 2015-2024, The Anvi'o Project (http://anvio.org/)"
+__copyright__ = "Copyleft 2015-2026, The Anvi'o Project (http://anvio.org/)"
 __credits__ = []
 __license__ = "GPL 3.0"
 __version__ = anvio.__version__
@@ -34,6 +35,10 @@ __email__ = "samuelmiller10@gmail.com"
 
 
 pp = terminal.pretty_print
+
+# A search with mismatches adds this nucleotide to the end of each target. In lowercase, it can be
+# told from the nucleotides of the target.
+EXTRA_NT = 'a'
 
 
 class Vmatch(object):
@@ -105,7 +110,7 @@ class Vmatch(object):
         if self.match_mode == 'query_substring_with_mismatches':
             if self.max_hamming_dist is None:
                 raise ConfigError("The match mode, 'query_substring_with_mismatches', requires the maximum Hamming distance argument.")
-            if self.max_hamming_dist % 1 != 0 or self.max_hamming_dist <= 1:
+            if self.max_hamming_dist % 1 != 0 or self.max_hamming_dist < 1:
                 raise ConfigError("The maximum allowed Hamming distance must be a positive integer.")
         else:
             if self.max_hamming_dist is not None:
@@ -114,7 +119,7 @@ class Vmatch(object):
         if self.match_mode == 'query_substring_with_indels':
             if self.max_edit_dist is None:
                 raise ConfigError("The match mode, 'query_substring_with_indels', requires the maximum edit (Levenshtein) distance argument.")
-            if self.max_edit_dist % 1 != 0 or self.max_edit_dist <= 1:
+            if self.max_edit_dist % 1 != 0 or self.max_edit_dist < 1:
                 raise ConfigError("The maximum allowed edit (Levenshtein) distance must be a positive integer.")
         else:
             if self.max_edit_dist is not None:
@@ -193,10 +198,14 @@ class Vmatch(object):
                        '-tis', '-suf', '-sti1', '-lcp', '-bck',
                        '-v']
         else:
+            if self.match_mode == 'query_substring_with_mismatches':
+                fasta_db_path = self.write_targets_with_extra_nt()
+            else:
+                fasta_db_path = self.fasta_db_path
             # `-ois` produces an index table of original sequences and is needed to output sequence alignments.
             # `-skp` produces an index table used in finding whole queries with mismatches.
             command = ['mkvtree',
-                       '-db', f'{self.fasta_db_path}',
+                       '-db', f'{fasta_db_path}',
                        '-dna',
                        '-indexname', f'{self.index_path}',
                        '-pl',
@@ -210,7 +219,31 @@ class Vmatch(object):
         self.progress.end()
 
 
+    def write_targets_with_extra_nt(self):
+        """Write a copy of the target FASTA file with a nucleotide added to the end of each sequence.
+
+        In a search with mismatches, Vmatch misses some of the alignments that end at the last
+        nucleotide of a target. Which ones it misses depends on the order of the targets in the file.
+        It misses none if another nucleotide follows. Exact searches and searches with indels do not
+        need this, as they miss none."""
+        fasta_db_path = os.path.join(self.temp_dir, 'targets_with_extra_nt.fa')
+        targets = fastalib.SequenceSource(self.fasta_db_path)
+        with open(fasta_db_path, 'w') as fasta_file:
+            while next(targets):
+                fasta_file.write(f">{targets.id}\n{targets.seq}{EXTRA_NT}\n")
+        targets.close()
+
+        return fasta_db_path
+
+
     def search_queries(self, make_index=True):
+        full_output_path = os.path.join(self.temp_dir, 'parsed_output.tsv')
+        if (filesnpaths.is_file_empty(self.fasta_query_path)
+            or filesnpaths.is_file_empty(self.fasta_db_path)):
+            # Vmatch does not accept an empty file. Return the table of a search without matches.
+            open(full_output_path, 'w').close()
+            return self.load_matches(full_output_path)
+
         if make_index:
             self.make_index()
 
@@ -240,8 +273,8 @@ class Vmatch(object):
             unprocessed_chunk_dict[unprocessed_chunk_num]['query_path'] = query_chunk_path
             output_chunk_path = os.path.join(self.temp_dir, 'output.txt')
             unprocessed_chunk_dict[unprocessed_chunk_num]['output_path'] = output_chunk_path
-            # Change the chunk stop to the number of lines in the query file.
-            chunk_stop = total_lines
+            # The search of this chunk is started here, so leave none for the loop over chunks.
+            chunk_start = total_lines
 
             if match_mode == 'exact_query_substring':
                 command = ['vmatch',
@@ -276,7 +309,9 @@ class Vmatch(object):
                            f'{self.index_path}']
             output_chunk_file = open(output_chunk_path, 'w', encoding='utf-8')
             unprocessed_chunk_dict[unprocessed_chunk_num]['output_file'] = output_chunk_file
-            subprocess = utils.start_command(command, self.log_path, stdout=output_chunk_file, remove_log_file_if_exists=False)
+            with open(self.log_path, 'a') as log_file:
+                subprocess = utils.start_command(command, self.log_path, stdout=output_chunk_file,
+                                                 stderr=log_file, remove_log_file_if_exists=False)
             unprocessed_chunk_dict[unprocessed_chunk_num]['subprocess'] = subprocess
 
         # Chunk output parsing can lag behind vmatch, so distribute parsing jobs to multiple
@@ -287,7 +322,6 @@ class Vmatch(object):
         output_queue = manager.Queue()
         # Rather than passing parsed DataFrames through a pipe for each chunk, append them to a full
         # output table file. Use a lock to prevent multiple processes from writing at once.
-        full_output_path = os.path.join(self.temp_dir, 'parsed_output.tsv')
         lock = multiprocessing.Lock()
         parsing_processes = [multiprocessing.Process(target=parsing_worker,
                                                      args=(input_queue,
@@ -357,7 +391,10 @@ class Vmatch(object):
                                    f'{self.index_path}']
                     output_chunk_file = open(output_chunk_path, 'w', encoding='utf-8')
                     unprocessed_chunk_dict[unprocessed_chunk_num]['output_file'] = output_chunk_file
-                    subprocess = utils.start_command(command, self.log_path, stdout=output_chunk_file, remove_log_file_if_exists=False)
+                    with open(self.log_path, 'a') as log_file:
+                        subprocess = utils.start_command(command, self.log_path,
+                                                         stdout=output_chunk_file, stderr=log_file,
+                                                         remove_log_file_if_exists=False)
                     unprocessed_chunk_dict[unprocessed_chunk_num]['subprocess'] = subprocess
 
                     self.progress.update_pid(pid)
@@ -371,11 +408,21 @@ class Vmatch(object):
             ret_val = None
             for chunk_num, chunk_subdict in unprocessed_chunk_dict.items():
                 ret_val = chunk_subdict['subprocess'].poll()
-                if ret_val == 0:
+                if ret_val is not None:
                     break
             else:
                 # Slow down the loop.
                 time.sleep(0.1)
+
+            # Parsing processes run until they are terminated below, unless they fail.
+            parsing_exit_codes = [p.exitcode for p in parsing_processes if p.exitcode is not None]
+
+            if ret_val or parsing_exit_codes:
+                # The search of a chunk or the parsing of its output failed, so end other searches.
+                for chunk_subdict in unprocessed_chunk_dict.values():
+                    chunk_subdict['subprocess'].terminate()
+                    chunk_subdict['subprocess'].wait()
+                break
 
             if ret_val == 0:
                 # Parse the output of a finished chunk.
@@ -404,9 +451,23 @@ class Vmatch(object):
         for p in parsing_processes:
             p.terminate()
             p.join()
+        self.progress.end()
 
-        # Load the concatenated chunked output.
-        self.progress.update_pid(pid)
+        if ret_val:
+            raise ConfigError(f"Vmatch failed with exit code {ret_val}. Please check the log file "
+                              f"to see what went wrong: '{self.log_path}'")
+        if parsing_exit_codes:
+            raise ConfigError(f"The output of Vmatch in '{self.temp_dir}' could not be parsed, as "
+                              f"a parsing process failed with exit code {parsing_exit_codes[0]}. "
+                              "The error message of this process, if there is one, should be shown "
+                              "above.")
+
+        return self.load_matches(full_output_path)
+
+
+    def load_matches(self, full_output_path):
+        """Load the parsed output of all chunks of queries, and remove the temp directory."""
+        self.progress.new("Vmatch")
         self.progress.update("Finalizing matches")
         if self.match_mode == 'exact_query_substring':
             output_df = pd.read_csv(full_output_path, sep='\t', header=None, names=['query_name',
@@ -417,7 +478,9 @@ class Vmatch(object):
             output_df = pd.read_csv(full_output_path, sep='\t', header=None, names=['query_name',
                                                                                     'target_name',
                                                                                     'query_start_in_target',
-                                                                                    'mismatch_positions'])
+                                                                                    'mismatch_positions'],
+                                    # A column of single positions would be read as integers.
+                                    dtype={'mismatch_positions': str})
         elif self.match_mode == 'query_substring_with_indels':
             output_df = pd.read_csv(full_output_path,
                                     sep='\t',
@@ -512,6 +575,7 @@ def parse_query_substrings_with_mismatches(output_path, align_output_length):
     for line in output_file:
         if parsing_align:
             if line[0] == 'S':
+                target_section = line[7: 7 + align_output_length]
                 prev_line_was_blank_after_align = False
                 prev_line_was_target = True
             elif line[0] == 'Q':
@@ -530,13 +594,14 @@ def parse_query_substrings_with_mismatches(output_path, align_output_length):
                 align_index += align_output_length
             elif prev_line_was_blank_after_align:
                 # A second blank line has now been encountered, indicating the end of a record.
-                if mismatch_positions:
+                # Ignore an alignment in which the query runs onto the extra nucleotide.
+                if mismatch_positions and EXTRA_NT not in target_section:
                     # Retain the query name, target name, query start in target, and mismatch positions in the query.
                     align_records.append((align_record[5],
                                           align_record[1],
                                           align_record[2],
                                           ','.join(mismatch_positions)))
-                    mismatch_positions = []
+                mismatch_positions = []
                 parsing_align = False
                 prev_line_was_blank_after_align = False
                 align_index = 0
@@ -698,7 +763,7 @@ def get_alignments_with_indels(align_record, query_align, target_align, edit_pos
         if target_align[edit_pos] == '-': # insertion
             if del_length:
                 # The insertion is the next edit after a del. The del is recorded here.
-                query_align_del_start = del_pos_in_align - running_query_gap_count + 1
+                query_align_del_start = del_pos_in_align - running_query_gap_count
                 target_align_del_start = del_pos_in_align - running_target_gap_count - del_length + 1
                 del_extensions = []
                 for indel_config_dict in indel_configs:
@@ -766,7 +831,7 @@ def get_alignments_with_indels(align_record, query_align, target_align, edit_pos
                 # insertion. The prior insertion is recorded here.
                 if edit_pos - insert_pos_in_align > 1:
                     query_align_insert_start = insert_pos_in_align - running_query_gap_count - insert_length + 1
-                    target_align_insert_start = insert_pos_in_align - running_target_gap_count + 1
+                    target_align_insert_start = insert_pos_in_align - running_target_gap_count
                     insert_extensions = []
                     for indel_config_dict in indel_configs:
                         if indel_config_dict['query_align_insert_starts']:
@@ -836,7 +901,7 @@ def get_alignments_with_indels(align_record, query_align, target_align, edit_pos
             if insert_length:
                 # The del is the next edit after an insertion. The insertion is recorded here.
                 query_align_insert_start = insert_pos_in_align - running_query_gap_count - insert_length + 1
-                target_align_insert_start = insert_pos_in_align - running_target_gap_count + 1
+                target_align_insert_start = insert_pos_in_align - running_target_gap_count
                 insert_extensions = []
                 for indel_config_dict in indel_configs:
                     if indel_config_dict['query_align_insert_starts']:
@@ -902,7 +967,7 @@ def get_alignments_with_indels(align_record, query_align, target_align, edit_pos
                 # A distinct del rather than an insertion or mismatch is the next edit after a del.
                 # The prior del is recorded here.
                 if edit_pos - del_pos_in_align > 1:
-                    query_align_del_start = del_pos_in_align - running_query_gap_count + 1
+                    query_align_del_start = del_pos_in_align - running_query_gap_count
                     target_align_del_start = del_pos_in_align - running_target_gap_count - del_length + 1
                     del_extensions = []
                     for indel_config_dict in indel_configs:
@@ -974,7 +1039,7 @@ def get_alignments_with_indels(align_record, query_align, target_align, edit_pos
         if insert_length:
             # The last edit was an insertion.
             query_align_insert_start = insert_pos_in_align - running_query_gap_count - insert_length + 1
-            target_align_insert_start = insert_pos_in_align - running_target_gap_count + 1
+            target_align_insert_start = insert_pos_in_align - running_target_gap_count
             insert_extensions = []
             for indel_config_dict in indel_configs:
                 if indel_config_dict['query_align_insert_starts']:
@@ -1035,7 +1100,7 @@ def get_alignments_with_indels(align_record, query_align, target_align, edit_pos
             indel_configs.extend(alt_configs)
         elif del_length:
             # The last edit was a deletion.
-            query_align_del_start = del_pos_in_align - running_query_gap_count + 1
+            query_align_del_start = del_pos_in_align - running_query_gap_count
             target_align_del_start = del_pos_in_align - running_target_gap_count - del_length + 1
             del_extensions = []
             for indel_config_dict in indel_configs:

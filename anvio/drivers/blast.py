@@ -95,6 +95,13 @@ class BLAST:
                               "Please check the log file here: '%s'" % (process, self.log_file_path))
 
 
+    def check_exit_code(self, exit_code, program):
+        if exit_code:
+            raise ConfigError(f"{program} failed with exit code {exit_code}, and its output may be "
+                              f"incomplete. Please check the log file to see what went wrong: "
+                              f"'{self.log_file_path}'")
+
+
     def makedb(self, output_db_path=None, dbtype='prot'):
         self.run.warning(None, header="NCBI BLAST MAKEDB", lc="green")
         if dbtype not in ['prot', 'nucl']:
@@ -108,14 +115,16 @@ class BLAST:
                     '-dbtype', dbtype,
                     '-out', output_db_path or self.target_fasta]
 
-        utils.run_command(cmd_line, self.log_file_path)
+        exit_code = utils.run_command(cmd_line, self.log_file_path)
 
         self.progress.end()
 
+        self.check_exit_code(exit_code, 'makeblastdb')
+
         if dbtype == 'prot':
-            expected_output = (output_db_path or self.target_fasta) + '*.phr'
+            expected_output = glob.escape(output_db_path or self.target_fasta) + '*.phr'
         elif dbtype == 'nucl':
-            expected_output = (output_db_path or self.target_fasta) + '*.nhr'
+            expected_output = glob.escape(output_db_path or self.target_fasta) + '*.nhr'
 
         self.check_output(expected_output, 'makeblastdb')
 
@@ -127,12 +136,16 @@ class BLAST:
         self.run.warning(None, header="NCBI BLAST SEARCH", lc="green")
         self.run.info("Additional params for BLAST", self.additional_params_for_blast, mc='green')
 
+        # get_blast_results reuses any table at self.search_output_path, so the table goes there
+        # only once the search has succeeded and the table is un-uniqued
+        incomplete_output_path = self.search_output_path + '.incomplete'
+
         cmd_line = [self.search_program,
                     '-query', self.query_fasta,
                     '-db', self.target_fasta,
                     '-evalue', self.evalue,
                     '-outfmt', str(outputfmt),
-                    '-out', self.search_output_path,
+                    '-out', incomplete_output_path,
                     '-num_threads', self.num_threads]
 
         if self.max_target_seqs:
@@ -152,14 +165,18 @@ class BLAST:
         self.progress.new('BLAST')
         self.progress.update('running search (using %s with %d thread(s)) ...' % (self.search_program, self.num_threads))
 
-        utils.run_command(cmd_line, self.log_file_path)
+        exit_code = utils.run_command(cmd_line, self.log_file_path)
 
         self.progress.end()
 
-        self.check_output(self.search_output_path, self.search_program)
+        self.check_exit_code(exit_code, self.search_program)
+        self.check_output(glob.escape(incomplete_output_path), self.search_program)
 
         if self.names_dict:
-            self.ununique_search_results()
+            self.ununique_search_results(incomplete_output_path)
+            os.replace(incomplete_output_path + '.unique', self.search_output_path + '.unique')
+
+        os.replace(incomplete_output_path, self.search_output_path)
 
         self.run.info('BLAST results', self.search_output_path)
 
@@ -188,21 +205,25 @@ class BLAST:
         self.progress.new('BLAST')
         self.progress.update('running search (using %s with %d thread(s)) ...' % (self.search_program, self.num_threads))
 
-        output = utils.run_command_STDIN(cmd_line, self.log_file_path, multisequence, remove_log_file_if_exists=False)
+        output, exit_code = utils.run_command_STDIN(cmd_line, self.log_file_path, multisequence,
+                                                    remove_log_file_if_exists=False,
+                                                    return_exit_code=True)
 
         self.progress.end()
+
+        self.check_exit_code(exit_code, self.search_program)
 
         self.run.info('Search results', '%d lines were returned from STDIN call' % len(output))
 
         return(output)
 
 
-    def ununique_search_results(self):
+    def ununique_search_results(self, search_output_path):
         self.run.info('self.names_dict is found', 'Un-uniqueing the tabular output.', quiet=True)
 
         self.progress.new('BLAST')
         self.progress.update('Un-uniqueing the tabular output ...')
 
-        utils.ununique_BLAST_tabular_output(self.search_output_path, self.names_dict)
+        utils.ununique_BLAST_tabular_output(search_output_path, self.names_dict)
 
         self.progress.end()
