@@ -3136,6 +3136,11 @@ class TRNASeqDataset(object):
             with open(intermed_file_path, 'rb') as f:
                 setattr(self, intermed_file_key, pkl.load(f))
 
+        # The database is incomplete until this run has replaced the tables of the previous one.
+        trnaseq_db = dbops.TRNASeqDatabase(self.trnaseq_db_path, quiet=True)
+        trnaseq_db.db.remove_meta_key_value_pair('trimmed_placements_recorded')
+        trnaseq_db.disconnect()
+
         with open(self.analysis_summary_path, 'a') as f:
             f.write(f"\nAnalysis restarted from the \"{checkpoint_name}\" checkpoint\n")
 
@@ -5301,7 +5306,8 @@ class TRNASeqDataset(object):
             trnaseq_db.db._exec_many(
                 f'''INSERT INTO trimmed_placements VALUES ({','.join('?' * len(tables.trnaseq_trimmed_placements_table_structure))})''',
                 rows)
-        # This is False in a database migrated from an earlier version, which has an empty table.
+        # This is False in a database migrated from an earlier version, which has an empty table. It
+        # has to be written last, because `anvi-merge-trnaseq` refuses a database without it.
         trnaseq_db.db.set_meta_value('trimmed_placements_recorded', True)
         trnaseq_db.disconnect()
 
@@ -5710,6 +5716,7 @@ class DatabaseMerger(object):
         self.num_trnaseq_dbs = len(self.trnaseq_db_sample_ids)
 
         self.check_trnaseq_db_versions()
+        self.check_trnaseq_dbs_are_complete()
 
         self.out_dir = filesnpaths.check_output_directory(self.out_dir, ok_if_exists=self.overwrite_out_dest)
         self.out_dir = os.path.abspath(self.out_dir)
@@ -5769,6 +5776,28 @@ class DatabaseMerger(object):
             else:
                 raise ConfigError("Not all input tRNA-seq dbs have the same version number. "
                                   f"Here is the version number of each db:\n{trnaseq_db_version_report}")
+
+
+    def check_trnaseq_dbs_are_complete(self):
+        """Check that `anvi-trnaseq` finished the input tRNA-seq databases."""
+        incomplete_db_paths = []
+        for trnaseq_db_path, trnaseq_db_info_dict in self.trnaseq_dbs_info_dict.items():
+            trnaseq_db = dbops.TRNASeqDatabase(trnaseq_db_path)
+            row_count_M = trnaseq_db.db.get_row_counts_from_table('modified')
+            trnaseq_db.disconnect()
+
+            # `anvi-trnaseq` writes `trimmed_placements_recorded` last. A database migrated from an
+            # earlier version always has it, so also check the table of M, the last in that version.
+            if ('trimmed_placements_recorded' not in trnaseq_db_info_dict
+                or 'count_M' not in trnaseq_db_info_dict
+                or row_count_M < int(trnaseq_db_info_dict['count_M'])):
+                incomplete_db_paths.append(trnaseq_db_path)
+
+        if incomplete_db_paths:
+            raise ConfigError("These tRNA-seq databases are incomplete: "
+                              f"{', '.join(incomplete_db_paths)}. `anvi-trnaseq` is either still "
+                              "working on them, or it was stopped before it finished. If it was "
+                              "stopped, please run it again on these samples.")
 
 
     def set_treatment_preference(self):
