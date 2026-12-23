@@ -1768,6 +1768,13 @@ class TRNASeqDataset(object):
             or not load_checkpoint):
             # Do the steps between the "profile" and "normalize" checkpoints.
 
+            if not self.dict_Uf:
+                raise ConfigError(f"None of the reads in '{self.input_fasta_path}' was recognized "
+                                  "as tRNA. Recognition starts from the 3' end of a read, so "
+                                  "please make sure that the reads are not reverse complements, "
+                                  "that they do not end in adapters, and that "
+                                  "`--threeprime-termini` contains the 3' ends that you expect.")
+
             # Trim 5' and 3' ends of Uf, forming Tf.
             self.trim_trna_ends()
             # Trim 3' ends of Uc, forming Tc.
@@ -1845,7 +1852,8 @@ class TRNASeqDataset(object):
             or not load_checkpoint):
             # Do the steps between the "substitutions" and "indels" checkpoint.
 
-            if self.skip_indel_profiling:
+            if self.skip_indel_profiling or not self.dict_M:
+                # Indels are found by comparison to modified sequences.
                 trnaseq_db = dbops.TRNASeqDatabase(self.trnaseq_db_path, quiet=True)
                 set_meta_value = trnaseq_db.db.set_meta_value
                 set_meta_value('count_Nqf_with_indels', 0)
@@ -2135,7 +2143,12 @@ class TRNASeqDataset(object):
                     input_count += 1
 
             while fetched_profile_count < interval_stop:
-                profile, read_count = output_queue.get()
+                raise_if_process_failed(processes, "finding tRNA features in reads", self.progress)
+                try:
+                    # Check the processes again after 1 s without a result.
+                    profile, read_count = output_queue.get(timeout=1)
+                except queue.Empty:
+                    continue
                 fetched_profile_count += 1
 
                 name = profile.name
@@ -2162,11 +2175,13 @@ class TRNASeqDataset(object):
         get_summary_line = self.get_summary_line
         with open(self.analysis_summary_path, 'a') as f:
             f.write(get_summary_line("Time elapsed profiling tRNA (min)", time.time() - start_time, is_time_value=True))
+            f.write(get_summary_line("Reads left out due to ambiguous nts", self.ambig_read_count))
             f.write(get_summary_line("Reads processed", total_read_count))
             f.write(get_summary_line("Unique seqs processed", total_uniq_count))
 
         self.progress.end()
 
+        self.run.info("Reads left out due to ambiguous nts", self.ambig_read_count, mc='green')
         self.run.info("Reads processed", total_read_count, mc='green')
         self.run.info("Unique seqs processed", total_uniq_count, mc='green')
 
@@ -2178,7 +2193,10 @@ class TRNASeqDataset(object):
 
 
     def unique_reads(self):
-        """Dereplicate input reads."""
+        """Dereplicate input reads.
+
+        Reads with letters other than A, C, G, and T, such as N, are left out, as neither base pairs
+        nor substitutions are defined for them."""
         self.progress.new("Loading reads")
         self.progress.update("...")
 
@@ -2186,15 +2204,25 @@ class TRNASeqDataset(object):
         names = []
         seqs = []
         read_count = 0
+        ambig_read_count = 0
+        unambig_nts = set(UNAMBIG_NTS)
         while next(fasta):
+            if not unambig_nts.issuperset(fasta.seq):
+                ambig_read_count += 1
+                continue
             names.append(fasta.id)
             seqs.append(fasta.seq)
             read_count += 1
         fasta.close()
         self.read_count = read_count
+        self.ambig_read_count = ambig_read_count
 
         self.progress.end()
 
+        if not seqs:
+            raise ConfigError(f"All of the reads in '{self.input_fasta_path}' have letters other "
+                              "than A, C, G, and T, such as N. `anvi-trnaseq` leaves out these "
+                              "reads, so there is nothing to analyze.")
 
         self.progress.new("Dereplicating reads")
         self.progress.update("...")
@@ -3108,6 +3136,11 @@ class TRNASeqDataset(object):
             with open(intermed_file_path, 'rb') as f:
                 setattr(self, intermed_file_key, pkl.load(f))
 
+        # The database is incomplete until this run has replaced the tables of the previous one.
+        trnaseq_db = dbops.TRNASeqDatabase(self.trnaseq_db_path, quiet=True)
+        trnaseq_db.db.remove_meta_key_value_pair('trimmed_placements_recorded')
+        trnaseq_db.disconnect()
+
         with open(self.analysis_summary_path, 'a') as f:
             f.write(f"\nAnalysis restarted from the \"{checkpoint_name}\" checkpoint\n")
 
@@ -3963,7 +3996,8 @@ class TRNASeqDataset(object):
                                              fasta_query_file=fasta_path_Nqf,
                                              num_threads=self.num_threads,
                                              query_chunk_size=count_Nqf // self.num_threads + 1 if count_Nqf < Vmatch.QUERY_CHUNK_SIZE_DEFAULT else 0,
-                                             max_edit_dist=math.ceil(max_length_Nqf * self.max_indel_freq),
+                                             # The distance must be at least 1, even without Nqf.
+                                             max_edit_dist=math.ceil(max(max_length_Nqf, 1) * self.max_indel_freq),
                                              min_ident=int(100 - 100 * self.max_indel_freq),
                                              align_output_length=10, # This value is chosen to speed up alignment parsing in Vmatch output.
                                              temp_dir=temp_dir_path,
@@ -4023,7 +4057,7 @@ class TRNASeqDataset(object):
                                              fasta_query_file=fasta_path_Nc,
                                              num_threads=self.num_threads,
                                              query_chunk_size=count_Nc // self.num_threads + 1 if count_Nc < Vmatch.QUERY_CHUNK_SIZE_DEFAULT else 0,
-                                             max_edit_dist=math.ceil(max_length_Nc * self.max_indel_freq),
+                                             max_edit_dist=math.ceil(max(max_length_Nc, 1) * self.max_indel_freq),
                                              min_ident=int(100 - 100 * self.max_indel_freq),
                                              align_output_length=10,
                                              temp_dir=temp_dir_path,
@@ -5272,7 +5306,8 @@ class TRNASeqDataset(object):
             trnaseq_db.db._exec_many(
                 f'''INSERT INTO trimmed_placements VALUES ({','.join('?' * len(tables.trnaseq_trimmed_placements_table_structure))})''',
                 rows)
-        # This is False in a database migrated from an earlier version, which has an empty table.
+        # This is False in a database migrated from an earlier version, which has an empty table. It
+        # has to be written last, because `anvi-merge-trnaseq` refuses a database without it.
         trnaseq_db.db.set_meta_value('trimmed_placements_recorded', True)
         trnaseq_db.disconnect()
 
@@ -5331,6 +5366,26 @@ def profile_worker(input_queue, output_queue, profiler):
     while True:
         seq_string, represent_name, read_count = input_queue.get()
         output_queue.put((profiler.profile(seq_string, name=represent_name), read_count))
+
+
+def raise_if_process_failed(processes, task, progress):
+    """Raise an error if one of the processes that share a task has failed.
+
+    The processes run until they are terminated, so a process that has ended has failed. Without
+    this check, the main process would wait forever for the results of the failed process."""
+    exit_codes = [p.exitcode for p in processes if p.exitcode is not None]
+    if not exit_codes:
+        return
+
+    for p in processes:
+        p.terminate()
+        p.join()
+
+    progress.end()
+
+    raise ConfigError(f"One of the processes {task} failed with exit code {exit_codes[0]}. The "
+                      "error message of this process should be shown above. If there is none, the "
+                      "process may have been killed because the computer ran out of memory.")
 
 
 class NormalizedSequenceSummary(object):
@@ -5441,21 +5496,12 @@ class SeedSequence(object):
         'sample_spec_abund_dict',
         'sample_nonspec_abund_dict',
         'sample_summed_abund_dict',
-        'sample_spec_rel_abund_dict',
-        'sample_nonspec_rel_abund_dict',
-        'sample_summed_rel_abund_dict',
         'sample_spec_detection_dict',
         'sample_nonspec_detection_dict',
         'sample_summed_detection_dict',
         'sample_mean_Q2Q3_spec_cov_dict',
         'sample_mean_Q2Q3_nonspec_cov_dict',
         'sample_mean_Q2Q3_summed_cov_dict',
-        'sample_normalized_mean_Q2Q3_spec_cov_dict',
-        'sample_normalized_mean_Q2Q3_nonspec_cov_dict',
-        'sample_normalized_mean_Q2Q3_summed_cov_dict',
-        'sample_spec_max_normalized_ratio_dict',
-        'sample_nonspec_max_normalized_ratio_dict',
-        'sample_summed_max_normalized_ratio_dict',
         'gc_fraction',
         'sample_sub_positions_dict',
         'total_sub_positions',
@@ -5595,7 +5641,6 @@ class DatabaseMerger(object):
         self.sample_overall_mean_spec_cov_dict = None
         self.sample_mean_nonspec_cov_dict = None
         self.sample_mean_summed_cov_dict = None
-        self.sample_normalization_multiplier_dict = None
 
         self.overall_mean_spec_cov = None
         self.overall_mean_nonspec_cov = None
@@ -5624,11 +5669,7 @@ class DatabaseMerger(object):
         self.set_sample_mean_coverages()
         self.set_sample_coverage_standard_deviations()
         self.set_sample_abundances()
-        self.set_sample_normalization_multipliers()
-        self.set_sample_normalized_mean_Q2Q3_coverages()
         self.set_sample_detections()
-        self.set_sample_relative_abundances()
-        self.set_sample_max_normalized_ratios()
         self.set_variable_nucleotides_table_entries()
         self.set_indels_table_entries()
         self.generate_profile_database('specific')
@@ -5661,6 +5702,7 @@ class DatabaseMerger(object):
         self.num_trnaseq_dbs = len(self.trnaseq_db_sample_ids)
 
         self.check_trnaseq_db_versions()
+        self.check_trnaseq_dbs_are_complete()
 
         self.out_dir = filesnpaths.check_output_directory(self.out_dir, ok_if_exists=self.overwrite_out_dest)
         self.out_dir = os.path.abspath(self.out_dir)
@@ -5720,6 +5762,28 @@ class DatabaseMerger(object):
             else:
                 raise ConfigError("Not all input tRNA-seq dbs have the same version number. "
                                   f"Here is the version number of each db:\n{trnaseq_db_version_report}")
+
+
+    def check_trnaseq_dbs_are_complete(self):
+        """Check that `anvi-trnaseq` finished the input tRNA-seq databases."""
+        incomplete_db_paths = []
+        for trnaseq_db_path, trnaseq_db_info_dict in self.trnaseq_dbs_info_dict.items():
+            trnaseq_db = dbops.TRNASeqDatabase(trnaseq_db_path)
+            row_count_M = trnaseq_db.db.get_row_counts_from_table('modified')
+            trnaseq_db.disconnect()
+
+            # `anvi-trnaseq` writes `trimmed_placements_recorded` last. A database migrated from an
+            # earlier version always has it, so also check the table of M, the last in that version.
+            if ('trimmed_placements_recorded' not in trnaseq_db_info_dict
+                or 'count_M' not in trnaseq_db_info_dict
+                or row_count_M < int(trnaseq_db_info_dict['count_M'])):
+                incomplete_db_paths.append(trnaseq_db_path)
+
+        if incomplete_db_paths:
+            raise ConfigError("These tRNA-seq databases are incomplete: "
+                              f"{', '.join(incomplete_db_paths)}. `anvi-trnaseq` is either still "
+                              "working on them, or it was stopped before it finished. If it was "
+                              "stopped, please run it again on these samples.")
 
 
     def set_treatment_preference(self):
@@ -5791,6 +5855,8 @@ class DatabaseMerger(object):
         empty = queue.Empty
         db_completion_dict = {}
         while poison_pill_count < len(trnaseq_db_paths) * 2:
+            raise_if_process_failed(processes, "loading the tRNA-seq databases", self.progress)
+
             # For each input db, one poison pill is put at the end of the Nu queue and another at
             # the end of the M queue.
             try:
@@ -6307,6 +6373,11 @@ class DatabaseMerger(object):
 
             seed.anticodon_string = sorted(anticodon_cov_dict.items(), key=lambda anticodon_item: -anticodon_item[1])[0][0]
         seeds = [seed for seed in seeds if seed.anticodon_string]
+        if not seeds:
+            self.progress.end()
+            raise ConfigError("No tRNA seeds could be formed: none of the candidate seeds has an "
+                              f"anticodon and reaches '{self.feature_threshold}', the feature set "
+                              "by `--feature-threshold`.")
 
 
         self.progress.update_pid(pid)
@@ -7240,46 +7311,27 @@ class DatabaseMerger(object):
     def set_sample_abundances(self):
         """For each sample, and for specific and nonspecific coverages, abundance is defined as the
         mean coverage of the seed divided by the mean total coverage of the sample across all
-        seeds."""
+        seeds. It is zero if the sample has no coverage in any of the seeds."""
         for seed in self.seeds:
             sample_spec_abund_dict = {}
             sample_nonspec_abund_dict = {}
             sample_summed_abund_dict = {}
             for sample_id in self.trnaseq_db_sample_ids:
-                sample_spec_abund_dict[sample_id] = seed.sample_mean_spec_cov_dict[sample_id] / self.sample_overall_mean_spec_cov_dict[sample_id]
-                sample_nonspec_abund_dict[sample_id] = seed.sample_mean_nonspec_cov_dict[sample_id] / self.sample_overall_mean_nonspec_cov_dict[sample_id]
-                sample_summed_abund_dict[sample_id] = seed.sample_mean_summed_cov_dict[sample_id] / self.sample_overall_mean_summed_cov_dict[sample_id]
+                overall_mean_spec_cov = self.sample_overall_mean_spec_cov_dict[sample_id]
+                overall_mean_nonspec_cov = self.sample_overall_mean_nonspec_cov_dict[sample_id]
+                overall_mean_summed_cov = self.sample_overall_mean_summed_cov_dict[sample_id]
+                sample_spec_abund_dict[sample_id] = (
+                    seed.sample_mean_spec_cov_dict[sample_id] / overall_mean_spec_cov
+                    if overall_mean_spec_cov else 0)
+                sample_nonspec_abund_dict[sample_id] = (
+                    seed.sample_mean_nonspec_cov_dict[sample_id] / overall_mean_nonspec_cov
+                    if overall_mean_nonspec_cov else 0)
+                sample_summed_abund_dict[sample_id] = (
+                    seed.sample_mean_summed_cov_dict[sample_id] / overall_mean_summed_cov
+                    if overall_mean_summed_cov else 0)
             seed.sample_spec_abund_dict = sample_spec_abund_dict
             seed.sample_nonspec_abund_dict = sample_nonspec_abund_dict
             seed.sample_summed_abund_dict = sample_summed_abund_dict
-
-
-    def set_sample_normalization_multipliers(self):
-        """Set a normalization constant for each sample to scale their coverages, allowing the
-        relative abundance of seeds in a sample to be compared between samples. Normalization is
-        based on the total specific coverage of each sample -- one can imagine other ways of doing
-        this, including use of summed specific and nonspecific coverage, but this would require
-        deconvoluting the multiple representation of nonspecific reads."""
-        sample_normalization_multiplier_dict = {}
-        min_total_spec_cov = min([v for v in self.sample_total_spec_cov_dict.values()])
-        for sample_id, total_spec_cov in self.sample_total_spec_cov_dict.items():
-            sample_normalization_multiplier_dict[sample_id] = min_total_spec_cov / total_spec_cov
-        self.sample_normalization_multiplier_dict = sample_normalization_multiplier_dict
-
-
-    def set_sample_normalized_mean_Q2Q3_coverages(self):
-        """Scale mean coverages for comparison across samples."""
-        for seed in self.seeds:
-            sample_normalized_mean_Q2Q3_spec_cov_dict = {}
-            sample_normalized_mean_Q2Q3_nonspec_cov_dict = {}
-            sample_normalized_mean_Q2Q3_summed_cov_dict = {}
-            for sample_id in self.trnaseq_db_sample_ids:
-                sample_normalized_mean_Q2Q3_spec_cov_dict[sample_id] = seed.sample_mean_Q2Q3_spec_cov_dict[sample_id] * self.sample_normalization_multiplier_dict[sample_id]
-                sample_normalized_mean_Q2Q3_nonspec_cov_dict[sample_id] = seed.sample_mean_Q2Q3_nonspec_cov_dict[sample_id] * self.sample_normalization_multiplier_dict[sample_id]
-                sample_normalized_mean_Q2Q3_summed_cov_dict[sample_id] = seed.sample_mean_Q2Q3_summed_cov_dict[sample_id] * self.sample_normalization_multiplier_dict[sample_id]
-            seed.sample_normalized_mean_Q2Q3_spec_cov_dict = sample_normalized_mean_Q2Q3_spec_cov_dict
-            seed.sample_normalized_mean_Q2Q3_nonspec_cov_dict = sample_normalized_mean_Q2Q3_nonspec_cov_dict
-            seed.sample_normalized_mean_Q2Q3_summed_cov_dict = sample_normalized_mean_Q2Q3_summed_cov_dict
 
 
     def set_sample_detections(self):
@@ -7296,48 +7348,6 @@ class DatabaseMerger(object):
             seed.sample_spec_detection_dict = sample_spec_detection_dict
             seed.sample_nonspec_detection_dict = sample_nonspec_detection_dict
             seed.sample_summed_detection_dict = sample_summed_detection_dict
-
-
-    def set_sample_relative_abundances(self):
-        """Relative abundance represents the coverage of the seed in one sample relative to the
-        total coverage of the seed across samples -- relative abundances sum to one across
-        samples."""
-        np.seterr(invalid='ignore')
-        for seed in self.seeds:
-            sample_spec_rel_abund_dict = {}
-            sample_nonspec_rel_abund_dict = {}
-            sample_summed_rel_abund_dict = {}
-            pansample_normalized_mean_Q2Q3_spec_cov = sum(seed.sample_normalized_mean_Q2Q3_spec_cov_dict.values())
-            pansample_normalized_mean_Q2Q3_nonspec_cov = sum(seed.sample_normalized_mean_Q2Q3_nonspec_cov_dict.values())
-            pansample_normalized_mean_Q2Q3_summed_cov = sum(seed.sample_normalized_mean_Q2Q3_summed_cov_dict.values())
-            for sample_id in self.trnaseq_db_sample_ids:
-                sample_spec_rel_abund_dict[sample_id] = seed.sample_normalized_mean_Q2Q3_spec_cov_dict[sample_id] / pansample_normalized_mean_Q2Q3_spec_cov
-                sample_nonspec_rel_abund_dict[sample_id] = seed.sample_normalized_mean_Q2Q3_nonspec_cov_dict[sample_id] / pansample_normalized_mean_Q2Q3_nonspec_cov
-                sample_summed_rel_abund_dict[sample_id] = seed.sample_normalized_mean_Q2Q3_summed_cov_dict[sample_id] / pansample_normalized_mean_Q2Q3_summed_cov
-            seed.sample_spec_rel_abund_dict = sample_spec_rel_abund_dict
-            seed.sample_nonspec_rel_abund_dict = sample_nonspec_rel_abund_dict
-            seed.sample_summed_rel_abund_dict = sample_summed_rel_abund_dict
-        np.seterr(invalid='warn')
-
-
-    def set_sample_max_normalized_ratios(self):
-        """The max normalized coverage ratio represents the coverage of the seed in one sample
-        relative to the max coverage amongst the samples -- one sample will always have a value
-        equal to 1."""
-        for seed in self.seeds:
-            sample_spec_max_normalized_ratio_dict = {}
-            sample_nonspec_max_normalized_ratio_dict = {}
-            sample_summed_max_normalized_ratio_dict = {}
-            max_normalized_mean_Q2Q3_spec_cov = max(seed.sample_normalized_mean_Q2Q3_spec_cov_dict.values())
-            max_normalized_mean_Q2Q3_nonspec_cov = max(seed.sample_normalized_mean_Q2Q3_nonspec_cov_dict.values())
-            max_normalized_mean_Q2Q3_summed_cov = max(seed.sample_normalized_mean_Q2Q3_summed_cov_dict.values())
-            for sample_id in self.trnaseq_db_sample_ids:
-                sample_spec_max_normalized_ratio_dict[sample_id] = seed.sample_normalized_mean_Q2Q3_spec_cov_dict[sample_id] / max_normalized_mean_Q2Q3_spec_cov if max_normalized_mean_Q2Q3_spec_cov else 0
-                sample_nonspec_max_normalized_ratio_dict[sample_id] = seed.sample_normalized_mean_Q2Q3_nonspec_cov_dict[sample_id] / max_normalized_mean_Q2Q3_nonspec_cov if max_normalized_mean_Q2Q3_nonspec_cov else 0
-                sample_summed_max_normalized_ratio_dict[sample_id] = seed.sample_normalized_mean_Q2Q3_summed_cov_dict[sample_id] / max_normalized_mean_Q2Q3_summed_cov if max_normalized_mean_Q2Q3_summed_cov else 0
-            seed.sample_spec_max_normalized_ratio_dict = sample_spec_max_normalized_ratio_dict
-            seed.sample_nonspec_max_normalized_ratio_dict = sample_nonspec_max_normalized_ratio_dict
-            seed.sample_summed_max_normalized_ratio_dict = sample_summed_max_normalized_ratio_dict
 
 
     def set_variable_nucleotides_table_entries(self):
@@ -8092,8 +8102,11 @@ class ResultTabulator(object):
         sample_rel_discriminator_spec_cov_dict = {}
         for contig_name, contig_df in spec_aux_df.groupby('contig_name'):
             spec_covs_dict[contig_name] = dict(zip(contig_df['sample_name'], contig_df['coverages']))
-            sample_rel_discriminator_spec_cov_dict[contig_name] = tuple([round(covs[-1] / total_discriminator_cov, 8) for covs, total_discriminator_cov
-                                                                         in zip(contig_df['coverages'], sample_total_discriminator_spec_covs)])
+            # The total is zero if the sample has no coverage in any of the seeds.
+            sample_rel_discriminator_spec_cov_dict[contig_name] = tuple([
+                round(covs[-1] / total_discriminator_cov, 8) if total_discriminator_cov else 0.0
+                for covs, total_discriminator_cov
+                in zip(contig_df['coverages'], sample_total_discriminator_spec_covs)])
 
         if do_nonspec:
             nonspec_covs_dict = {}
@@ -8165,8 +8178,10 @@ class ResultTabulator(object):
                 t_domain, t_phylum, t_class, t_order, t_family, t_genus, t_species, t_percent_id = ('', ) * 8
 
             sample_mean_spec_covs = mean_spec_cov_dict[contig_name]
-            sample_rel_mean_spec_covs = [round(mean_spec_cov / total_mean_spec_cov, 8) for mean_spec_cov, total_mean_spec_cov
-                                         in zip(sample_mean_spec_covs, sample_total_mean_spec_covs)]
+            sample_rel_mean_spec_covs = [
+                round(mean_spec_cov / total_mean_spec_cov, 8) if total_mean_spec_cov else 0.0
+                for mean_spec_cov, total_mean_spec_cov
+                in zip(sample_mean_spec_covs, sample_total_mean_spec_covs)]
             sample_rel_discriminator_spec_covs = sample_rel_discriminator_spec_cov_dict[contig_name]
 
             if do_nonspec:

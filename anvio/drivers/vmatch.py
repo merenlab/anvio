@@ -237,6 +237,13 @@ class Vmatch(object):
 
 
     def search_queries(self, make_index=True):
+        full_output_path = os.path.join(self.temp_dir, 'parsed_output.tsv')
+        if (filesnpaths.is_file_empty(self.fasta_query_path)
+            or filesnpaths.is_file_empty(self.fasta_db_path)):
+            # Vmatch does not accept an empty file. Return the table of a search without matches.
+            open(full_output_path, 'w').close()
+            return self.load_matches(full_output_path)
+
         if make_index:
             self.make_index()
 
@@ -302,7 +309,9 @@ class Vmatch(object):
                            f'{self.index_path}']
             output_chunk_file = open(output_chunk_path, 'w', encoding='utf-8')
             unprocessed_chunk_dict[unprocessed_chunk_num]['output_file'] = output_chunk_file
-            subprocess = utils.start_command(command, self.log_path, stdout=output_chunk_file, remove_log_file_if_exists=False)
+            with open(self.log_path, 'a') as log_file:
+                subprocess = utils.start_command(command, self.log_path, stdout=output_chunk_file,
+                                                 stderr=log_file, remove_log_file_if_exists=False)
             unprocessed_chunk_dict[unprocessed_chunk_num]['subprocess'] = subprocess
 
         # Chunk output parsing can lag behind vmatch, so distribute parsing jobs to multiple
@@ -313,7 +322,6 @@ class Vmatch(object):
         output_queue = manager.Queue()
         # Rather than passing parsed DataFrames through a pipe for each chunk, append them to a full
         # output table file. Use a lock to prevent multiple processes from writing at once.
-        full_output_path = os.path.join(self.temp_dir, 'parsed_output.tsv')
         lock = multiprocessing.Lock()
         parsing_processes = [multiprocessing.Process(target=parsing_worker,
                                                      args=(input_queue,
@@ -383,7 +391,10 @@ class Vmatch(object):
                                    f'{self.index_path}']
                     output_chunk_file = open(output_chunk_path, 'w', encoding='utf-8')
                     unprocessed_chunk_dict[unprocessed_chunk_num]['output_file'] = output_chunk_file
-                    subprocess = utils.start_command(command, self.log_path, stdout=output_chunk_file, remove_log_file_if_exists=False)
+                    with open(self.log_path, 'a') as log_file:
+                        subprocess = utils.start_command(command, self.log_path,
+                                                         stdout=output_chunk_file, stderr=log_file,
+                                                         remove_log_file_if_exists=False)
                     unprocessed_chunk_dict[unprocessed_chunk_num]['subprocess'] = subprocess
 
                     self.progress.update_pid(pid)
@@ -397,11 +408,21 @@ class Vmatch(object):
             ret_val = None
             for chunk_num, chunk_subdict in unprocessed_chunk_dict.items():
                 ret_val = chunk_subdict['subprocess'].poll()
-                if ret_val == 0:
+                if ret_val is not None:
                     break
             else:
                 # Slow down the loop.
                 time.sleep(0.1)
+
+            # Parsing processes run until they are terminated below, unless they fail.
+            parsing_exit_codes = [p.exitcode for p in parsing_processes if p.exitcode is not None]
+
+            if ret_val or parsing_exit_codes:
+                # The search of a chunk or the parsing of its output failed, so end other searches.
+                for chunk_subdict in unprocessed_chunk_dict.values():
+                    chunk_subdict['subprocess'].terminate()
+                    chunk_subdict['subprocess'].wait()
+                break
 
             if ret_val == 0:
                 # Parse the output of a finished chunk.
@@ -430,9 +451,23 @@ class Vmatch(object):
         for p in parsing_processes:
             p.terminate()
             p.join()
+        self.progress.end()
 
-        # Load the concatenated chunked output.
-        self.progress.update_pid(pid)
+        if ret_val:
+            raise ConfigError(f"Vmatch failed with exit code {ret_val}. Please check the log file "
+                              f"to see what went wrong: '{self.log_path}'")
+        if parsing_exit_codes:
+            raise ConfigError(f"The output of Vmatch in '{self.temp_dir}' could not be parsed, as "
+                              f"a parsing process failed with exit code {parsing_exit_codes[0]}. "
+                              "The error message of this process, if there is one, should be shown "
+                              "above.")
+
+        return self.load_matches(full_output_path)
+
+
+    def load_matches(self, full_output_path):
+        """Load the parsed output of all chunks of queries, and remove the temp directory."""
+        self.progress.new("Vmatch")
         self.progress.update("Finalizing matches")
         if self.match_mode == 'exact_query_substring':
             output_df = pd.read_csv(full_output_path, sep='\t', header=None, names=['query_name',
