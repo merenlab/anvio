@@ -5496,21 +5496,12 @@ class SeedSequence(object):
         'sample_spec_abund_dict',
         'sample_nonspec_abund_dict',
         'sample_summed_abund_dict',
-        'sample_spec_rel_abund_dict',
-        'sample_nonspec_rel_abund_dict',
-        'sample_summed_rel_abund_dict',
         'sample_spec_detection_dict',
         'sample_nonspec_detection_dict',
         'sample_summed_detection_dict',
         'sample_mean_Q2Q3_spec_cov_dict',
         'sample_mean_Q2Q3_nonspec_cov_dict',
         'sample_mean_Q2Q3_summed_cov_dict',
-        'sample_normalized_mean_Q2Q3_spec_cov_dict',
-        'sample_normalized_mean_Q2Q3_nonspec_cov_dict',
-        'sample_normalized_mean_Q2Q3_summed_cov_dict',
-        'sample_spec_max_normalized_ratio_dict',
-        'sample_nonspec_max_normalized_ratio_dict',
-        'sample_summed_max_normalized_ratio_dict',
         'gc_fraction',
         'sample_sub_positions_dict',
         'total_sub_positions',
@@ -5650,7 +5641,6 @@ class DatabaseMerger(object):
         self.sample_overall_mean_spec_cov_dict = None
         self.sample_mean_nonspec_cov_dict = None
         self.sample_mean_summed_cov_dict = None
-        self.sample_normalization_multiplier_dict = None
 
         self.overall_mean_spec_cov = None
         self.overall_mean_nonspec_cov = None
@@ -5679,11 +5669,7 @@ class DatabaseMerger(object):
         self.set_sample_mean_coverages()
         self.set_sample_coverage_standard_deviations()
         self.set_sample_abundances()
-        self.set_sample_normalization_multipliers()
-        self.set_sample_normalized_mean_Q2Q3_coverages()
         self.set_sample_detections()
-        self.set_sample_relative_abundances()
-        self.set_sample_max_normalized_ratios()
         self.set_variable_nucleotides_table_entries()
         self.set_indels_table_entries()
         self.generate_profile_database('specific')
@@ -6387,6 +6373,11 @@ class DatabaseMerger(object):
 
             seed.anticodon_string = sorted(anticodon_cov_dict.items(), key=lambda anticodon_item: -anticodon_item[1])[0][0]
         seeds = [seed for seed in seeds if seed.anticodon_string]
+        if not seeds:
+            self.progress.end()
+            raise ConfigError("No tRNA seeds could be formed: none of the candidate seeds has an "
+                              f"anticodon and reaches '{self.feature_threshold}', the feature set "
+                              "by `--feature-threshold`.")
 
 
         self.progress.update_pid(pid)
@@ -7320,46 +7311,27 @@ class DatabaseMerger(object):
     def set_sample_abundances(self):
         """For each sample, and for specific and nonspecific coverages, abundance is defined as the
         mean coverage of the seed divided by the mean total coverage of the sample across all
-        seeds."""
+        seeds. It is zero if the sample has no coverage in any of the seeds."""
         for seed in self.seeds:
             sample_spec_abund_dict = {}
             sample_nonspec_abund_dict = {}
             sample_summed_abund_dict = {}
             for sample_id in self.trnaseq_db_sample_ids:
-                sample_spec_abund_dict[sample_id] = seed.sample_mean_spec_cov_dict[sample_id] / self.sample_overall_mean_spec_cov_dict[sample_id]
-                sample_nonspec_abund_dict[sample_id] = seed.sample_mean_nonspec_cov_dict[sample_id] / self.sample_overall_mean_nonspec_cov_dict[sample_id]
-                sample_summed_abund_dict[sample_id] = seed.sample_mean_summed_cov_dict[sample_id] / self.sample_overall_mean_summed_cov_dict[sample_id]
+                overall_mean_spec_cov = self.sample_overall_mean_spec_cov_dict[sample_id]
+                overall_mean_nonspec_cov = self.sample_overall_mean_nonspec_cov_dict[sample_id]
+                overall_mean_summed_cov = self.sample_overall_mean_summed_cov_dict[sample_id]
+                sample_spec_abund_dict[sample_id] = (
+                    seed.sample_mean_spec_cov_dict[sample_id] / overall_mean_spec_cov
+                    if overall_mean_spec_cov else 0)
+                sample_nonspec_abund_dict[sample_id] = (
+                    seed.sample_mean_nonspec_cov_dict[sample_id] / overall_mean_nonspec_cov
+                    if overall_mean_nonspec_cov else 0)
+                sample_summed_abund_dict[sample_id] = (
+                    seed.sample_mean_summed_cov_dict[sample_id] / overall_mean_summed_cov
+                    if overall_mean_summed_cov else 0)
             seed.sample_spec_abund_dict = sample_spec_abund_dict
             seed.sample_nonspec_abund_dict = sample_nonspec_abund_dict
             seed.sample_summed_abund_dict = sample_summed_abund_dict
-
-
-    def set_sample_normalization_multipliers(self):
-        """Set a normalization constant for each sample to scale their coverages, allowing the
-        relative abundance of seeds in a sample to be compared between samples. Normalization is
-        based on the total specific coverage of each sample -- one can imagine other ways of doing
-        this, including use of summed specific and nonspecific coverage, but this would require
-        deconvoluting the multiple representation of nonspecific reads."""
-        sample_normalization_multiplier_dict = {}
-        min_total_spec_cov = min([v for v in self.sample_total_spec_cov_dict.values()])
-        for sample_id, total_spec_cov in self.sample_total_spec_cov_dict.items():
-            sample_normalization_multiplier_dict[sample_id] = min_total_spec_cov / total_spec_cov
-        self.sample_normalization_multiplier_dict = sample_normalization_multiplier_dict
-
-
-    def set_sample_normalized_mean_Q2Q3_coverages(self):
-        """Scale mean coverages for comparison across samples."""
-        for seed in self.seeds:
-            sample_normalized_mean_Q2Q3_spec_cov_dict = {}
-            sample_normalized_mean_Q2Q3_nonspec_cov_dict = {}
-            sample_normalized_mean_Q2Q3_summed_cov_dict = {}
-            for sample_id in self.trnaseq_db_sample_ids:
-                sample_normalized_mean_Q2Q3_spec_cov_dict[sample_id] = seed.sample_mean_Q2Q3_spec_cov_dict[sample_id] * self.sample_normalization_multiplier_dict[sample_id]
-                sample_normalized_mean_Q2Q3_nonspec_cov_dict[sample_id] = seed.sample_mean_Q2Q3_nonspec_cov_dict[sample_id] * self.sample_normalization_multiplier_dict[sample_id]
-                sample_normalized_mean_Q2Q3_summed_cov_dict[sample_id] = seed.sample_mean_Q2Q3_summed_cov_dict[sample_id] * self.sample_normalization_multiplier_dict[sample_id]
-            seed.sample_normalized_mean_Q2Q3_spec_cov_dict = sample_normalized_mean_Q2Q3_spec_cov_dict
-            seed.sample_normalized_mean_Q2Q3_nonspec_cov_dict = sample_normalized_mean_Q2Q3_nonspec_cov_dict
-            seed.sample_normalized_mean_Q2Q3_summed_cov_dict = sample_normalized_mean_Q2Q3_summed_cov_dict
 
 
     def set_sample_detections(self):
@@ -7376,48 +7348,6 @@ class DatabaseMerger(object):
             seed.sample_spec_detection_dict = sample_spec_detection_dict
             seed.sample_nonspec_detection_dict = sample_nonspec_detection_dict
             seed.sample_summed_detection_dict = sample_summed_detection_dict
-
-
-    def set_sample_relative_abundances(self):
-        """Relative abundance represents the coverage of the seed in one sample relative to the
-        total coverage of the seed across samples -- relative abundances sum to one across
-        samples."""
-        np.seterr(invalid='ignore')
-        for seed in self.seeds:
-            sample_spec_rel_abund_dict = {}
-            sample_nonspec_rel_abund_dict = {}
-            sample_summed_rel_abund_dict = {}
-            pansample_normalized_mean_Q2Q3_spec_cov = sum(seed.sample_normalized_mean_Q2Q3_spec_cov_dict.values())
-            pansample_normalized_mean_Q2Q3_nonspec_cov = sum(seed.sample_normalized_mean_Q2Q3_nonspec_cov_dict.values())
-            pansample_normalized_mean_Q2Q3_summed_cov = sum(seed.sample_normalized_mean_Q2Q3_summed_cov_dict.values())
-            for sample_id in self.trnaseq_db_sample_ids:
-                sample_spec_rel_abund_dict[sample_id] = seed.sample_normalized_mean_Q2Q3_spec_cov_dict[sample_id] / pansample_normalized_mean_Q2Q3_spec_cov
-                sample_nonspec_rel_abund_dict[sample_id] = seed.sample_normalized_mean_Q2Q3_nonspec_cov_dict[sample_id] / pansample_normalized_mean_Q2Q3_nonspec_cov
-                sample_summed_rel_abund_dict[sample_id] = seed.sample_normalized_mean_Q2Q3_summed_cov_dict[sample_id] / pansample_normalized_mean_Q2Q3_summed_cov
-            seed.sample_spec_rel_abund_dict = sample_spec_rel_abund_dict
-            seed.sample_nonspec_rel_abund_dict = sample_nonspec_rel_abund_dict
-            seed.sample_summed_rel_abund_dict = sample_summed_rel_abund_dict
-        np.seterr(invalid='warn')
-
-
-    def set_sample_max_normalized_ratios(self):
-        """The max normalized coverage ratio represents the coverage of the seed in one sample
-        relative to the max coverage amongst the samples -- one sample will always have a value
-        equal to 1."""
-        for seed in self.seeds:
-            sample_spec_max_normalized_ratio_dict = {}
-            sample_nonspec_max_normalized_ratio_dict = {}
-            sample_summed_max_normalized_ratio_dict = {}
-            max_normalized_mean_Q2Q3_spec_cov = max(seed.sample_normalized_mean_Q2Q3_spec_cov_dict.values())
-            max_normalized_mean_Q2Q3_nonspec_cov = max(seed.sample_normalized_mean_Q2Q3_nonspec_cov_dict.values())
-            max_normalized_mean_Q2Q3_summed_cov = max(seed.sample_normalized_mean_Q2Q3_summed_cov_dict.values())
-            for sample_id in self.trnaseq_db_sample_ids:
-                sample_spec_max_normalized_ratio_dict[sample_id] = seed.sample_normalized_mean_Q2Q3_spec_cov_dict[sample_id] / max_normalized_mean_Q2Q3_spec_cov if max_normalized_mean_Q2Q3_spec_cov else 0
-                sample_nonspec_max_normalized_ratio_dict[sample_id] = seed.sample_normalized_mean_Q2Q3_nonspec_cov_dict[sample_id] / max_normalized_mean_Q2Q3_nonspec_cov if max_normalized_mean_Q2Q3_nonspec_cov else 0
-                sample_summed_max_normalized_ratio_dict[sample_id] = seed.sample_normalized_mean_Q2Q3_summed_cov_dict[sample_id] / max_normalized_mean_Q2Q3_summed_cov if max_normalized_mean_Q2Q3_summed_cov else 0
-            seed.sample_spec_max_normalized_ratio_dict = sample_spec_max_normalized_ratio_dict
-            seed.sample_nonspec_max_normalized_ratio_dict = sample_nonspec_max_normalized_ratio_dict
-            seed.sample_summed_max_normalized_ratio_dict = sample_summed_max_normalized_ratio_dict
 
 
     def set_variable_nucleotides_table_entries(self):
