@@ -101,7 +101,6 @@ Uif: Ui derived from Uf
 Uim: Ui derived from Um
 """
 
-import gc
 import os
 import re
 import sys
@@ -126,6 +125,7 @@ import multiprocess as multiprocessing
 from hashlib import sha1
 from functools import partial
 from bisect import bisect_left
+from statistics import multimode
 from itertools import chain, groupby
 from matplotlib.gridspec import GridSpec
 from matplotlib.ticker import MaxNLocator
@@ -1928,6 +1928,11 @@ class TRNASeqDataset(object):
                               "`--num-threads` wants a value greater than 0. "
                               f"Last we checked, {self.num_threads} is not greater than 0.")
 
+        if not 0 < self.agglom_max_mismatch_freq < 1:
+            raise ConfigError(f"The value of `--agglomeration-max-mismatch-freq` should be at "
+                              f"least 0.01 and less than 1. It is rounded to the nearest "
+                              f"hundredth, and yours is {self.agglom_max_mismatch_freq}.")
+
         self.parsed_3prime_termini = self.threeprime_termini_sanity_check()
         trnaidentifier.TRNAFeatureParameterizer.set_threeprime_termini(self.parsed_3prime_termini)
         # The following variable is only used as part of a heuristic in `find_indels`.
@@ -3267,191 +3272,104 @@ class TRNASeqDataset(object):
         """
         start_time = time.time()
 
-        pid = "Set up search of unprofiled reads to profiled tRNA"
-        self.progress.new(pid)
+        self.progress.new("Mapping unprofiled reads to profiled tRNA")
+        self.progress.update("...")
 
-        self.progress.update("Getting queries from unprofiled reads")
-        temp_dir_path = filesnpaths.get_temp_directory_path()
-        query_fasta_path = os.path.join(temp_dir_path, 'query.fa')
-
-        dict_Un = self.dict_Un
-        min_trna_frag_size = self.min_trna_frag_size
-        query_count = 0
-        with open(query_fasta_path, 'w') as query_fasta:
-            for seq_Un in [seq_Un for seq_Un in dict_Un.values() if len(seq_Un.string) >= min_trna_frag_size]:
-                # Include Un length in the defline for the purposes of parsing vmatch output.
-                query_fasta.write(f">{seq_Un.name}-{len(seq_Un.string)}\n{seq_Un.string}\n")
-                query_count += 1
-
-
-        self.progress.update_pid(pid)
-        self.progress.update("Getting targets from profiled tRNAs")
-        # Un are mapped to Nf with extra 5' bases added when present in underlying U. Multiple
-        # targets for each Nf are therefore produced for different 5' extensions.
-        target_fasta_path = os.path.join(temp_dir_path, 'target.fa')
+        # Un are mapped to Nf with extra 5' bases added when present in underlying U. Nf is searched
+        # alone and with each of its different 5' extensions.
+        targets = []
         dict_Tf = self.dict_Tf
         dict_Uf = self.dict_Uf
         dict_Us = self.dict_Us
-        with open(target_fasta_path, 'w') as target_fasta:
-            for seq_Nf in self.dict_Nf.values():
-                string_Nf = seq_Nf.string
-                # The longest Tf (the first in the list) is by design the only one of the Tf forming
-                # Nf that may have extra 5' bases.
-                longest_Tf = dict_Tf[seq_Nf.names_T[0]]
-                if longest_Tf.uniq_with_xtra_5prime_count > 0:
-                    set_5prime_string = set()
-                    for name_U in longest_Tf.names_U:
-                        try:
-                            seq_U = dict_Uf[name_U]
-                        except KeyError:
-                            seq_U = dict_Us[name_U]
-                        if seq_U.xtra_5prime_length > 0:
-                            set_5prime_string.add(seq_U.string[: seq_U.xtra_5prime_length])
+        dict_Nf = self.dict_Nf
+        for name_Nf, seq_Nf in dict_Nf.items():
+            strings_5prime = {''}
+            # The longest Tf (the first in the list) is by design the only one of the Tf forming Nf
+            # that may have extra 5' bases.
+            longest_Tf = dict_Tf[seq_Nf.names_T[0]]
+            if longest_Tf.uniq_with_xtra_5prime_count > 0:
+                for name_U in longest_Tf.names_U:
+                    try:
+                        seq_U = dict_Uf[name_U]
+                    except KeyError:
+                        seq_U = dict_Us[name_U]
+                    if seq_U.xtra_5prime_length > 0:
+                        strings_5prime.add(seq_U.string[: seq_U.xtra_5prime_length])
+            for string_5prime in sorted(strings_5prime):
+                targets.append((name_Nf, len(string_5prime), string_5prime + seq_Nf.string))
 
-                    # Avoid creating superfluous target seqs that are subseqs of other target seqs
-                    # due to a 5' extension of an Nf being a subseq of a longer 5' extension of the
-                    # same Nf.
-                    strings_5prime = sorted(set_5prime_string, key=lambda string_5prime: -len(string_5prime))
-                    string_5prime_additions = [strings_5prime[0]]
-                    for string_5prime in strings_5prime[1: ]:
-                        length_5prime = len(string_5prime)
-                        for string_5prime_addition in string_5prime_additions:
-                            if string_5prime == string_5prime_addition[-length_5prime: ]:
-                                break
-                        else:
-                            string_5prime_additions.append(string_5prime)
+        # A target can only contain Un that start like one of its stretches of nts with the minimum
+        # length of a fragment. Find these Un, and relate their first nts to their lengths.
+        target_stretches = set()
+        min_trna_frag_size = self.min_trna_frag_size
+        for _, _, string_target in targets:
+            for start in range(len(string_target) - min_trna_frag_size + 1):
+                target_stretches.add(string_target[start: start + min_trna_frag_size])
+        dict_Un = self.dict_Un
+        dict_Un_from_string = {}
+        dict_lengths_from_first_nts = defaultdict(set)
+        for seq_Un in dict_Un.values():
+            string_Un = seq_Un.string
+            first_nts = string_Un[: min_trna_frag_size]
+            if first_nts in target_stretches:
+                dict_Un_from_string[string_Un] = seq_Un
+                dict_lengths_from_first_nts[first_nts].add(len(string_Un))
 
-                    for index_5prime, string_5prime in enumerate(strings_5prime):
-                        # Use an index to distinguish otherwise equivalent targets with different 5'
-                        # extensions of the same length.
-                        target_fasta.write(f">{seq_Nf.name}-{len(string_5prime)}-{index_5prime}\n{string_5prime}{string_Nf}\n")
-                else:
-                    target_fasta.write(f">{seq_Nf.name}-0-0\n{string_Nf}\n") # no extra 5' bases
-        self.progress.end()
+        # Relate Un names to the names of the Nf containing them and their start positions in Nf,
+        # which are negative if Un start in the extra 5' bases of Nf.
+        dict_starts_in_Nf_from_Un_name = defaultdict(dict)
+        for name_Nf, length_5prime, string_target in targets:
+            for start in range(len(string_target) - min_trna_frag_size + 1):
+                first_nts = string_target[start: start + min_trna_frag_size]
+                for length_Un in dict_lengths_from_first_nts.get(first_nts, ()):
+                    seq_Un = dict_Un_from_string.get(string_target[start: start + length_Un])
+                    if seq_Un is None:
+                        continue
 
+                    start_Un_in_Nf = start - length_5prime
+                    if start_Un_in_Nf + len(seq_Un.string) <= 0:
+                        # Ignore Un that align entirely to extra 5' bases. Un mapping exclusively to
+                        # the 5' extension that are long enough to fulfill the minimum length
+                        # requirement may be mapping to an artifactual chimeric sequence.
+                        continue
 
-        # Use a 10x bigger query chunk size than the Vmatch default, as the rather conservative
-        # default is tailored to searches with mismatches/indels. It takes longer to process each
-        # chunk in these searches, and these searches may generate more alignments per chunk.
-        query_chunk_size_default = 10 * Vmatch.QUERY_CHUNK_SIZE_DEFAULT
-        match_df = Vmatch(argparse.Namespace(match_mode='exact_query_substring',
-                                             fasta_db_file=target_fasta_path,
-                                             fasta_query_file=query_fasta_path,
-                                             num_threads=self.num_threads,
-                                             query_chunk_size=query_count // self.num_threads + 1 if query_count < query_chunk_size_default else query_chunk_size_default // self.num_threads,
-                                             temp_dir=temp_dir_path)).search_queries()
+                    # Ensure that Un maps to Nf only once.
+                    dict_starts_in_Nf_from_Un_name[seq_Un.name].setdefault(name_Nf, start_Un_in_Nf)
 
-        pid = "Filtering matches"
-        self.progress.new(pid)
-        self.progress.update("...")
-
-        self.restructure_fragment_match_table(match_df)
-
-        # Process each Un match. Each Un can match more than one Nf.
-        match_gb = match_df.groupby('query_name')
-        del match_df
-        gc.collect()
-
-        fragment_filter_progress_interval = 25000
-        total_matched_queries = len(match_gb)
-        pp_total_matched_queries = pp(total_matched_queries)
-        num_filtered_queries = -1
+        # Each Un with a match yields a Um and Tm. Each Un can match more than one Nf.
         dict_Um = self.dict_Um
         dict_Tm = self.dict_Tm
-        dict_Nf = self.dict_Nf
-        for name_Un, query_match_df in match_gb:
-            num_filtered_queries += 1
-            if num_filtered_queries % fragment_filter_progress_interval == 0:
-                pp_progress_interval_end = pp(total_matched_queries if num_filtered_queries + fragment_filter_progress_interval > total_matched_queries else num_filtered_queries + fragment_filter_progress_interval)
-                self.progress.update_pid(pid)
-                self.progress.update(f"Queries {pp(num_filtered_queries + 1)}-{pp_progress_interval_end}/{pp_total_matched_queries}")
+        for name_Un, dict_starts_in_Nf in sorted(dict_starts_in_Nf_from_Un_name.items()):
+            seq_Un = dict_Un.pop(name_Un)
 
-            # Each Un with a validated match will yield a Um and Tm.
-            seq_Um = None
-            seq_Tm = None
+            # Assume that 5' extensions are the same for Un regardless of Nf, using the most common
+            # one, or the shortest of those that are equally common. This could be false when
+            # 1. tRNA profiling erroneously identified the end of the acceptor stem
+            # or 2. Un mapped to different places at the end of the acceptor stem in different
+            # tRNAs.
+            xtra_5prime_lengths = [max(0, -start_Un_in_Nf)
+                                   for start_Un_in_Nf in dict_starts_in_Nf.values()]
+            xtra_5prime_length = min(multimode(xtra_5prime_lengths))
 
-            for name_Nf, length_target_5prime, query_start, length_Un in zip(query_match_df['target_name'],
-                                                                             query_match_df['length_5prime'],
-                                                                             query_match_df['query_start_in_target'],
-                                                                             query_match_df['query_length']):
-                query_stop = query_start + length_Un
-                stop_Tm_in_Nf = query_stop - length_target_5prime
+            seq_Um = UniqueMappedSequence(seq_Un.string,
+                                          name_Un,
+                                          seq_Un.read_count,
+                                          xtra_5prime_length=xtra_5prime_length)
+            dict_Um[name_Un] = seq_Um
+            seq_Tm = TrimmedMappedSequence(seq_Um)
+            dict_Tm[name_Un] = seq_Tm
 
-                if stop_Tm_in_Nf <= 0:
-                    # Ignore queries that align entirely to extra 5' bases. Un mapping exclusively
-                    # to the 5' extension that are long enough to fulfill the minimum length
-                    # requirement may be mapping to an artifactual chimeric sequence.
-                    continue
-
+            for name_Nf, start_Un_in_Nf in dict_starts_in_Nf.items():
                 seq_Nf = dict_Nf[name_Nf]
-
-                if not seq_Um:
-                    # Enter this block the first time the Un query validly matches an Nf.
-                    seq_Un = dict_Un.pop(name_Un)
-
-                    # Assume that 5' extensions are the same for the query regardless of the reference.
-                    # This could be false when
-                    # 1. tRNA profiling erroneously identified the end of the acceptor stem
-                    # or 2. the query mapped to different places at the end of the acceptor stem in different tRNAs.
-                    if length_target_5prime - query_start > 0:
-                        length_query_5prime = length_target_5prime - query_start
-                        start_Tm_in_Nf = 0
-                    else:
-                        length_query_5prime = 0
-                        start_Tm_in_Nf = query_start - length_target_5prime
-
-                    seq_Um = UniqueMappedSequence(seq_Un.string, name_Un, seq_Un.read_count, xtra_5prime_length=length_query_5prime)
-                    dict_Um[name_Un] = seq_Um
-
-                    seq_Tm = TrimmedMappedSequence(seq_Um)
-                    seq_Nf.names_T.append(name_Un)
-                    seq_Nf.categories_T.append('Tm')
-                    seq_Tm.names_N.append(seq_Nf.name)
-                    seq_Nf.starts_T_in_N.append(start_Tm_in_Nf)
-                    seq_Nf.stops_T_in_N.append(stop_Tm_in_Nf)
-                    dict_Tm[name_Un] = seq_Tm
-                else:
-                    for prev_name_T, prev_category_T in zip(seq_Nf.names_T[::-1], seq_Nf.categories_T[::-1]):
-                        # Ensure that Tm maps to Nf only once. Multiple targets can be created from
-                        # the same Nf for different 5' extensions. Tm are added after Tf and Tc to
-                        # the list of T in Nf.
-                        if seq_Tm.name == prev_name_T:
-                            break
-
-                        if prev_category_T != 'Tm':
-                            seq_Nf.names_T.append(seq_Tm.name)
-                            seq_Nf.categories_T.append('Tm')
-                            seq_Tm.names_N.append(seq_Nf.name)
-                            if length_target_5prime - query_start > 0:
-                                start_Tm_in_Nf = 0
-                            else:
-                                start_Tm_in_Nf = query_start - length_target_5prime
-                            seq_Nf.starts_T_in_N.append(start_Tm_in_Nf)
-                            seq_Nf.stops_T_in_N.append(stop_Tm_in_Nf)
-                            break
+                seq_Nf.names_T.append(name_Un)
+                seq_Nf.categories_T.append('Tm')
+                seq_Nf.starts_T_in_N.append(max(0, start_Un_in_Nf))
+                seq_Nf.stops_T_in_N.append(start_Un_in_Nf + len(seq_Un.string))
+                seq_Tm.names_N.append(name_Nf)
         self.progress.end()
 
         with open(self.analysis_summary_path, 'a') as f:
             f.write(self.get_summary_line("Time elapsed mapping tRNA fragments (min)", time.time() - start_time, is_time_value=True))
-
-
-    def restructure_fragment_match_table(self, match_df):
-        """Helper method for `map_fragments`."""
-        names_U = []
-        for query_name in match_df['query_name']:
-            # Sequence names in anvi'o cannot contain a hyphen.
-            name_U, length_U = query_name.split('-')
-            names_U.append(name_U)
-        match_df.loc[:, 'query_name'] = names_U
-
-        names_N = []
-        lengths_5prime = []
-        for target_name in match_df['target_name']:
-            name_N, length_5prime, index_5prime = target_name.split('-')
-            names_N.append(name_N)
-            lengths_5prime.append(int(length_5prime))
-        match_df.loc[:, 'target_name'] = names_N
-        match_df['length_5prime'] = lengths_5prime
 
 
     def report_mapping_statistics(self):
@@ -3644,7 +3562,7 @@ class TRNASeqDataset(object):
         # than 3 nts in 100 (by default) in a gapless end-to-end alignment with no clipping.
         dict_Nf = self.dict_Nf
         strings_Nf = [seq_Nf.string for seq_Nf in dict_Nf.values()]
-        agglomerator = Agglomerator(list(dict_Nf), strings_Nf, num_threads=self.num_threads)
+        agglomerator = Agglomerator(list(dict_Nf), strings_Nf)
         agglomerator.align(max_mismatch_freq=self.agglom_max_mismatch_freq)
         aligned_query_dict = agglomerator.aligned_query_dict
 
