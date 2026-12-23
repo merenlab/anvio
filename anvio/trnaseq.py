@@ -1928,6 +1928,11 @@ class TRNASeqDataset(object):
                               "`--num-threads` wants a value greater than 0. "
                               f"Last we checked, {self.num_threads} is not greater than 0.")
 
+        if not 0 < self.agglom_max_mismatch_freq < 1:
+            raise ConfigError(f"The value of `--agglomeration-max-mismatch-freq` should be at "
+                              f"least 0.01 and less than 1. It is rounded to the nearest "
+                              f"hundredth, and yours is {self.agglom_max_mismatch_freq}.")
+
         self.parsed_3prime_termini = self.threeprime_termini_sanity_check()
         trnaidentifier.TRNAFeatureParameterizer.set_threeprime_termini(self.parsed_3prime_termini)
         # The following variable is only used as part of a heuristic in `find_indels`.
@@ -3557,7 +3562,7 @@ class TRNASeqDataset(object):
         # than 3 nts in 100 (by default) in a gapless end-to-end alignment with no clipping.
         dict_Nf = self.dict_Nf
         strings_Nf = [seq_Nf.string for seq_Nf in dict_Nf.values()]
-        agglomerator = Agglomerator(list(dict_Nf), strings_Nf, num_threads=self.num_threads)
+        agglomerator = Agglomerator(list(dict_Nf), strings_Nf)
         agglomerator.align(max_mismatch_freq=self.agglom_max_mismatch_freq)
         aligned_query_dict = agglomerator.aligned_query_dict
 
