@@ -4008,12 +4008,16 @@ class TRNASeqDataset(object):
             col_name_N = 'query_name'
 
         names_M = []
+        names_Nb = []
         starts_Nb_in_M = []
         for defline in match_df[col_name_Nb]:
             split_name = defline.split('_')
-            names_M.append('_'.join(split_name[: -2]))
+            name_M = '_'.join(split_name[: -2])
+            names_M.append(name_M)
+            names_Nb.append(self.dict_M[name_M].names_Nb[int(split_name[-2])])
             starts_Nb_in_M.append(int(split_name[-1]))
         match_df['M_name'] = names_M
+        match_df['Nb_name'] = names_Nb
         match_df['Nb_start_in_M'] = starts_Nb_in_M
         match_df.drop(col_name_Nb, axis=1, inplace=True)
 
@@ -4042,6 +4046,10 @@ class TRNASeqDataset(object):
                              'query_align_del_starts': 'Nq_align_del_starts',
                              'target_align_del_starts': 'Nb_align_del_starts'}, axis=1, inplace=True)
 
+        for col_name in ('insert_lengths', 'del_lengths'):
+            match_df[col_name] = [tuple(map(int, lengths.split(','))) if lengths else tuple()
+                                  for lengths in match_df[col_name]]
+
 
     def process_Nq_with_indels(self, match_df, dict_N, results_dict, queries_are_Nb):
         """This helper method for `find_indels` finds indels in Nq from parsed Vmatch output. This
@@ -4055,81 +4063,33 @@ class TRNASeqDataset(object):
         position of the adjacent 5' nt."""
         count_of_Nq_with_indels = 0
         dict_M = self.dict_M
-        max_length_3prime_terminus = self.max_length_3prime_terminus
+        match_df = self.rank_indel_alignments(match_df, queries_are_Nb)
         for name_Nq, match_df_Nq in match_df.groupby('Nq_name'):
-            names_M = match_df_Nq['M_name']
-            if len(set(names_M)) > 1:
+            if len(set(match_df_Nq['M_name'])) > 1:
                 # Ignore Nq with indels that can arise from multiple M for simplicity's sake. This
                 # can exclude real molecules with indels. For instance, a mod occurring next to a
                 # SNV that distinguishes two M could generate a del that removes the SNV in both M,
                 # resulting in a single Nq derived from two M.
                 continue
 
-            # Ignore Nq that align to different places in M.
-            if queries_are_Nb:
-                # When searching Nb against Nq, Nq may start before M.
-                starts_Nq_in_M = match_df_Nq['Nb_start_in_M'] - match_df_Nq['Nb_start_in_Nq']
-                if len(set(starts_Nq_in_M)) > 1:
-                    continue
-            else:
-                # When searching Nq against Nb, the start position of Nq in M is ≥ 0.
-                starts_Nq_in_M = match_df_Nq['Nq_start_in_Nb'] + match_df_Nq['Nb_start_in_M']
-                if len(set(starts_Nq_in_M)) > 1:
-                    continue
+            best_match = match_df_Nq.iloc[0]
+            name_M = best_match['M_name']
+            start_Nq_in_M = best_match['Nq_start_in_M']
+            stop_Nq_in_M = best_match['Nq_stop_in_M']
+            # Ni lacks the nts of Nq 5' of the most 5' alignment that places Nq the same way in M.
+            match_df_Nq = match_df_Nq[(match_df_Nq['Nq_start_in_M'] == start_Nq_in_M)
+                                      & (match_df_Nq['Nq_stop_in_M'] == stop_Nq_in_M)]
+            xtra_5prime_Nq = match_df_Nq['Nb_start_in_Nq'].min() if queries_are_Nb else 0
+            # Alignments with the same Nb can be equally good but have indels at other positions.
+            match_df_Nq = match_df_Nq[(match_df_Nq['Nb_name'] == best_match['Nb_name'])
+                                      & (match_df_Nq['unmatched_nt_count'] == best_match['unmatched_nt_count'])]
 
-            start_Nq_in_M = starts_Nq_in_M.iat[0]
-
-            insert_length_configs = []
-            sum_insert_lengths = []
-            for insert_length_config in match_df_Nq['insert_lengths']:
-                if insert_length_config:
-                    parsed_insert_length_config = tuple(map(int, insert_length_config.split(',')))
-                    insert_length_configs.append(parsed_insert_length_config)
-                    sum_insert_lengths.append(sum(parsed_insert_length_config))
-                else:
-                    insert_length_configs.append(tuple())
-                    sum_insert_lengths.append(0)
-            sum_insert_lengths = np.array(sum_insert_lengths)
-            del_length_configs = []
-            sum_del_lengths = []
-            for del_length_config in match_df_Nq['del_lengths']:
-                if del_length_config:
-                    parsed_del_length_config = tuple(map(int, del_length_config.split(',')))
-                    del_length_configs.append(parsed_del_length_config)
-                    sum_del_lengths.append(sum(parsed_del_length_config))
-                else:
-                    del_length_configs.append(tuple())
-                    sum_del_lengths.append(0)
-            sum_del_lengths = np.array(sum_del_lengths)
-
-            # If Nq length ≤ M length, Nq must align to the 3' end of M. If Nq length > M length, Nq
-            # must have the same number of extra 3' nts in all alignments.
-            stops_Nq_in_M = starts_Nq_in_M + match_df_Nq['Nq_length'] - sum_insert_lengths + sum_del_lengths
-
-            if len(set(stops_Nq_in_M)) > 1:
-                continue
-            stop_Nq_in_M = stops_Nq_in_M.iat[0]
-
-            name_M = names_M.iat[0]
             try:
                 results_M_dict = results_dict[name_M]
                 seq_M = results_M_dict['M_seq']
             except KeyError:
                 results_M_dict = None
                 seq_M = dict_M[name_M]
-
-            if queries_are_Nb:
-                # Ensure that the 3' overhang of Nq in M does not exceed the maximum 3' terminus
-                # length allowed in profiling. This heuristic mainly addresses an inconsistency
-                # caused by chimeric Nc targets with a 5' part that is tRNA. The Nb query may align
-                # to the 5' part of the target, resulting in numerous extra 3' nts in Nc. Were these
-                # sequences allowed, this would be the only case in the workflow where the 5' part
-                # of a chimera is counted as tRNA.
-                if stop_Nq_in_M - seq_M.length > max_length_3prime_terminus:
-                    continue
-            else:
-                if stop_Nq_in_M != seq_M.length:
-                    continue
 
             # Nq is now known to have indels. Their locations are to be determined.
             count_of_Nq_with_indels += 1
@@ -4151,8 +4111,7 @@ class TRNASeqDataset(object):
             results_M_dict['Nq_seqs'].append(seq_Nq)
             results_M_dict['Nq_starts_in_M'].append(start_Nq_in_M)
             results_M_dict['Nq_stops_in_M'].append(stop_Nq_in_M)
-            # Ni lacks the nts of Nq 5' of its most 5' alignment, including any overhanging M.
-            results_M_dict['Nq_xtra_5primes'].append(match_df_Nq['Nb_start_in_Nq'].min() if queries_are_Nb else 0)
+            results_M_dict['Nq_xtra_5primes'].append(xtra_5prime_Nq)
 
             indel_configs = []
             if queries_are_Nb:
@@ -4174,10 +4133,10 @@ class TRNASeqDataset(object):
                                      match_df_Nq['Nb_start_in_M'],
                                      match_df_Nq['Nq_align_insert_starts'],
                                      match_df_Nq['Nb_align_insert_starts'],
-                                     insert_length_configs,
+                                     match_df_Nq['insert_lengths'],
                                      match_df_Nq['Nq_align_del_starts'],
                                      match_df_Nq['Nb_align_del_starts'],
-                                     del_length_configs):
+                                     match_df_Nq['del_lengths']):
                 indel_config = []
                 if align_insert_starts_Nq:
                     indel_config.append(tuple(
@@ -4222,6 +4181,58 @@ class TRNASeqDataset(object):
             results_M_dict['del_lengths'].append(indel_config[5])
 
         return count_of_Nq_with_indels
+
+
+    def rank_indel_alignments(self, match_df, queries_are_Nb):
+        """This helper method for `process_Nq_with_indels` removes alignments that do not show Nq to
+        be a variant of M with indels, and sorts the others to put the best one of each Nq first.
+
+        Nq can align with multiple Nb of M, which can require different indels and so place Nq
+        differently in M. The best alignment is chosen by the following criteria, in order.
+        1. The alignment leaves fewer nts of Nq and M unmatched.
+        2. Nb has more reads. A rare Nb can place an indel away from its true position, which shifts
+           the nts between the two and adds false subs to M."""
+        dict_Nf = self.dict_Nf
+        dict_M = self.dict_M
+
+        insert_nt_counts = match_df['insert_lengths'].map(sum)
+        del_nt_counts = match_df['del_lengths'].map(sum)
+        if queries_are_Nb:
+            # Nq may start before M.
+            starts_Nq_in_M = match_df['Nb_start_in_M'] - match_df['Nb_start_in_Nq']
+            # Nq and M can both have nts 5' of Nb, which do not match.
+            unmatched_5prime_nt_counts = np.minimum(match_df['Nb_start_in_M'], match_df['Nb_start_in_Nq'])
+        else:
+            # Nq is found fully in Nb.
+            starts_Nq_in_M = match_df['Nq_start_in_Nb'] + match_df['Nb_start_in_M']
+            unmatched_5prime_nt_counts = 0
+        stops_Nq_in_M = starts_Nq_in_M + match_df['Nq_length'] - insert_nt_counts + del_nt_counts
+        match_df['Nq_start_in_M'] = starts_Nq_in_M
+        match_df['Nq_stop_in_M'] = stops_Nq_in_M
+        match_df['unmatched_nt_count'] = insert_nt_counts + del_nt_counts + unmatched_5prime_nt_counts
+        match_df['Nb_read_count'] = [dict_Nf[name_Nb].spec_read_count for name_Nb in match_df['Nb_name']]
+
+        lengths_M = match_df['M_name'].map({name_M: seq_M.length for name_M, seq_M in dict_M.items()})
+        if queries_are_Nb:
+            # Ensure that the 3' overhang of Nq in M does not exceed the maximum 3' terminus length
+            # allowed in profiling. This heuristic mainly addresses an inconsistency caused by
+            # chimeric Nc targets with a 5' part that is tRNA. The Nb query may align to the 5' part
+            # of the target, resulting in numerous extra 3' nts in Nc. Were these sequences allowed,
+            # this would be the only case in the workflow where the 5' part of a chimera is counted
+            # as tRNA.
+            are_variants = stops_Nq_in_M - lengths_M <= self.max_length_3prime_terminus
+        else:
+            # Nq must align to the 3' end of M.
+            are_variants = stops_Nq_in_M == lengths_M
+
+        # The last criteria break ties, so the choice does not depend on the order of alignments.
+        sort_criteria = [('unmatched_nt_count', True),
+                         ('Nb_read_count', False),
+                         ('Nb_name', True),
+                         ('Nq_start_in_M', True),
+                         ('Nq_stop_in_M', True)]
+        col_names, are_ascending = zip(*sort_criteria)
+        return match_df[are_variants].sort_values(list(col_names), ascending=list(are_ascending))
 
 
     def select_indel_config(self, indel_configs, sub_positions):
