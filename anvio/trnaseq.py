@@ -1098,7 +1098,8 @@ class ModifiedSequence(object):
     nts, subs, and indels, if present.
 
     The workflow requires that Ni be assigned to 1 M for simplicity's sake. If the same Ni can arise
-    from indels in multiple M, then Ni is disregarded.
+    from indels in multiple M, then Ni is assigned to the M with the most reads, and to M with a
+    complete feature profile before any without.
 
     M EXAMPLE:
     Consider E. coli tRNA-Ala-GGC-1-1, with detected mods at positions 17 and 46. As seen in the N
@@ -4065,19 +4066,13 @@ class TRNASeqDataset(object):
         dict_M = self.dict_M
         match_df = self.rank_indel_alignments(match_df, dict_N, queries_are_Nb)
         for name_Nq, match_df_Nq in match_df.groupby('Nq_name'):
-            if len(set(match_df_Nq['M_name'])) > 1:
-                # Ignore Nq with indels that can arise from multiple M for simplicity's sake. This
-                # can exclude real molecules with indels. For instance, a mod occurring next to a
-                # SNV that distinguishes two M could generate a del that removes the SNV in both M,
-                # resulting in a single Nq derived from two M.
-                continue
-
             best_match = match_df_Nq.iloc[0]
             name_M = best_match['M_name']
             start_Nq_in_M = best_match['Nq_start_in_M']
             stop_Nq_in_M = best_match['Nq_stop_in_M']
             # Ni lacks the nts of Nq 5' of the most 5' alignment that places Nq the same way in M.
-            match_df_Nq = match_df_Nq[(match_df_Nq['Nq_start_in_M'] == start_Nq_in_M)
+            match_df_Nq = match_df_Nq[(match_df_Nq['M_name'] == name_M)
+                                      & (match_df_Nq['Nq_start_in_M'] == start_Nq_in_M)
                                       & (match_df_Nq['Nq_stop_in_M'] == stop_Nq_in_M)]
             xtra_5prime_Nq = match_df_Nq['Nb_start_in_Nq'].min() if queries_are_Nb else 0
             # Alignments with the same Nb can be equally good but have indels at other positions.
@@ -4187,10 +4182,13 @@ class TRNASeqDataset(object):
         """This helper method for `process_Nq_with_indels` removes alignments that do not show Nq to
         be a variant of M with indels, and sorts the others to put the best one of each Nq first.
 
-        Nq can align with multiple Nb of M, which can require different indels and so place Nq
+        Nq can align with multiple M, as variants of a tRNA with indels can form M of their own. It
+        can align with multiple Nb of M, which can require different indels and so place Nq
         differently in M. The best alignment is chosen by the following criteria, in order.
-        1. The alignment leaves fewer nts of Nq and M unmatched.
-        2. Nb has more reads. A rare Nb can place an indel away from its true position, which shifts
+        1. M has a complete feature profile.
+        2. M has more reads, making it a more likely source of Nq.
+        3. The alignment leaves fewer nts of Nq and M unmatched.
+        4. Nb has more reads. A rare Nb can place an indel away from its true position, which shifts
            the nts between the two and adds false subs to M."""
         dict_Nf = self.dict_Nf
         dict_M = self.dict_M
@@ -4212,7 +4210,16 @@ class TRNASeqDataset(object):
         match_df['unmatched_nt_count'] = insert_nt_counts + del_nt_counts + unmatched_5prime_nt_counts
         match_df['Nb_read_count'] = [dict_Nf[name_Nb].spec_read_count for name_Nb in match_df['Nb_name']]
 
-        lengths_M = match_df['M_name'].map({name_M: seq_M.length for name_M, seq_M in dict_M.items()})
+        dict_M_length = {}
+        dict_M_is_complete = {}
+        dict_M_read_count = {}
+        for name_M, seq_M in dict_M.items():
+            dict_M_length[name_M] = seq_M.length
+            dict_M_is_complete[name_M] = bool(dict_Nf[name_M].has_complete_feature_set)
+            dict_M_read_count[name_M] = sum([dict_Nf[name_Nb].spec_read_count for name_Nb in seq_M.names_Nb])
+        lengths_M = match_df['M_name'].map(dict_M_length)
+        match_df['M_is_complete'] = match_df['M_name'].map(dict_M_is_complete)
+        match_df['M_read_count'] = match_df['M_name'].map(dict_M_read_count)
         if queries_are_Nb:
             # Ensure that the 3' overhang of Nq in M does not exceed the maximum 3' terminus length
             # allowed in profiling. This heuristic mainly addresses an inconsistency caused by
@@ -4225,16 +4232,19 @@ class TRNASeqDataset(object):
                 # Do not trim Nf that hold more of a tRNA than M or Nb: those that start before an
                 # incomplete M, and complete ones that start before Nb in M. Other Nf can have extra
                 # 5' nts before Nb.
-                are_M_complete = match_df['M_name'].map({name_M: bool(dict_Nf[name_M].has_complete_feature_set) for name_M in dict_M})
                 are_Nq_complete = match_df['Nq_name'].map(lambda name_Nq: bool(dict_Nf[name_Nq].has_complete_feature_set))
-                are_variants &= (starts_Nq_in_M >= 0) | are_M_complete
+                are_variants &= (starts_Nq_in_M >= 0) | match_df['M_is_complete']
                 are_variants &= (unmatched_5prime_nt_counts == 0) | ~are_Nq_complete
         else:
             # Nq must align to the 3' end of M.
             are_variants = stops_Nq_in_M == lengths_M
 
-        # The last criteria break ties, so the choice does not depend on the order of alignments.
-        sort_criteria = [('unmatched_nt_count', True),
+        # The names and the last criteria break ties, so the choice does not depend on the order of
+        # alignments.
+        sort_criteria = [('M_is_complete', False),
+                         ('M_read_count', False),
+                         ('M_name', True),
+                         ('unmatched_nt_count', True),
                          ('Nb_read_count', False),
                          ('Nb_name', True),
                          ('Nq_start_in_M', True),
