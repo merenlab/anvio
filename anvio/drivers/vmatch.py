@@ -309,7 +309,9 @@ class Vmatch(object):
                            f'{self.index_path}']
             output_chunk_file = open(output_chunk_path, 'w', encoding='utf-8')
             unprocessed_chunk_dict[unprocessed_chunk_num]['output_file'] = output_chunk_file
-            subprocess = utils.start_command(command, self.log_path, stdout=output_chunk_file, remove_log_file_if_exists=False)
+            with open(self.log_path, 'a') as log_file:
+                subprocess = utils.start_command(command, self.log_path, stdout=output_chunk_file,
+                                                 stderr=log_file, remove_log_file_if_exists=False)
             unprocessed_chunk_dict[unprocessed_chunk_num]['subprocess'] = subprocess
 
         # Chunk output parsing can lag behind vmatch, so distribute parsing jobs to multiple
@@ -389,7 +391,10 @@ class Vmatch(object):
                                    f'{self.index_path}']
                     output_chunk_file = open(output_chunk_path, 'w', encoding='utf-8')
                     unprocessed_chunk_dict[unprocessed_chunk_num]['output_file'] = output_chunk_file
-                    subprocess = utils.start_command(command, self.log_path, stdout=output_chunk_file, remove_log_file_if_exists=False)
+                    with open(self.log_path, 'a') as log_file:
+                        subprocess = utils.start_command(command, self.log_path,
+                                                         stdout=output_chunk_file, stderr=log_file,
+                                                         remove_log_file_if_exists=False)
                     unprocessed_chunk_dict[unprocessed_chunk_num]['subprocess'] = subprocess
 
                     self.progress.update_pid(pid)
@@ -403,11 +408,18 @@ class Vmatch(object):
             ret_val = None
             for chunk_num, chunk_subdict in unprocessed_chunk_dict.items():
                 ret_val = chunk_subdict['subprocess'].poll()
-                if ret_val == 0:
+                if ret_val is not None:
                     break
             else:
                 # Slow down the loop.
                 time.sleep(0.1)
+
+            if ret_val:
+                # The search of a chunk failed, so end those of the others.
+                for chunk_subdict in unprocessed_chunk_dict.values():
+                    chunk_subdict['subprocess'].terminate()
+                    chunk_subdict['subprocess'].wait()
+                break
 
             if ret_val == 0:
                 # Parse the output of a finished chunk.
@@ -437,6 +449,10 @@ class Vmatch(object):
             p.terminate()
             p.join()
         self.progress.end()
+
+        if ret_val:
+            raise ConfigError(f"Vmatch failed with exit code {ret_val}. Please check the log file "
+                              f"to see what went wrong: '{self.log_path}'")
 
         return self.load_matches(full_output_path)
 
