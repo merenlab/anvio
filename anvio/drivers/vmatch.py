@@ -237,6 +237,13 @@ class Vmatch(object):
 
 
     def search_queries(self, make_index=True):
+        full_output_path = os.path.join(self.temp_dir, 'parsed_output.tsv')
+        if (filesnpaths.is_file_empty(self.fasta_query_path)
+            or filesnpaths.is_file_empty(self.fasta_db_path)):
+            # Vmatch does not accept an empty file. Return the table of a search without matches.
+            open(full_output_path, 'w').close()
+            return self.load_matches(full_output_path)
+
         if make_index:
             self.make_index()
 
@@ -313,7 +320,6 @@ class Vmatch(object):
         output_queue = manager.Queue()
         # Rather than passing parsed DataFrames through a pipe for each chunk, append them to a full
         # output table file. Use a lock to prevent multiple processes from writing at once.
-        full_output_path = os.path.join(self.temp_dir, 'parsed_output.tsv')
         lock = multiprocessing.Lock()
         parsing_processes = [multiprocessing.Process(target=parsing_worker,
                                                      args=(input_queue,
@@ -430,9 +436,14 @@ class Vmatch(object):
         for p in parsing_processes:
             p.terminate()
             p.join()
+        self.progress.end()
 
-        # Load the concatenated chunked output.
-        self.progress.update_pid(pid)
+        return self.load_matches(full_output_path)
+
+
+    def load_matches(self, full_output_path):
+        """Load the parsed output of all chunks of queries, and remove the temp directory."""
+        self.progress.new("Vmatch")
         self.progress.update("Finalizing matches")
         if self.match_mode == 'exact_query_substring':
             output_df = pd.read_csv(full_output_path, sep='\t', header=None, names=['query_name',

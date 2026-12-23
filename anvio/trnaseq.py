@@ -3964,7 +3964,8 @@ class TRNASeqDataset(object):
                                              fasta_query_file=fasta_path_Nqf,
                                              num_threads=self.num_threads,
                                              query_chunk_size=count_Nqf // self.num_threads + 1 if count_Nqf < Vmatch.QUERY_CHUNK_SIZE_DEFAULT else 0,
-                                             max_edit_dist=math.ceil(max_length_Nqf * self.max_indel_freq),
+                                             # The distance must be at least 1, even without Nqf.
+                                             max_edit_dist=math.ceil(max(max_length_Nqf, 1) * self.max_indel_freq),
                                              min_ident=int(100 - 100 * self.max_indel_freq),
                                              align_output_length=10, # This value is chosen to speed up alignment parsing in Vmatch output.
                                              temp_dir=temp_dir_path,
@@ -4024,7 +4025,7 @@ class TRNASeqDataset(object):
                                              fasta_query_file=fasta_path_Nc,
                                              num_threads=self.num_threads,
                                              query_chunk_size=count_Nc // self.num_threads + 1 if count_Nc < Vmatch.QUERY_CHUNK_SIZE_DEFAULT else 0,
-                                             max_edit_dist=math.ceil(max_length_Nc * self.max_indel_freq),
+                                             max_edit_dist=math.ceil(max(max_length_Nc, 1) * self.max_indel_freq),
                                              min_ident=int(100 - 100 * self.max_indel_freq),
                                              align_output_length=10,
                                              temp_dir=temp_dir_path,
