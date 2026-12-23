@@ -1768,6 +1768,13 @@ class TRNASeqDataset(object):
             or not load_checkpoint):
             # Do the steps between the "profile" and "normalize" checkpoints.
 
+            if not self.dict_Uf:
+                raise ConfigError(f"None of the reads in '{self.input_fasta_path}' was recognized "
+                                  "as tRNA. Recognition starts from the 3' end of a read, so "
+                                  "please make sure that the reads are not reverse complements, "
+                                  "that they do not end in adapters, and that "
+                                  "`--threeprime-termini` contains the 3' ends that you expect.")
+
             # Trim 5' and 3' ends of Uf, forming Tf.
             self.trim_trna_ends()
             # Trim 3' ends of Uc, forming Tc.
