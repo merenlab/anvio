@@ -414,8 +414,11 @@ class Vmatch(object):
                 # Slow down the loop.
                 time.sleep(0.1)
 
-            if ret_val:
-                # The search of a chunk failed, so end those of the others.
+            # Parsing processes run until they are terminated below, unless they fail.
+            parsing_exit_codes = [p.exitcode for p in parsing_processes if p.exitcode is not None]
+
+            if ret_val or parsing_exit_codes:
+                # The search of a chunk or the parsing of its output failed, so end other searches.
                 for chunk_subdict in unprocessed_chunk_dict.values():
                     chunk_subdict['subprocess'].terminate()
                     chunk_subdict['subprocess'].wait()
@@ -453,6 +456,11 @@ class Vmatch(object):
         if ret_val:
             raise ConfigError(f"Vmatch failed with exit code {ret_val}. Please check the log file "
                               f"to see what went wrong: '{self.log_path}'")
+        if parsing_exit_codes:
+            raise ConfigError(f"The output of Vmatch in '{self.temp_dir}' could not be parsed, as "
+                              f"a parsing process failed with exit code {parsing_exit_codes[0]}. "
+                              "The error message of this process, if there is one, should be shown "
+                              "above.")
 
         return self.load_matches(full_output_path)
 
