@@ -648,6 +648,18 @@ ANVIO_ARTIFACTS ={
         "provided_by_anvio": True,
         "provided_by_user": False
     },
+    "user-annotation-hmm-cutoffs-txt": {
+        "name": "USER ANNOTATION HMM CUTOFFS",
+        "type": "TXT",
+        "provided_by_anvio": True,
+        "provided_by_user": False
+    },
+    "user-annotation-diamond-cutoffs-txt": {
+        "name": "USER ANNOTATION DIAMOND CUTOFFS",
+        "type": "TXT",
+        "provided_by_anvio": True,
+        "provided_by_user": False
+    },
     "user-annotation-sources-txt": {
         "name": "USER ANNOTATION SOURCES",
         "type": "TXT",

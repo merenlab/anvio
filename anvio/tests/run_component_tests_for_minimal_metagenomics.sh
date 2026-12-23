@@ -35,9 +35,11 @@ anvi-run-user-annotation -c "$output_dir/CONTIGS.db" \
                          $thread_controller
 python - "$output_dir/CONTIGS.db" <<'PY'
 import sys
+from pathlib import Path
 
 from anvio.dbops import ContigsDatabase
 import anvio.tables as t
+import anvio.utils as utils
 
 database = ContigsDatabase(sys.argv[1])
 try:
@@ -45,6 +47,11 @@ try:
     functions = database.db.get_table_as_dict(t.gene_function_calls_table_name)
     assert {'MiniHMM_HMM', 'MiniFASTA_DIAMOND'} <= {hit['source'] for hit in functions.values()}
     assert database.db.get_row_counts_from_table(t.hmm_hits_table_name) == 0
+    reports = list(Path(f'{sys.argv[1]}.cutoffs').glob('run_*'))
+    assert len(reports) == 1, reports
+    for engine, source in (('hmm', 'MiniHMM_HMM'), ('diamond', 'MiniFASTA_DIAMOND')):
+        rows = list(utils.get_TAB_delimited_file_as_dictionary(str(reports[0] / f'{engine}-cutoffs.tsv'), indexing_field=-1).values())
+        assert rows and all(row['source'] == source and row['status'] == 'completed' for row in rows), rows
 finally:
     database.disconnect()
 PY

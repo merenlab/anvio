@@ -17,6 +17,7 @@ __version__ = anvio.__version__
 __authors__ = ['l-gallucci', 'iwilkie']
 __requires__ = ['contigs-db', 'user-annotation-db']
 __provides__ = ['functions']
+__can_provide__ = ['user-annotation-hmm-cutoffs-txt', 'user-annotation-diamond-cutoffs-txt']
 __description__ = ("Run custom functional annotation using databases prepared by "
                    "`anvi-setup-user-annotation-db`. HMM sources are searched with "
                    "hmmscan/hmmsearch and DIAMOND sources with diamond blastp. All "
@@ -66,6 +67,12 @@ def get_args():
                         help="Skip companion DIAMOND searches for the selected HMM databases. "
                              "Standalone DIAMOND databases are still searched. Requires at least "
                              "one selected HMM database with a companion.")
+
+    groupR = parser.add_argument_group("CUTOFF REPORTS", "Reports are always generated in a new subdirectory for each invocation.")
+    groupR.add_argument('--report-path', default=None, metavar='DIR',
+                        help="Parent folder for persistent HMM and DIAMOND cutoff reports. "
+                             "Default: <contigs-db>.cutoffs beside the contigs database. "
+                             "Each invocation creates a new run directory; previous reports are preserved.")
 
     groupC = parser.add_argument_group("PERFORMANCE")
     groupC.add_argument(*anvio.A('num-threads'), **anvio.K('num-threads'))

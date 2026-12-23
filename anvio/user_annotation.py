@@ -63,6 +63,13 @@ DIAMOND_SUBDIR = 'diamond'
 HMM_SOURCE_SUFFIX = '_HMM'
 DIAMOND_SOURCE_SUFFIX = '_DIAMOND'
 
+CUTOFF_REPORT_FIELDS = {
+    'hmm': ['database', 'source', 'model', 'accession', 'program', 'cutoff',
+            'sequence_bitscore', 'domain_bitscore', 'e_value', 'origin', 'status'],
+    'diamond': ['database', 'source', 'program', 'e_value', 'e_value_origin', 'min_pident',
+                'qcov', 'max_target_seqs', 'max_hsps', 'sensitivity', 'status'],
+}
+
 
 @contextmanager
 def _diamond_log(run, progress, path):
@@ -639,10 +646,11 @@ class UserAnnotationDBSetup:
                               f"(A, C, G, T, U, N). Please supply a protein FASTA file.")
 
 
-    def parse_hmm_models(self, hmm_path):
+    @staticmethod
+    def parse_hmm_models(hmm_path):
         """Parse an HMMER3 profile file and return a list of per-model metadata dicts.
 
-        Each dict contains: name, acc, has_tc, has_ga, has_nc, cutoff_type.
+        Each dict contains name, acc, has_tc/ga/nc, tc/ga/nc score pairs, and cutoff_type.
         cutoff_type is the best available cutoff annotation ('tc', 'ga', 'nc', or None).
         """
         models = []
@@ -668,14 +676,18 @@ class UserAnnotationDBSetup:
                         parts = line.split()
                         if len(parts) >= 2:
                             current['acc'] = parts[1]
-                    elif line.startswith('TC'):
-                        current['has_tc'] = True
-                    elif line.startswith('GA'):
-                        current['has_ga'] = True
-                    elif line.startswith('NC'):
-                        current['has_nc'] = True
+                    elif line.startswith(('TC ', 'TC\t', 'GA ', 'GA\t', 'NC ', 'NC\t')):
+                        kind = line[:2].lower()
+                        try:
+                            scores = tuple(float(value) for value in line[2:].strip().rstrip(';').split())
+                        except ValueError as e:
+                            raise ConfigError(f"Invalid {kind.upper()} scores at line {line_num} in '{hmm_path}'.") from e
+                        if len(scores) != 2 or not all(math.isfinite(value) for value in scores):
+                            raise ConfigError(f"Expected two finite {kind.upper()} scores at line {line_num} in '{hmm_path}'.")
+                        current[f'has_{kind}'] = True
+                        current[kind] = scores
                     elif line == '//':
-                        models.append(self._finalize_hmm_model(current, line_num, hmm_path))
+                        models.append(UserAnnotationDBSetup._finalize_hmm_model(current, line_num, hmm_path))
                         current = None
         except (OSError, EOFError) as e:
             raise ConfigError(f"Could not read '{hmm_path}': {e}. Is this a valid HMMER3 profile file?")
@@ -687,11 +699,12 @@ class UserAnnotationDBSetup:
             raise ConfigError(f"No HMMER3 models found in '{hmm_path}'. A valid HMMER3 profile starts "
                               f"with a 'HMMER3/f' header and contains at least one model terminated by '//'.")
 
-        self._check_duplicate_model_names(models, hmm_path)
+        UserAnnotationDBSetup._check_duplicate_model_names(models, hmm_path)
         return models
 
 
-    def _finalize_hmm_model(self, current, line_num, hmm_path):
+    @staticmethod
+    def _finalize_hmm_model(current, line_num, hmm_path):
         """Validate a completed HMM model record and assign its cutoff_type. Returns the model dict."""
         if current['name'] is None:
             raise ConfigError(f"Found an HMM model without a NAME field near line {line_num} "
@@ -708,7 +721,8 @@ class UserAnnotationDBSetup:
         return current
 
 
-    def _check_duplicate_model_names(self, models, hmm_path):
+    @staticmethod
+    def _check_duplicate_model_names(models, hmm_path):
         """Raise ConfigError if any model NAME appears more than once in the parsed model list."""
         names_seen = set()
         duplicates = []
@@ -945,7 +959,7 @@ class UserAnnotationRunner:
       e_value    — full-sequence E-value from HMMER
 
     For DIAMOND sources:
-      accession  — target sequence ID (best BLASTP hit)
+      accession  — target sequence ID for each reported BLASTP alignment
       function   — protein description or normalized sequence ID
       e_value    — BLASTP E-value
 
@@ -953,7 +967,7 @@ class UserAnnotationRunner:
     ==========
     args : argparse.Namespace
         Must contain: contigs_db, annotation_db_dir.
-        Optional: database (comma-separated list), skip_companion, num_threads,
+        Optional: database (comma-separated list), skip_companion, report_path, num_threads,
                   hmmer_program, min_e_value, max_target_seqs.
     """
 
@@ -970,6 +984,12 @@ class UserAnnotationRunner:
         self.skip_companion = A('skip_companion') or False
         self.num_threads = A('num_threads') if A('num_threads') is not None else 1
         self.force_overwrite = A('force_overwrite') or False
+        self.report_path = A('report_path')
+        self.cutoff_run_dir = None
+        self.cutoff_report_rows = {'hmm': {}, 'diamond': {}}
+        self.cutoff_report_files = {}
+        self.work_dir = None
+        self.aa_sequences_path = None
         self.hmmer_program = A('hmmer_program') or 'hmmscan'
         self.evalue = A('min_e_value') if A('min_e_value') is not None else anvio.K('min-e-value')['default']
         self.hmm_evalue_override = A('min_e_value')
@@ -985,6 +1005,8 @@ class UserAnnotationRunner:
 
     def sanity_check(self):
         _check_num_threads(self.num_threads)
+        if self.report_path is not None and not str(self.report_path).strip():
+            raise ConfigError('--report-path must name a nonempty directory.')
         if self.hmmer_program not in ('hmmscan', 'hmmsearch'):
             raise ConfigError(f"Unsupported HMMER program '{self.hmmer_program}'; use hmmscan or hmmsearch.")
         _check_evalue(self.evalue)
@@ -1054,6 +1076,9 @@ class UserAnnotationRunner:
         if not any(entry['type'] == 'hmm' for entry in selected.values()) and getattr(self.args, 'hmmer_program', None) is not None:
             raise ConfigError('--hmmer-program was supplied, but no HMM database is selected.')
 
+        has_hmm = any(entry['type'] == 'hmm' for entry in selected.values())
+        self.report_path = filesnpaths.check_output_directory(self.report_path or f'{self.contigs_db_path}.cutoffs', ok_if_exists=True)
+
         self._validate_custom_tc_databases(manifest)
 
         self.run.info('Contigs DB', self.contigs_db_path)
@@ -1069,18 +1094,140 @@ class UserAnnotationRunner:
                              "contigs database against this protein database. When you publish your findings, "
                              "please do not forget to properly credit their work.", lc='green', header="CITATION")
 
-        for name, entry in selected.items():
-            self.run.warning(None, header=f"ANNOTATING WITH: {name}", lc="green")
-            db_type = entry.get('type')
+        self.aa_sequences_path = None
+        self.cutoff_report_rows = {'hmm': {}, 'diamond': {}}
+        self.cutoff_report_files = {}
+        self.work_dir = filesnpaths.get_temp_directory_path()
+        self.run.info('Annotation work directory', self.work_dir)
+        success = False
+        try:
+            self._prepare_cutoff_reports(has_hmm, has_diamond)
+            try:
+                for name, entry in selected.items():
+                    self.run.warning(None, header=f"ANNOTATING WITH: {name}", lc="green")
+                    db_type = entry.get('type')
 
-            if db_type == 'hmm':
-                self.run_hmm_annotation(name, entry)
-            elif db_type == 'fasta':
-                self.run_diamond_annotation(name, entry)
+                    if db_type == 'hmm':
+                        self.run_hmm_annotation(name, entry)
+                    elif db_type == 'fasta':
+                        self.run_diamond_annotation(name, entry)
+                    else:
+                        raise ConfigError(f"Unknown database type '{db_type}' for '{name}'. "
+                                          f"Expected 'hmm' or 'fasta'. Was this manifest created by "
+                                          f"`anvi-setup-user-annotation-db`?")
+
+            finally:
+                for engine, report_file in self.cutoff_report_files.items():
+                    utils.store_dict_as_TAB_delimited_file(self.cutoff_report_rows[engine], report_file.name,
+                                                          file_obj=report_file,
+                                                          headers=['entry'] + CUTOFF_REPORT_FIELDS[engine],
+                                                          do_not_write_key_column=True)
+                    self.run.info(f'{engine.upper()} cutoff report', report_file.name)
+            success = True
+        finally:
+            self.progress.end()
+            for report_file in self.cutoff_report_files.values():
+                if not report_file.closed:
+                    report_file.close()
+            if success and not anvio.DEBUG:
+                shutil.rmtree(self.work_dir)
             else:
-                raise ConfigError(f"Unknown database type '{db_type}' for '{name}'. "
-                                  f"Expected 'hmm' or 'fasta'. Was this manifest created by "
-                                  f"`anvi-setup-user-annotation-db`?")
+                self.run.info('Annotation work directory retained', self.work_dir)
+
+
+    def _prepare_cutoff_reports(self, has_hmm, has_diamond):
+        """Keep one persistent report directory per invocation without replacing earlier reports."""
+        try:
+            os.makedirs(self.report_path, exist_ok=True)
+            prefix = datetime.datetime.now(datetime.timezone.utc).strftime('run_%Y%m%dT%H%M%SZ_')
+            self.cutoff_run_dir = tempfile.mkdtemp(prefix=prefix, dir=self.report_path)
+            for engine, selected in (('hmm', has_hmm), ('diamond', has_diamond)):
+                if selected:
+                    path = os.path.join(self.cutoff_run_dir, f'{engine}-cutoffs.tsv')
+                    self.cutoff_report_files[engine] = open(path, 'x')
+        except OSError as e:
+            raise FilesNPathsError(f"Could not create cutoff reports in '{self.report_path}': {e}.") from e
+        self.run.info('Cutoff report directory', self.cutoff_run_dir)
+
+
+    def _record_skipped_source(self, engine, db_name, source_name):
+        row = dict.fromkeys(CUTOFF_REPORT_FIELDS[engine])
+        row.update(database=db_name, source=source_name, status='skipped_existing')
+        rows = self.cutoff_report_rows[engine]
+        rows[len(rows)] = row
+
+
+    def _get_source_work_dir(self, source_name):
+        path = os.path.join(self.work_dir, source_name)
+        os.makedirs(path, exist_ok=True)
+        return path
+
+
+    def _get_aa_sequences_path(self):
+        """Export the shared protein query once, lazily when the first search needs it."""
+        if self.aa_sequences_path is None:
+            query_dir = self._get_source_work_dir('query')
+            path = os.path.join(query_dir, 'proteins.faa')
+            self.progress.new('Exporting shared AA sequences from contigs DB')
+            try:
+                contig_sc = dbops.ContigsSuperclass(self.args, r=terminal.Run(verbose=False), p=terminal.Progress(verbose=False))
+                contig_sc.get_sequences_for_gene_callers_ids(output_file_path=path,
+                                                             simple_headers=True,
+                                                             rna_alphabet=False,
+                                                             report_aa_sequences=True)
+                filesnpaths.is_file_exists(path)
+                self.aa_sequences_path = path
+            finally:
+                self.progress.end()
+        return self.aa_sequences_path
+
+
+    def _get_cutoff_report_rows(self, db_name, entry, cutoff_groups, custom_tc_models):
+        """Record effective searches, including models without hits; mark a source complete only after storage."""
+        models = UserAnnotationDBSetup.parse_hmm_models(os.path.join(entry['hmm_dir'], 'genes.hmm.gz'))
+        models = {model['name']: model for model in models}
+        if len(cutoff_groups) <= 1 and not custom_tc_models:
+            sources = utils.get_HMM_sources_dictionary([entry['hmm_dir']])
+            flag = next(iter(sources.values()))['noise_cutoff_terms']
+            if self.hmm_evalue_override is not None and flag.startswith('-E '):
+                flag = f'-E {self.hmm_evalue_override}'
+            cutoff_groups = {flag: list(models)}
+
+        rows = []
+        seen = set()
+        for flag, names in cutoff_groups.items():
+            if not isinstance(names, list) or not names:
+                raise ConfigError(f"Invalid or empty cutoff group '{flag}' in '{db_name}'. Rebuild this HMM source.")
+            for name in names:
+                if name not in models or name in seen:
+                    raise ConfigError(f"Invalid cutoff group assignment for model '{name}' in '{db_name}'. Rebuild this HMM source.")
+                seen.add(name)
+                row = dict.fromkeys(CUTOFF_REPORT_FIELDS['hmm'])
+                row.update(database=db_name, source=f'{db_name}{HMM_SOURCE_SUFFIX}', model=name,
+                           accession=models[name]['acc'] if models[name]['acc'] not in (None, '', '-') else name, program=self.hmmer_program, status='failed')
+                if flag == '--cut_tc_custom':
+                    row.update(cutoff='--cut_tc', origin='custom')
+                    row['sequence_bitscore'], row['domain_bitscore'] = custom_tc_models[name]
+                elif flag in ('--cut_tc', '--cut_ga', '--cut_nc'):
+                    scores = models[name].get(flag.removeprefix('--cut_'))
+                    if scores is None:
+                        raise ConfigError(f"Model '{name}' in '{db_name}' lacks the scores required by '{flag}'.")
+                    row.update(cutoff=flag, origin='embedded')
+                    row['sequence_bitscore'], row['domain_bitscore'] = scores
+                elif flag.startswith('-E '):
+                    try:
+                        e_value = float(flag.split()[1])
+                    except (ValueError, IndexError) as e:
+                        raise ConfigError(f"Invalid fallback cutoff '{flag}' for '{db_name}'.") from e
+                    row.update(cutoff='-E', e_value=e_value,
+                               origin='runtime_fallback' if self.hmm_evalue_override is not None else 'setup_fallback')
+                    _check_evalue(row['e_value'])
+                else:
+                    raise ConfigError(f"Cannot report unsupported cutoff terms '{flag}' for '{db_name}'. Rebuild this HMM source.")
+                rows.append(row)
+        for row in rows:
+            self.cutoff_report_rows['hmm'][len(self.cutoff_report_rows['hmm'])] = row
+        return rows
 
 
     def _handle_existing_source(self, source_name):
@@ -1265,7 +1412,7 @@ class UserAnnotationRunner:
         return saw_tc
 
 
-    def _run_hmm_annotation_single_cutoff(self, internal_source_name, hmm_dir):
+    def _run_hmm_annotation_single_cutoff(self, internal_source_name, hmm_dir, work_dir):
         """Search one source and return functional hits without modifying the contigs database."""
         sources = utils.get_HMM_sources_dictionary([hmm_dir])
         original_key = next(iter(sources))
@@ -1278,43 +1425,44 @@ class UserAnnotationRunner:
                                               progress=self.progress,
                                               hmm_program_to_use=self.hmmer_program,
                                               add_to_functions_table=True)
-        search_tables.populate_search_tables(sources)
+        search_tables.populate_search_tables(sources, target_files_dict={'AA:GENE': self._get_aa_sequences_path()}, work_dir=work_dir)
         return search_tables.functions_dict
 
 
     def _run_hmm_annotation_mixed_cutoffs(self, db_name, entry, cutoff_groups, internal_source_name, custom_tc_models=None):
-        """Collect all cutoff groups before storing the final source; clean one temporary directory."""
+        """Collect all cutoff groups in the run workspace before storing the final source."""
         custom_tc_models = custom_tc_models or {}
         hmm_dir = entry['hmm_dir']
         hmm_gz_path = os.path.join(hmm_dir, 'genes.hmm.gz')
         genes = utils.get_TAB_delimited_file_as_dictionary(os.path.join(hmm_dir, 'genes.txt'))
         functions = {}
 
-        with tempfile.TemporaryDirectory(prefix='anvio_user_annotation_') as temp_dir:
-            for i, (cutoff_flag, model_names) in enumerate(cutoff_groups.items()):
-                is_custom_tc = cutoff_flag == '--cut_tc_custom'
-                self.run.info(f"Running cutoff group '{cutoff_flag}'", f"{len(model_names)} model(s)")
-                source_dir = os.path.join(temp_dir, f'group_{i}')
-                os.makedirs(source_dir)
-                extracted_hmm = self._extract_models_from_hmm(hmm_gz_path, model_names,
-                                                               os.path.join(source_dir, 'extracted.hmm'),
-                                                               tc_overrides=custom_tc_models if is_custom_tc else None)
-                with open(os.path.join(source_dir, 'genes.txt'), 'w') as f:
-                    f.write('gene\taccession\thmmsource\n')
-                    for name in model_names:
-                        gene = genes[name]
-                        f.write(f"{name}\t{gene['accession']}\t{gene['hmmsource']}\n")
-                for filename in ('kind.txt', 'target.txt', 'reference.txt'):
-                    shutil.copy2(os.path.join(hmm_dir, filename), os.path.join(source_dir, filename))
-                with open(os.path.join(source_dir, 'noise_cutoff_terms.txt'), 'w') as f:
-                    f.write('--cut_tc' if is_custom_tc else cutoff_flag)
-                with open(extracted_hmm, 'rb') as f_in, gzip.open(os.path.join(source_dir, 'genes.hmm.gz'), 'wb') as f_out:
-                    shutil.copyfileobj(f_in, f_out)
-                os.remove(extracted_hmm)
+        temp_dir = self._get_source_work_dir(internal_source_name)
+        for i, (cutoff_flag, model_names) in enumerate(cutoff_groups.items()):
+            is_custom_tc = cutoff_flag == '--cut_tc_custom'
+            self.run.info(f"Running cutoff group '{cutoff_flag}'", f"{len(model_names)} model(s)")
+            label = re.sub('[^A-Za-z0-9_]', '_', cutoff_flag.split()[0].lstrip('-'))
+            source_dir = os.path.join(temp_dir, f'group_{i}_{label}')
+            os.makedirs(source_dir)
+            extracted_hmm = self._extract_models_from_hmm(hmm_gz_path, model_names,
+                                                           os.path.join(source_dir, 'extracted.hmm'),
+                                                           tc_overrides=custom_tc_models if is_custom_tc else None)
+            with open(os.path.join(source_dir, 'genes.txt'), 'w') as f:
+                f.write('gene\taccession\thmmsource\n')
+                for name in model_names:
+                    gene = genes[name]
+                    f.write(f"{name}\t{gene['accession']}\t{gene['hmmsource']}\n")
+            for filename in ('kind.txt', 'target.txt', 'reference.txt'):
+                shutil.copy2(os.path.join(hmm_dir, filename), os.path.join(source_dir, filename))
+            with open(os.path.join(source_dir, 'noise_cutoff_terms.txt'), 'w') as f:
+                f.write('--cut_tc' if is_custom_tc else cutoff_flag)
+            with open(extracted_hmm, 'rb') as f_in, gzip.open(os.path.join(source_dir, 'genes.hmm.gz'), 'wb') as f_out:
+                shutil.copyfileobj(f_in, f_out)
+            os.remove(extracted_hmm)
 
-                group_functions = self._run_hmm_annotation_single_cutoff(internal_source_name, source_dir)
-                for hit in group_functions.values():
-                    functions[len(functions)] = hit
+            group_functions = self._run_hmm_annotation_single_cutoff(internal_source_name, source_dir, source_dir)
+            for hit in group_functions.values():
+                functions[len(functions)] = hit
 
         return functions
 
@@ -1347,6 +1495,7 @@ class UserAnnotationRunner:
                               f"Please run `anvi-setup-user-annotation-db` again.")
 
         if not self._handle_existing_source(internal_source_name):
+            self._record_skipped_source('hmm', db_name, internal_source_name)
             self._run_companion(db_name, entry)
             return
 
@@ -1354,12 +1503,16 @@ class UserAnnotationRunner:
         if self.custom_tc_map:
             custom_tc_models, cutoff_groups = self._apply_custom_tc_to_groups(db_name, cutoff_groups)
 
+        report_rows = self._get_cutoff_report_rows(db_name, entry, cutoff_groups, custom_tc_models)
         if len(cutoff_groups) > 1 or custom_tc_models:
             functions = self._run_hmm_annotation_mixed_cutoffs(db_name, entry, cutoff_groups, internal_source_name, custom_tc_models)
         else:
-            functions = self._run_hmm_annotation_single_cutoff(internal_source_name, hmm_dir)
+            functions = self._run_hmm_annotation_single_cutoff(internal_source_name, hmm_dir, self._get_source_work_dir(internal_source_name))
 
         self._store_functions(internal_source_name, functions)
+
+        for row in report_rows:
+            row['status'] = 'completed'
 
         self.run.info('Results stored in', f"gene_functions table (source: '{internal_source_name}')")
 
@@ -1374,10 +1527,10 @@ class UserAnnotationRunner:
 
 
     def run_diamond_annotation(self, db_name, entry):
-        """Search a DIAMOND database and store best hits in the gene_functions table.
+        """Search a DIAMOND database and store reported alignments in the gene_functions table.
 
-        Results are written with source name '{db_name}_DIAMOND'. If the source already
-        exists, TableForGeneFunctions.create() will warn and replace it automatically.
+        Results are written with source name '{db_name}_DIAMOND'. Existing sources are
+        skipped unless replacement is requested, and are replaced only after a successful search.
 
         Parameters
         ==========
@@ -1396,94 +1549,78 @@ class UserAnnotationRunner:
 
         source_name = f'{db_name}{DIAMOND_SOURCE_SUFFIX}'
         if not self._handle_existing_source(source_name):
+            self._record_skipped_source('diamond', db_name, source_name)
             return
 
-        temp_dir = filesnpaths.get_temp_directory_path()
+        report_row = {
+            'database': db_name, 'source': source_name, 'program': 'diamond blastp',
+            'e_value': self.evalue,
+            'e_value_origin': 'runtime' if self.hmm_evalue_override is not None else 'shared_default',
+            'min_pident': self.min_pident, 'qcov': self.qcov, 'max_target_seqs': self.max_target_seqs,
+            'max_hsps': self.max_hsps, 'sensitivity': self.diamond_sensitivity, 'status': 'failed',
+        }
+        self.cutoff_report_rows['diamond'][len(self.cutoff_report_rows['diamond'])] = report_row
 
-        success = False
-        try:
-            aa_sequences_path = os.path.join(temp_dir, 'aa_sequences.faa')
+        temp_dir = self._get_source_work_dir(source_name)
+        aa_sequences_path = self._get_aa_sequences_path()
 
-            self.progress.new("Exporting AA sequences from contigs DB")
-            self.progress.update("...")
+        tabular_output_path = os.path.join(temp_dir, f'{db_name}_diamond_results.txt')
 
-            contig_sc = dbops.ContigsSuperclass(self.args,
-                                                r=terminal.Run(verbose=False),
-                                                p=terminal.Progress(verbose=False))
-            contig_sc.get_sequences_for_gene_callers_ids(output_file_path=aa_sequences_path,
-                                                          simple_headers=True,
-                                                          rna_alphabet=False,
-                                                          report_aa_sequences=True)
+        diamond_log_path = os.path.join(temp_dir, f'{db_name}_diamond_blastp.log')
+        with _diamond_log(self.run, self.progress, diamond_log_path):
+            diamond = Diamond(query_fasta=aa_sequences_path,
+                              run=self.run,
+                              progress=self.progress,
+                              num_threads=self.num_threads,
+                              outfmt='6 qseqid sseqid pident length mismatch gapopen qstart qend sstart send evalue bitscore qlen')
+            diamond.tmp_dir = temp_dir
+            diamond.target_fasta = dmnd_base
+            diamond.tabular_output_path = tabular_output_path
+            diamond.max_target_seqs = self.max_target_seqs
 
-            self.progress.end()
+            diamond.evalue = self.evalue
 
-            if not os.path.exists(aa_sequences_path):
-                raise ConfigError(f"Failed to export amino acid sequences from '{self.contigs_db_path}'.")
+            if self.min_pident is not None:
+                diamond.min_pct_id = self.min_pident
 
-            tabular_output_path = os.path.join(temp_dir, f'{db_name}_diamond_results.txt')
+            extra_params = []
+            if self.max_target_seqs == 0:
+                extra_params.append('--max-target-seqs 0')
+            if self.diamond_sensitivity:
+                extra_params.append(f'--{self.diamond_sensitivity}')
+            if self.qcov is not None:
+                extra_params.append(f'--query-cover {self.qcov}')
+            if self.max_hsps is not None:
+                extra_params.append(f'--max-hsps {self.max_hsps}')
+            if extra_params:
+                diamond.additional_params_for_blastp = ' '.join(extra_params)
 
-            diamond_log_path = os.path.join(temp_dir, f'{db_name}_diamond_blastp.log')
-            with _diamond_log(self.run, self.progress, diamond_log_path):
-                diamond = Diamond(query_fasta=aa_sequences_path,
-                                  run=self.run,
-                                  progress=self.progress,
-                                  num_threads=self.num_threads,
-                                  outfmt='6 qseqid sseqid pident length mismatch gapopen qstart qend sstart send evalue bitscore qlen')
-                diamond.target_fasta = dmnd_base
-                diamond.tabular_output_path = tabular_output_path
-                diamond.max_target_seqs = self.max_target_seqs
+            diamond.blastp()
 
-                diamond.evalue = self.evalue
+        if not os.path.exists(tabular_output_path):
+            raise ConfigError(f"DIAMOND blastp produced no output for '{db_name}'. "
+                              f"Check the log file at '{diamond_log_path}' for details.")
 
-                if self.min_pident is not None:
-                    diamond.min_pct_id = self.min_pident
+        # Load ID-normalization mapping if available
+        id_mapping = {}
+        mapping_path = entry.get('id_mapping_path')
+        if mapping_path and os.path.exists(mapping_path):
+            try:
+                with open(mapping_path) as f:
+                    id_mapping = json.load(f)
+            except (OSError, ValueError) as e:
+                raise ConfigError(f"Could not read ID mapping '{mapping_path}': {e}.") from e
+            if not isinstance(id_mapping, dict) or any(not isinstance(meta, dict) or not isinstance(meta.get('description', ''), str) or not isinstance(meta.get('clean_id', identifier), str) for identifier, meta in id_mapping.items()):
+                raise ConfigError(f"Invalid ID mapping '{mapping_path}': expected identifiers mapped to accession/description objects.")
 
-                extra_params = []
-                if self.max_target_seqs == 0:
-                    extra_params.append('--max-target-seqs 0')
-                if self.diamond_sensitivity:
-                    extra_params.append(f'--{self.diamond_sensitivity}')
-                if self.qcov is not None:
-                    extra_params.append(f'--query-cover {self.qcov}')
-                if self.max_hsps is not None:
-                    extra_params.append(f'--max-hsps {self.max_hsps}')
-                if extra_params:
-                    diamond.additional_params_for_blastp = ' '.join(extra_params)
+        functions_dict = self.parse_diamond_tabular_output(tabular_output_path, db_name, id_mapping)
 
-                diamond.blastp()
+        if not functions_dict:
+            self.run.warning(f"No DIAMOND hits found for '{db_name}'. Registering an empty functional source.")
+        self._store_functions(source_name, functions_dict)
+        report_row['status'] = 'completed'
 
-            if not os.path.exists(tabular_output_path):
-                raise ConfigError(f"DIAMOND blastp produced no output for '{db_name}'. "
-                                  f"Check the log file at '{diamond_log_path}' for details.")
-
-            # Load ID-normalization mapping if available
-            id_mapping = {}
-            mapping_path = entry.get('id_mapping_path')
-            if mapping_path and os.path.exists(mapping_path):
-                try:
-                    with open(mapping_path) as f:
-                        id_mapping = json.load(f)
-                except (OSError, ValueError) as e:
-                    raise ConfigError(f"Could not read ID mapping '{mapping_path}': {e}.") from e
-                if not isinstance(id_mapping, dict) or any(not isinstance(meta, dict) or not isinstance(meta.get('description', ''), str) or not isinstance(meta.get('clean_id', identifier), str) for identifier, meta in id_mapping.items()):
-                    raise ConfigError(f"Invalid ID mapping '{mapping_path}': expected identifiers mapped to accession/description objects.")
-
-            functions_dict = self.parse_diamond_tabular_output(tabular_output_path, db_name, id_mapping)
-
-            if not functions_dict:
-                self.run.warning(f"No DIAMOND hits found for '{db_name}'. Registering an empty functional source.")
-            self._store_functions(source_name, functions_dict)
-
-            self.run.info('Results stored in', f"gene_functions table (source: '{source_name}')")
-
-            success = True
-
-        finally:
-            self.progress.end()
-            if success and not anvio.DEBUG:
-                shutil.rmtree(temp_dir, ignore_errors=True)
-            else:
-                self.run.info('DIAMOND search output retained', temp_dir)
+        self.run.info('Results stored in', f"gene_functions table (source: '{source_name}')")
 
 
     def parse_diamond_tabular_output(self, tabular_output_path, db_name, id_mapping=None):

@@ -98,8 +98,47 @@ The global `noise_cutoff_terms.txt` file alone does not describe mixed groups.
 During a run, an explicit `--min-e-value` changes only E-value fallback groups. Models named
 in `--cut-tc` are searched with the supplied TC scores; all other models retain their prepared
 groups. The terminal reports the searched groups and the names with custom TC overrides.
-Runtime overrides do not rewrite the manifest, so retain the command and custom TSV to
-record the effective thresholds for a run.
+Runtime overrides do not rewrite the manifest. Each invocation automatically writes a
+%(user-annotation-hmm-cutoffs-txt)s for selected HMM databases, recording the effective
+per-model flags, numerical thresholds, provenance, and source status, including models without hits.
+
+## Automatic cutoff reports
+
+No report flag is required. Each invocation creates a new persistent run directory under
+`<contigs-db>.cutoffs/`, beside the contigs database. For example, `CONTIGS.db` produces a
+folder called `CONTIGS.db.cutoffs/`. The timestamped run directories preserve reports from
+previous invocations, including when `--force-overwrite` replaces annotations.
+
+Two separate reports are generated, according to the engines selected:
+
+| Report | Contents |
+|--------|----------|
+| %(user-annotation-hmm-cutoffs-txt)s (`hmm-cutoffs.tsv`) | One row per searched HMM model, with the effective flag, sequence/domain bit-score thresholds or E-value, provenance, and source status. |
+| %(user-annotation-diamond-cutoffs-txt)s (`diamond-cutoffs.tsv`) | One row per DIAMOND source, including companions, with E-value, identity/coverage filters, target/HSP limits, sensitivity, and source status. |
+
+A HMM-only selection produces only `hmm-cutoffs.tsv`; a FASTA-only selection produces only
+`diamond-cutoffs.tsv`. A source skipped because its annotation already exists contributes
+one `skipped_existing` summary row with blank threshold and program fields: the current
+invocation did not search that source and cannot reconstruct its earlier parameters.
+
+`completed` means that the source's results were stored successfully, including successful
+searches with no hits. A source that fails before its results are stored has `failed` rows
+for the parameters planned for that source. Completed sources retain their status if a later
+source or companion fails. Sources not reached are absent; an error before a source's metadata
+can be prepared may leave no rows for it. Keep the reports and the invocation with your results
+when documenting your Methods.
+
+Use `--report-path` to choose another parent folder for both reports:
+
+{{ codestart }}
+anvi-run-user-annotation --contigs-db %(contigs-db)s \
+                         --annotation-db-dir %(user-annotation-db)s \
+                         --report-path CUTOFF_REPORTS
+{{ codestop }}
+
+The folder is checked before any annotations change. Existing files are preserved, and every
+invocation creates a separate run subdirectory. Reports are kept independently of temporary
+workspace cleanup. The terminal prints the report directory and the files produced.
 
 ## HMM options
 
@@ -265,8 +304,11 @@ anvi-export-functions --contigs-db %(contigs-db)s --annotation-sources MyHMMs_HM
   and pass its new location with `--annotation-db-dir`. Keep its internal layout unchanged.
   Legacy manifests using the standard `hmm/` and `diamond/` layout are also resolved at the
   new location. Original input paths are retained only as provenance.
-* DIAMOND logs and intermediate search files are written to a temporary directory, removed
-  after success. Failed runs and `--debug` retain the directory and print its location.
+* Each invocation creates one managed workspace. Protein sequences are exported once and
+  shared by HMMER and DIAMOND searches. Source folders contain outputs and logs; mixed HMM
+  sources have a subfolder per cutoff group. Successful runs remove the workspace unless
+  `--debug` is requested. Failed runs retain it and print one root path. The persistent
+  cutoff reports are preserved independently of workspace cleanup.
 * `--max-target-seqs` defaults to 1. Increasing it preserves all reported targets; increasing
   `--max-hsps` also preserves alternative alignments for the same target. Some anvi'o views
   display only the best annotation even when multiple rows are stored.

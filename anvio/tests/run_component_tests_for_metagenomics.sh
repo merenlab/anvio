@@ -189,6 +189,17 @@ try:
     assert len(hits) == len(expected), hits
     assert {(hit['source'], hit['function']) for hit in hits} == expected, hits
     assert set(database.meta['gene_function_sources']) == {source for source, model in expected}
+    from pathlib import Path
+    import anvio.utils as utils
+
+    program = Path(sys.argv[1]).stem.removeprefix('precedence-')
+    report = utils.get_TAB_delimited_file_as_dictionary(str(next((Path(sys.argv[1]).parent / f'precedence-{program}.db.cutoffs').glob('run_*/hmm-cutoffs.tsv'))), indexing_field=-1)
+    rows = list(report.values())
+    assert len(rows) == 8 and all(row['status'] == 'completed' for row in rows), rows
+    for source, model, flag in (('CommonGA_HMM', 'ModelTC.hmm', '--cut_tc'), ('CommonNC_HMM', 'ModelGA.hmm', '--cut_ga')):
+        row = next(row for row in rows if row['source'] == source and row['model'] == model)
+        assert row['cutoff'] == flag and float(row['sequence_bitscore']) == 100000, row
+        assert row['origin'] == 'embedded' and not row['e_value'], row
     assert database.db.get_row_counts_from_table(t.hmm_hits_table_name) == 0
 finally:
     database.disconnect()
@@ -232,6 +243,13 @@ try:
     assert 'Models_DIAMOND' in database.meta['gene_function_sources']
     assert database.db.get_row_counts_from_table(t.hmm_hits_table_name) == 0
     assert database.db.get_row_counts_from_table(t.hmm_hits_info_table_name) == 0
+    report = utils.get_TAB_delimited_file_as_dictionary(str(next((root / f'{program}.db.cutoffs').glob('run_*/hmm-cutoffs.tsv'))), indexing_field=-1)
+    rows = {row['model']: row for row in report.values()}
+    assert set(rows) == {'ModelTC.hmm', 'ModelGA.hmm', 'ModelNC.hmm', 'ModelFallback.hmm'}, rows
+    assert rows['ModelTC.hmm']['origin'] == 'custom'
+    assert float(rows['ModelTC.hmm']['sequence_bitscore']) == 0.004
+    assert float(rows['ModelTC.hmm']['domain_bitscore']) == 15.9123456789
+    assert rows['ModelFallback.hmm']['origin'] == 'setup_fallback'
 finally:
     database.disconnect()
 UA_IDENTIFIERS
@@ -323,7 +341,7 @@ UA_METADATA
 
 INFO "Testing annotation options, multiple targets, one citation per engine and successful log cleanup"
 cp "$ua_dir/BASE.db" "$ua_dir/CLI.db"
-anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" \
+anvi-run-user-annotation --report-path "$ua_dir/cli-reports" -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" \
                          --min-e-value 1e-12 --max-target-seqs 2 --cut-tc "$ua_dir/cutoffs.tsv" \
                          --hmmer-program hmmsearch $thread_controller > "$ua_dir/annotation.log" 2>&1
 [ "$(grep -c Eddy "$ua_dir/annotation.log")" -eq 1 ]
@@ -447,8 +465,8 @@ EXPECT_FAIL "a missing DIAMOND database during overwrite" anvi-run-user-annotati
 ua_snapshot "$ua_dir/CLI.db" > "$ua_dir/after.json"
 cmp "$ua_dir/before.json" "$ua_dir/after.json"
 printf 'invalid DIAMOND database\n' > "$ua_dir/data/diamond/Multi.dmnd"
-EXPECT_FAIL "a failing DIAMOND search" anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --database Multi --force-overwrite > "$ua_dir/failed-diamond.log" 2>&1
-ASSERT_FILE_CONTAINS "$ua_dir/failed-diamond.log" 'DIAMOND search output retained'
+EXPECT_FAIL "a failing DIAMOND search" anvi-run-user-annotation --report-path "$ua_dir/failed-diamond-reports" -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --database Multi --force-overwrite > "$ua_dir/failed-diamond.log" 2>&1
+ASSERT_FILE_CONTAINS "$ua_dir/failed-diamond.log" 'Annotation work directory retained'
 ua_snapshot "$ua_dir/CLI.db" > "$ua_dir/after.json"
 cmp "$ua_dir/before.json" "$ua_dir/after.json"
 mv "$ua_dir/Multi.dmnd" "$ua_dir/data/diamond/Multi.dmnd"
@@ -498,16 +516,16 @@ for i, model in enumerate(models):
 with gzip.open(sys.argv[1], 'wt') as f:
     f.write('//\n'.join(models))
 UA_INTERRUPT
-EXPECT_FAIL "a failed second HMM cutoff group" anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/interrupted-data" \
+EXPECT_FAIL "a failed second HMM cutoff group" anvi-run-user-annotation --report-path "$ua_dir/interrupted-reports" -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/interrupted-data" \
     --database Models --skip-companion --force-overwrite > "$ua_dir/interrupted.log" 2>&1
 ASSERT_FILE_CONTAINS "$ua_dir/interrupted.log" "Running cutoff group '--cut_tc'"
 ASSERT_FILE_CONTAINS "$ua_dir/interrupted.log" "Running cutoff group '--cut_ga'"
 ua_snapshot "$ua_dir/CLI.db" > "$ua_dir/after.json"
 cmp "$ua_dir/before.json" "$ua_dir/after.json"
-[ -z "$(find "$ua_tmp" -name 'anvio_user_annotation_*' -print)" ]
+ASSERT_FILE_CONTAINS "$ua_dir/interrupted.log" 'Annotation work directory retained'
 
 INFO "Applying runtime thresholds only to HMM fallback models"
-anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --database Models \
+anvi-run-user-annotation --report-path "$ua_dir/strict-reports" -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --database Models \
                          --skip-companion --force-overwrite --min-e-value 1e-300 $thread_controller
 anvi-export-functions -c "$ua_dir/CLI.db" -o "$ua_dir/strict.tsv"
 for model in ModelTC.hmm ModelGA.hmm ModelNC.hmm; do ASSERT_FILE_CONTAINS "$ua_dir/strict.tsv" "$model"; done
@@ -521,9 +539,9 @@ from pathlib import Path
 
 Path(sys.argv[1]).write_text(''.join(f'Models\tModel{kind}.hmm\t1000000\n' for kind in ('TC', 'GA', 'NC', 'Fallback')))
 UA_NO_HITS
-anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --database Models \
+anvi-run-user-annotation --report-path "$ua_dir/no-hits-reports" -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --database Models \
                          --skip-companion --force-overwrite --cut-tc "$ua_dir/no-hits.tsv" $thread_controller
-anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --database Multi \
+anvi-run-user-annotation --report-path "$ua_dir/no-hits-diamond-reports" -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --database Multi \
                          --force-overwrite --min-e-value 1e-300 $thread_controller
 python - "$ua_dir/CLI.db" <<'UA_EMPTY'
 import sys
@@ -554,7 +572,7 @@ manifest['Unselected'] = manifest['Models']
 path.write_text(json.dumps(manifest))
 Path(sys.argv[2]).write_text('database\tmodel\tseq_tc\tdom_tc\nModels\tModelTC.hmm\t0.004\t0.003\nModels\tModelGA.hmm\t2\nModels\tMisspelledModel\t1\nMissingA\tUnknownA\t1\nMissingB\tUnknownB\t1\nUnselected\tUnselectedModel\t1\n')
 UA_WARNINGS
-anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --database Models --skip-companion \
+anvi-run-user-annotation --report-path "$ua_dir/warning-reports" -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --database Models --skip-companion \
                          --force-overwrite --cut-tc "$ua_dir/warning-cutoffs.tsv" $thread_controller > "$ua_dir/warnings.log" 2>&1
 [ "$(grep -c 'Unknown database names in --cut-tc:' "$ua_dir/warnings.log")" -eq 1 ]
 [ "$(grep -c 'were not found among the models' "$ua_dir/warnings.log")" -eq 1 ]
@@ -591,7 +609,7 @@ for name in Models Multi; do ASSERT_FILE_CONTAINS "$ua_dir/list.log" "$name"; do
 anvi-setup-user-annotation-db --annotation-db-dir "$ua_dir/data" --input-tsv "$ua_dir/cli-sources.tsv" $thread_controller
 cmp "$ua_dir/manifest.json" "$ua_dir/data/manifest.json"
 ua_snapshot "$ua_dir/CLI.db" > "$ua_dir/before.json"
-anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" $thread_controller
+anvi-run-user-annotation --report-path "$ua_dir/skipped-reports" -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" $thread_controller
 ua_snapshot "$ua_dir/CLI.db" > "$ua_dir/after.json"
 cmp "$ua_dir/before.json" "$ua_dir/after.json"
 EXPECT_FAIL "list combined with remove" anvi-setup-user-annotation-db --annotation-db-dir "$ua_dir/data" --list --remove Models
@@ -691,6 +709,173 @@ with mock.patch('anvio.user_annotation.Diamond.makedb', side_effect=KeyError('Si
         raise AssertionError('Setup hid a programming error')
 assert run.log_file_path == original_log and progress.pid is None
 UA_PROGRAMMING_ERROR
+
+INFO "Validating automatic cutoff folders without changing annotations or existing files"
+ua_snapshot "$ua_dir/CLI.db" > "$ua_dir/before-report.json"
+EXPECT_FAIL "an empty report path" anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --report-path ''
+for report in "$ua_dir/CLI.db" "$ua_dir/data/manifest.json" "$ua_dir/cutoffs.tsv"; do
+    cp "$report" "$ua_dir/protected-report-input"
+    EXPECT_FAIL "an existing file as a cutoff folder" anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --database Models --skip-companion --force-overwrite --report-path "$report"
+    cmp "$report" "$ua_dir/protected-report-input"
+done
+EXPECT_FAIL "a cutoff folder under a regular file" anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --database Models --report-path "$ua_dir/CLI.db/child"
+python - "$ua_dir/manifest.json" "$ua_dir/data/manifest.json" <<'UA_BAD_GROUP'
+import json
+import sys
+from pathlib import Path
+
+manifest = json.loads(Path(sys.argv[1]).read_text())
+manifest['Models']['cutoff_groups']['--cut_ga'] = []
+Path(sys.argv[2]).write_text(json.dumps(manifest))
+UA_BAD_GROUP
+EXPECT_FAIL "an empty mixed cutoff group" anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --database Models --skip-companion --force-overwrite --report-path "$ua_dir/invalid-group-reports" > "$ua_dir/invalid-group.log" 2>&1
+ASSERT_FILE_CONTAINS "$ua_dir/invalid-group.log" 'Invalid or empty cutoff group'
+cp "$ua_dir/manifest.json" "$ua_dir/data/manifest.json"
+ua_snapshot "$ua_dir/CLI.db" > "$ua_dir/after-report.json"
+cmp "$ua_dir/before-report.json" "$ua_dir/after-report.json"
+python - "$ua_dir" <<'UA_REPORTS'
+import re
+import sys
+from pathlib import Path
+
+import anvio
+import anvio.utils as utils
+
+root = Path(sys.argv[1])
+for folder in ('strict-reports', 'no-hits-reports', 'interrupted-reports', 'warning-reports', 'skipped-reports', 'cli-reports'):
+    files = list((root / folder).glob('run_*/hmm-cutoffs.tsv'))
+    assert len(files) == 1, (folder, files)
+    rows = list(utils.get_TAB_delimited_file_as_dictionary(str(files[0]), indexing_field=-1).values())
+    assert rows, folder
+    if folder == 'strict-reports':
+        fallback = next(row for row in rows if row['model'] == 'ModelFallback.hmm')
+        assert fallback['origin'] == 'runtime_fallback' and float(fallback['e_value']) == 1e-300, fallback
+        assert all(row['origin'] == 'embedded' for row in rows if row['model'] != 'ModelFallback.hmm'), rows
+    elif folder == 'no-hits-reports':
+        assert len(rows) == 4 and all(row['status'] == 'completed' and row['origin'] == 'custom' and float(row['sequence_bitscore']) == 1000000 for row in rows), rows
+    elif folder == 'interrupted-reports':
+        assert len(rows) == 4 and all(row['status'] == 'failed' for row in rows), rows
+        log = (root / 'interrupted.log').read_text()
+        retained = Path(re.search(r'Annotation work directory retained[^\n]*:\s*(\S+)', log)[1])
+        assert (retained / 'Models_HMM/group_0_cut_tc/genes.hmm.gz').is_file(), retained
+        assert (retained / 'Models_HMM/group_1_cut_ga/genes.hmm.gz').is_file(), retained
+    elif folder == 'warning-reports':
+        inherited = next(row for row in rows if row['model'] == 'ModelGA.hmm')
+        assert inherited['origin'] == 'custom' and float(inherited['sequence_bitscore']) == float(inherited['domain_bitscore']) == 2, inherited
+    elif folder == 'skipped-reports':
+        assert len(rows) == 1 and rows[0]['status'] == 'skipped_existing', rows
+        assert all(not rows[0][column] for column in ('model', 'accession', 'program', 'cutoff', 'sequence_bitscore', 'domain_bitscore', 'e_value', 'origin')), rows
+    else:
+        fallback = next(row for row in rows if row['model'] == 'ModelFallback.hmm')
+        assert fallback['origin'] == 'runtime_fallback' and float(fallback['e_value']) == 1e-12, fallback
+
+for folder, expected_status, e_value in (('cli-reports', 'completed', 1e-12),
+                                          ('no-hits-diamond-reports', 'completed', 1e-300),
+                                          ('failed-diamond-reports', 'failed', anvio.K('min-e-value')['default']),
+                                          ('skipped-reports', 'skipped_existing', None)):
+    files = list((root / folder).glob('run_*/diamond-cutoffs.tsv'))
+    assert len(files) == 1, (folder, files)
+    rows = list(utils.get_TAB_delimited_file_as_dictionary(str(files[0]), indexing_field=-1).values())
+    assert rows and all(row['status'] == expected_status for row in rows), rows
+    if expected_status == 'skipped_existing':
+        assert all(not row['e_value'] and not row['program'] for row in rows), rows
+    else:
+        assert all(float(row['e_value']) == e_value and row['program'] == 'diamond blastp' for row in rows), rows
+        if folder == 'cli-reports':
+            assert all(row['e_value_origin'] == 'runtime' and int(row['max_target_seqs']) == 2 for row in rows), rows
+UA_REPORTS
+
+INFO "Preserving reports across repeated FASTA-only runs in a custom folder"
+cp "$ua_dir/BASE.db" "$ua_dir/REPORT-FASTA.db"
+mkdir -p "$ua_dir/custom cutoff folder"
+printf 'keep this file\n' > "$ua_dir/custom cutoff folder/existing.txt"
+anvi-run-user-annotation -c "$ua_dir/REPORT-FASTA.db" --annotation-db-dir "$ua_dir/data" --database Multi \
+                         --report-path "$ua_dir/custom cutoff folder" --min-e-value 1e-12 --min-pident 90 --qcov 60 \
+                         --max-target-seqs 2 --max-hsps 0 --diamond-sensitivity sensitive $thread_controller
+anvi-run-user-annotation -c "$ua_dir/REPORT-FASTA.db" --annotation-db-dir "$ua_dir/data" --database Multi \
+                         --report-path "$ua_dir/custom cutoff folder" $thread_controller
+python - "$ua_dir/custom cutoff folder" <<'UA_DIAMOND_REPORT'
+import sys
+from pathlib import Path
+
+import anvio.utils as utils
+
+folder = Path(sys.argv[1])
+assert (folder / 'existing.txt').read_text() == 'keep this file\n'
+reports = list(folder.glob('run_*/diamond-cutoffs.tsv'))
+assert len(reports) == 2 and not list(folder.glob('run_*/hmm-cutoffs.tsv')), reports
+rows = [next(iter(utils.get_TAB_delimited_file_as_dictionary(str(path), indexing_field=-1).values())) for path in reports]
+completed = next(row for row in rows if row['status'] == 'completed')
+assert completed['source'] == 'Multi_DIAMOND' and float(completed['e_value']) == 1e-12, completed
+assert completed['e_value_origin'] == 'runtime' and float(completed['min_pident']) == 90 and float(completed['qcov']) == 60, completed
+assert int(completed['max_target_seqs']) == 2 and int(completed['max_hsps']) == 0 and completed['sensitivity'] == 'sensitive', completed
+skipped = next(row for row in rows if row['status'] == 'skipped_existing')
+assert all(not skipped[column] for column in ('program', 'e_value', 'e_value_origin', 'min_pident', 'qcov', 'max_target_seqs', 'max_hsps', 'sensitivity')), skipped
+UA_DIAMOND_REPORT
+
+INFO "Checking a single shared export and workspace with real HMMER/DIAMOND searches"
+for mode in normal debug; do
+    ua_debug_flag=""
+    if [ "$mode" == debug ]; then ua_debug_flag="--debug"; fi
+    python - "$ua_dir" "$mode" $ua_debug_flag <<'UA_WORKSPACE'
+import shutil
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+import anvio
+import anvio.dbops as dbops
+import anvio.filesnpaths as filesnpaths
+import anvio.terminal as terminal
+from anvio.user_annotation import UserAnnotationRunner
+
+root, mode = Path(sys.argv[1]), sys.argv[2]
+contigs_db = root / f'WORKSPACE-{mode}.db'
+shutil.copyfile(root / 'BASE.db', contigs_db)
+args = SimpleNamespace(contigs_db=str(contigs_db), annotation_db_dir=str(root / 'data'),
+                       report_path=str(root / f'workspace-{mode}-reports'), cut_tc=str(root / 'cutoffs.tsv'),
+                       num_threads=1 if anvio.DEBUG else 2, hmmer_program='hmmscan' if anvio.DEBUG else 'hmmsearch')
+runner = UserAnnotationRunner(args, run=terminal.Run(verbose=False), progress=terminal.Progress(verbose=False))
+exports = []
+original_export = dbops.ContigsSuperclass.get_sequences_for_gene_callers_ids
+
+
+def export_sequences(instance, *args, **kwargs):
+    exports.append(kwargs['output_file_path'])
+    return original_export(instance, *args, **kwargs)
+
+
+with mock.patch.object(dbops.ContigsSuperclass, 'get_sequences_for_gene_callers_ids', new=export_sequences), \
+     mock.patch.object(filesnpaths, 'get_temp_directory_path', wraps=filesnpaths.get_temp_directory_path) as directories, \
+     mock.patch('anvio.user_annotation.shutil.rmtree', wraps=shutil.rmtree) as cleanup:
+    runner.process()
+assert len(exports) == 1 and directories.call_count == 1, (exports, directories.call_count)
+assert cleanup.call_count == (0 if anvio.DEBUG else 1), cleanup.call_args_list
+workspace = Path(runner.work_dir)
+assert Path(exports[0]) == workspace / 'query/proteins.faa'
+assert {path.name for path in Path(runner.cutoff_run_dir).iterdir()} == {'hmm-cutoffs.tsv', 'diamond-cutoffs.tsv'}
+if anvio.DEBUG:
+    assert {path.name for path in workspace.iterdir()} == {'query', 'Models_HMM', 'Models_DIAMOND', 'Multi_DIAMOND'}
+    assert {path.name for path in (workspace / 'query').iterdir()} == {'proteins.faa'}
+    groups = list((workspace / 'Models_HMM').glob('group_*'))
+    assert len(groups) == 4, groups
+    for group in groups:
+        assert (group / 'genes.hmm.gz').is_file() and list(group.rglob('*_log')), group
+        assert (group / 'search/target_0/hmm.table').is_file(), group
+    for name in ('Models', 'Multi'):
+        assert (workspace / f'{name}_DIAMOND/{name}_diamond_blastp.log').is_file(), name
+else:
+    assert not workspace.exists(), workspace
+previous_reports = {path.name: path.read_bytes() for path in Path(runner.cutoff_run_dir).iterdir()}
+previous_run_dir = Path(runner.cutoff_run_dir)
+runner.process()
+assert Path(runner.cutoff_run_dir) != previous_run_dir
+assert runner.aa_sequences_path is None
+assert {path.name: path.read_bytes() for path in previous_run_dir.iterdir()} == previous_reports
+assert all(row['status'] == 'skipped_existing' for rows in runner.cutoff_report_rows.values() for row in rows.values())
+UA_WORKSPACE
+done
 
 INFO "Custom annotation component tests passed"
 )

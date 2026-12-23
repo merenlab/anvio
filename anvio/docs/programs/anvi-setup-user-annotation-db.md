@@ -125,7 +125,9 @@ Use `--min-e-value` (`-e`) during setup to choose the fallback for models withou
 The value is stored in the prepared HMM source. During annotation, an explicit `--min-e-value`
 overrides the fallback for that run; embedded TC/GA/NC cutoffs remain unchanged. The runner
 also accepts a database-scoped trusted-cutoff TSV through `--cut-tc` (see %(anvi-run-user-annotation)s).
-These runtime overrides do not rewrite the prepared manifest. Without an override,
+These runtime overrides do not rewrite the prepared manifest.
+The runner automatically writes a %(user-annotation-hmm-cutoffs-txt)s with the effective
+per-model thresholds. Use `--report-path` during annotation to change the report destination. Without an override,
 the prepared HMM threshold is preserved. Default values come from anvi'o's shared
 argument definition rather than module-specific constants.
 

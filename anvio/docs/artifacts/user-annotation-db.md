@@ -80,8 +80,10 @@ standalone DIAMOND databases active. The copied HMM header and `genes.txt` conta
 clean accession, with numeric version suffixes preserved; the original HMM model name is retained.
 
 New manifests describe input types as `hmm` or `fasta`. Legacy `diamond` entries are
-accepted as FASTA sources. DIAMOND logs are stored in temporary directories, rather than
-inside this directory; successful runs remove them unless `--debug` is requested.
+accepted as FASTA sources. Annotation logs and intermediates are stored in one temporary
+workspace per invocation, with a folder per source and cutoff group. Successful runs remove
+it unless `--debug` is requested; failed runs retain it. These files are not stored inside
+the prepared database directory.
 
 ## Inspecting model cutoffs
 
@@ -116,6 +118,12 @@ assignment instead.
 
 During annotation, an explicit `--min-e-value` overrides fallback groups, and `--cut-tc`
 assigns the named models to custom TC searches. Neither rewrites this prepared manifest.
-Keep the invocation, custom cutoff TSV, and terminal output alongside your results when
-you need to record the thresholds used in a particular run. See %(anvi-run-user-annotation)s
-for the custom TSV format and %(anvi-setup-user-annotation-db)s for rebuilding older entries.
+The runner automatically writes a %(user-annotation-hmm-cutoffs-txt)s with the effective
+flag, numerical thresholds, and provenance for every searched model, including runtime
+overrides and models without hits. DIAMOND searches have a separate
+%(user-annotation-diamond-cutoffs-txt)s with their thresholds and search parameters. Reports
+are stored in a new run directory under `<contigs-db>.cutoffs/`, or under the parent folder
+chosen with `--report-path`. Skipped sources have summary rows without claiming earlier
+thresholds. Keep these reports and the invocation with your results. See
+%(anvi-run-user-annotation)s for details and %(anvi-setup-user-annotation-db)s for rebuilding
+older entries.
