@@ -100,6 +100,11 @@ def migrate(config_path):
             block['use_anvio_conda_yaml'] = False
             path_pinned_tools.append(tool)
 
+    # The option `--alignment-target-chunk-size` of `anvi-trnaseq` had no effect and was removed.
+    has_removed_option = '--alignment-target-chunk-size' in config.get('anvi_trnaseq', {})
+    if has_removed_option:
+        del config['anvi_trnaseq']['--alignment-target-chunk-size']
+
     # set it to the new version
     config['config_version'] = next_version
 
@@ -125,6 +130,10 @@ def migrate(config_path):
                      "column in your samples-txt or explicitly in this config; your existing "
                      "values (if any) were left untouched. See the metagenomics workflow documentation for details.")
         message = ' '.join(parts)
+    elif has_removed_option:
+        message = (f"The config file version is now {next_version}. This upgrade removed the "
+                   f"option `--alignment-target-chunk-size` from the rule `anvi_trnaseq`. The "
+                   f"option had no effect, and `anvi-trnaseq` no longer has it.")
     else:
         message = (f"The config file version is now {next_version}. No rule changes were necessary for the "
                    f"'{workflow_name}' workflow — this was just a version stamp update.")

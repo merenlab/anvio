@@ -4123,22 +4123,6 @@ D = {
                      "This parameter sets the maximum number of sequences in each chunk. "
                      "Adjustment of this parameter has little effect on speed."}
                 ),
-    'alignment-target-chunk-size': (
-            ['--alignment-target-chunk-size'],
-            {'default': 25000,
-             'metavar': 'INT',
-             'type': int,
-             'help': "Anvi'o sequence alignment manages memory consumption by chunking the list of alignment targets, "
-                     "so that queries are aligned to the first chunk of targets, then the second chunk, and so on. "
-                     "This parameter sets the maximum number of target sequences in each chunk. "
-                     "Memory management becomes important when aligning short queries to a large number of targets, "
-                     "which involves searching queries against a massive number of k-mers "
-                     "(equal in length to the shortest query) that have been extracted from targets. "
-                     "Adjust this parameter downward if your system runs out of memory during alignment; "
-                     "adjust this parameter upward to speed up alignment if you find that you are not memory-limited. "
-                     "Ideally, we would set this parameter using a heuristic function "
-                     "parameterized with the numbers and lengths of query and target sequences..."}
-                ),
     'default-feature-param-file': (
             ['--default-feature-param-file'],
             {'metavar': 'OUTPUT_FILENAME',

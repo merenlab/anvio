@@ -37,7 +37,6 @@
             "--left-indel-buffer":              {"type": "int",   "default": 3},
             "--right-indel-buffer":             {"type": "int",   "default": 3},
             "--skip-fasta-check":               {"type": "bool",  "default": true},
-            "--alignment-target-chunk-size":    {"type": "int",   "default": 25000},
             "--profiling-chunk-size":           {"type": "int",   "default": 100000}
         },
         "anvi_merge_trnaseq": {

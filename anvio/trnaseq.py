@@ -75,7 +75,7 @@ Nc: N with truncated profile
 Nb: N with subs but not indels
 Nqf: Nf with full profile but no subs (only important as queries in finding indels)
 Nq: Nqf or Nc queried against Nb targets to find indels
-Ni: N with indels and optionally subs
+Ni: N with indels and optionally subs, or with only mismatches if these fit equally well
 Nu: N that is not part of M, unlike Nb and Ni (only used in `anvi-merge-trnaseq`)
 
 T: Trimmed seq
@@ -84,7 +84,7 @@ Tp: T with profile
 Tf: T with full profile
 Tc: T with truncated profile
 Tm: Mapped T
-Ti: T that is part of Ni (Ti does not necessarily contain indels, though Ni does)
+Ti: T that is part of Ni (Ti does not necessarily contain indels, even if Ni does)
 Tip: Ti derived from Tp
 Tim: Ti derived from Tm
 
@@ -96,16 +96,14 @@ Uc: U with truncated profile
 Uf: U with full profile
 Us: U with full profile transferred from another Uf
 Um: Mapped U
-Ui: U that is part of Ti and Ni (Ui does not necessarily contain indels, though Ni does)
+Ui: U that is part of Ti and Ni (Ui does not necessarily contain indels, even if Ni does)
 Uif: Ui derived from Uf
 Uim: Ui derived from Um
 """
 
-import gc
 import os
 import re
 import sys
-import math
 import time
 import queue
 import shutil
@@ -123,9 +121,13 @@ import matplotlib.pyplot as plt
 #
 import multiprocess as multiprocessing
 
+from numba import jit
 from hashlib import sha1
 from functools import partial
+from typing import NamedTuple
 from bisect import bisect_left
+from operator import itemgetter
+from statistics import multimode
 from itertools import chain, groupby
 from matplotlib.gridspec import GridSpec
 from matplotlib.ticker import MaxNLocator
@@ -147,7 +149,6 @@ import anvio.auxiliarydataops as auxiliarydataops
 from anvio.dbinfo import DBInfo
 from anvio.errors import ConfigError
 from anvio.sequence import Dereplicator
-from anvio.drivers.vmatch import Vmatch
 from anvio.agglomeration import Agglomerator
 from anvio.tables.views import TablesForViews
 from anvio.tables.miscdata import TableForLayerOrders
@@ -1093,12 +1094,14 @@ class ModifiedSequence(object):
     cluster that only differ from it by potential mod-induced subs (3-4 different nts at ≥1 aligned
     positions) make an M. An Nf can only be in one M. M is instantiated with the list of these Nf,
     starting with the seed, which is longest or tied for longest, and with the sub positions in M.
-    The workflow later finds Ni and adds them to M. Lists of indel positions in M and indel lengths
-    are needed. The `init` method of M is called to calculate coverages and other information from
-    nts, subs, and indels, if present.
+    The workflow later finds Ni and adds them to M. Ni aligned without indels add their mismatches
+    to the sub positions, even where there are only 2 different nts. Lists of indel positions in M
+    and indel lengths are needed. The `init` method of M is called to calculate coverages and other
+    information from nts, subs, and indels, if present.
 
     The workflow requires that Ni be assigned to 1 M for simplicity's sake. If the same Ni can arise
-    from indels in multiple M, then Ni is disregarded.
+    from indels in multiple M, then Ni is assigned to the M with the most reads, and to M with a
+    complete feature profile before any without.
 
     M EXAMPLE:
     Consider E. coli tRNA-Ala-GGC-1-1, with detected mods at positions 17 and 46. As seen in the N
@@ -1592,7 +1595,6 @@ class TRNASeqDataset(object):
         self.num_threads = A('num_threads')
         self.skip_fasta_check = A('skip_fasta_check')
         self.profiling_chunk_size = A('profiling_chunk_size')
-        self.alignment_target_chunk_size = A('alignment_target_chunk_size')
 
         if not self.input_fasta_path:
             raise ConfigError("Please specify the path to a FASTA file of tRNA-seq reads using `--fasta-file` or `-f`.")
@@ -1927,10 +1929,20 @@ class TRNASeqDataset(object):
                               "`--num-threads` wants a value greater than 0. "
                               f"Last we checked, {self.num_threads} is not greater than 0.")
 
+        if not 0 < self.agglom_max_mismatch_freq < 1:
+            raise ConfigError(f"The value of `--agglomeration-max-mismatch-freq` should be at "
+                              f"least 0.01 and less than 1. It is rounded to the nearest "
+                              f"hundredth, and yours is {self.agglom_max_mismatch_freq}.")
+
         self.parsed_3prime_termini = self.threeprime_termini_sanity_check()
         trnaidentifier.TRNAFeatureParameterizer.set_threeprime_termini(self.parsed_3prime_termini)
         # The following variable is only used as part of a heuristic in `find_indels`.
         self.max_length_3prime_terminus = max([len(t) for t in self.parsed_3prime_termini])
+
+        if not self.skip_indel_profiling and not 0 < self.max_indel_freq <= 0.5:
+            raise ConfigError(f"The value of `--max-indel-freq` should be at least 0.01 and at "
+                              f"most 0.5. It is rounded to the nearest hundredth, and yours is "
+                              f"{self.max_indel_freq}.")
 
         self.run.info("Input FASTA file", self.input_fasta_path, nl_after=1)
 
@@ -3266,191 +3278,104 @@ class TRNASeqDataset(object):
         """
         start_time = time.time()
 
-        pid = "Set up search of unprofiled reads to profiled tRNA"
-        self.progress.new(pid)
+        self.progress.new("Mapping unprofiled reads to profiled tRNA")
+        self.progress.update("...")
 
-        self.progress.update("Getting queries from unprofiled reads")
-        temp_dir_path = filesnpaths.get_temp_directory_path()
-        query_fasta_path = os.path.join(temp_dir_path, 'query.fa')
-
-        dict_Un = self.dict_Un
-        min_trna_frag_size = self.min_trna_frag_size
-        query_count = 0
-        with open(query_fasta_path, 'w') as query_fasta:
-            for seq_Un in [seq_Un for seq_Un in dict_Un.values() if len(seq_Un.string) >= min_trna_frag_size]:
-                # Include Un length in the defline for the purposes of parsing vmatch output.
-                query_fasta.write(f">{seq_Un.name}-{len(seq_Un.string)}\n{seq_Un.string}\n")
-                query_count += 1
-
-
-        self.progress.update_pid(pid)
-        self.progress.update("Getting targets from profiled tRNAs")
-        # Un are mapped to Nf with extra 5' bases added when present in underlying U. Multiple
-        # targets for each Nf are therefore produced for different 5' extensions.
-        target_fasta_path = os.path.join(temp_dir_path, 'target.fa')
+        # Un are mapped to Nf with extra 5' bases added when present in underlying U. Nf is searched
+        # alone and with each of its different 5' extensions.
+        targets = []
         dict_Tf = self.dict_Tf
         dict_Uf = self.dict_Uf
         dict_Us = self.dict_Us
-        with open(target_fasta_path, 'w') as target_fasta:
-            for seq_Nf in self.dict_Nf.values():
-                string_Nf = seq_Nf.string
-                # The longest Tf (the first in the list) is by design the only one of the Tf forming
-                # Nf that may have extra 5' bases.
-                longest_Tf = dict_Tf[seq_Nf.names_T[0]]
-                if longest_Tf.uniq_with_xtra_5prime_count > 0:
-                    set_5prime_string = set()
-                    for name_U in longest_Tf.names_U:
-                        try:
-                            seq_U = dict_Uf[name_U]
-                        except KeyError:
-                            seq_U = dict_Us[name_U]
-                        if seq_U.xtra_5prime_length > 0:
-                            set_5prime_string.add(seq_U.string[: seq_U.xtra_5prime_length])
+        dict_Nf = self.dict_Nf
+        for name_Nf, seq_Nf in dict_Nf.items():
+            strings_5prime = {''}
+            # The longest Tf (the first in the list) is by design the only one of the Tf forming Nf
+            # that may have extra 5' bases.
+            longest_Tf = dict_Tf[seq_Nf.names_T[0]]
+            if longest_Tf.uniq_with_xtra_5prime_count > 0:
+                for name_U in longest_Tf.names_U:
+                    try:
+                        seq_U = dict_Uf[name_U]
+                    except KeyError:
+                        seq_U = dict_Us[name_U]
+                    if seq_U.xtra_5prime_length > 0:
+                        strings_5prime.add(seq_U.string[: seq_U.xtra_5prime_length])
+            for string_5prime in sorted(strings_5prime):
+                targets.append((name_Nf, len(string_5prime), string_5prime + seq_Nf.string))
 
-                    # Avoid creating superfluous target seqs that are subseqs of other target seqs
-                    # due to a 5' extension of an Nf being a subseq of a longer 5' extension of the
-                    # same Nf.
-                    strings_5prime = sorted(set_5prime_string, key=lambda string_5prime: -len(string_5prime))
-                    string_5prime_additions = [strings_5prime[0]]
-                    for string_5prime in strings_5prime[1: ]:
-                        length_5prime = len(string_5prime)
-                        for string_5prime_addition in string_5prime_additions:
-                            if string_5prime == string_5prime_addition[-length_5prime: ]:
-                                break
-                        else:
-                            string_5prime_additions.append(string_5prime)
+        # A target can only contain Un that start like one of its stretches of nts with the minimum
+        # length of a fragment. Find these Un, and relate their first nts to their lengths.
+        target_stretches = set()
+        min_trna_frag_size = self.min_trna_frag_size
+        for _, _, string_target in targets:
+            for start in range(len(string_target) - min_trna_frag_size + 1):
+                target_stretches.add(string_target[start: start + min_trna_frag_size])
+        dict_Un = self.dict_Un
+        dict_Un_from_string = {}
+        dict_lengths_from_first_nts = defaultdict(set)
+        for seq_Un in dict_Un.values():
+            string_Un = seq_Un.string
+            first_nts = string_Un[: min_trna_frag_size]
+            if first_nts in target_stretches:
+                dict_Un_from_string[string_Un] = seq_Un
+                dict_lengths_from_first_nts[first_nts].add(len(string_Un))
 
-                    for index_5prime, string_5prime in enumerate(strings_5prime):
-                        # Use an index to distinguish otherwise equivalent targets with different 5'
-                        # extensions of the same length.
-                        target_fasta.write(f">{seq_Nf.name}-{len(string_5prime)}-{index_5prime}\n{string_5prime}{string_Nf}\n")
-                else:
-                    target_fasta.write(f">{seq_Nf.name}-0-0\n{string_Nf}\n") # no extra 5' bases
-        self.progress.end()
+        # Relate Un names to the names of the Nf containing them and their start positions in Nf,
+        # which are negative if Un start in the extra 5' bases of Nf.
+        dict_starts_in_Nf_from_Un_name = defaultdict(dict)
+        for name_Nf, length_5prime, string_target in targets:
+            for start in range(len(string_target) - min_trna_frag_size + 1):
+                first_nts = string_target[start: start + min_trna_frag_size]
+                for length_Un in dict_lengths_from_first_nts.get(first_nts, ()):
+                    seq_Un = dict_Un_from_string.get(string_target[start: start + length_Un])
+                    if seq_Un is None:
+                        continue
 
+                    start_Un_in_Nf = start - length_5prime
+                    if start_Un_in_Nf + len(seq_Un.string) <= 0:
+                        # Ignore Un that align entirely to extra 5' bases. Un mapping exclusively to
+                        # the 5' extension that are long enough to fulfill the minimum length
+                        # requirement may be mapping to an artifactual chimeric sequence.
+                        continue
 
-        # Use a 10x bigger query chunk size than the Vmatch default, as the rather conservative
-        # default is tailored to searches with mismatches/indels. It takes longer to process each
-        # chunk in these searches, and these searches may generate more alignments per chunk.
-        query_chunk_size_default = 10 * Vmatch.QUERY_CHUNK_SIZE_DEFAULT
-        match_df = Vmatch(argparse.Namespace(match_mode='exact_query_substring',
-                                             fasta_db_file=target_fasta_path,
-                                             fasta_query_file=query_fasta_path,
-                                             num_threads=self.num_threads,
-                                             query_chunk_size=query_count // self.num_threads + 1 if query_count < query_chunk_size_default else query_chunk_size_default // self.num_threads,
-                                             temp_dir=temp_dir_path)).search_queries()
+                    # Ensure that Un maps to Nf only once.
+                    dict_starts_in_Nf_from_Un_name[seq_Un.name].setdefault(name_Nf, start_Un_in_Nf)
 
-        pid = "Filtering matches"
-        self.progress.new(pid)
-        self.progress.update("...")
-
-        self.restructure_fragment_match_table(match_df)
-
-        # Process each Un match. Each Un can match more than one Nf.
-        match_gb = match_df.groupby('query_name')
-        del match_df
-        gc.collect()
-
-        fragment_filter_progress_interval = 25000
-        total_matched_queries = len(match_gb)
-        pp_total_matched_queries = pp(total_matched_queries)
-        num_filtered_queries = -1
+        # Each Un with a match yields a Um and Tm. Each Un can match more than one Nf.
         dict_Um = self.dict_Um
         dict_Tm = self.dict_Tm
-        dict_Nf = self.dict_Nf
-        for name_Un, query_match_df in match_gb:
-            num_filtered_queries += 1
-            if num_filtered_queries % fragment_filter_progress_interval == 0:
-                pp_progress_interval_end = pp(total_matched_queries if num_filtered_queries + fragment_filter_progress_interval > total_matched_queries else num_filtered_queries + fragment_filter_progress_interval)
-                self.progress.update_pid(pid)
-                self.progress.update(f"Queries {pp(num_filtered_queries + 1)}-{pp_progress_interval_end}/{pp_total_matched_queries}")
+        for name_Un, dict_starts_in_Nf in sorted(dict_starts_in_Nf_from_Un_name.items()):
+            seq_Un = dict_Un.pop(name_Un)
 
-            # Each Un with a validated match will yield a Um and Tm.
-            seq_Um = None
-            seq_Tm = None
+            # Assume that 5' extensions are the same for Un regardless of Nf, using the most common
+            # one, or the shortest of those that are equally common. This could be false when
+            # 1. tRNA profiling erroneously identified the end of the acceptor stem
+            # or 2. Un mapped to different places at the end of the acceptor stem in different
+            # tRNAs.
+            xtra_5prime_lengths = [max(0, -start_Un_in_Nf)
+                                   for start_Un_in_Nf in dict_starts_in_Nf.values()]
+            xtra_5prime_length = min(multimode(xtra_5prime_lengths))
 
-            for name_Nf, length_target_5prime, query_start, length_Un in zip(query_match_df['target_name'],
-                                                                             query_match_df['length_5prime'],
-                                                                             query_match_df['query_start_in_target'],
-                                                                             query_match_df['query_length']):
-                query_stop = query_start + length_Un
-                stop_Tm_in_Nf = query_stop - length_target_5prime
+            seq_Um = UniqueMappedSequence(seq_Un.string,
+                                          name_Un,
+                                          seq_Un.read_count,
+                                          xtra_5prime_length=xtra_5prime_length)
+            dict_Um[name_Un] = seq_Um
+            seq_Tm = TrimmedMappedSequence(seq_Um)
+            dict_Tm[name_Un] = seq_Tm
 
-                if stop_Tm_in_Nf <= 0:
-                    # Ignore queries that align entirely to extra 5' bases. Un mapping exclusively
-                    # to the 5' extension that are long enough to fulfill the minimum length
-                    # requirement may be mapping to an artifactual chimeric sequence.
-                    continue
-
+            for name_Nf, start_Un_in_Nf in dict_starts_in_Nf.items():
                 seq_Nf = dict_Nf[name_Nf]
-
-                if not seq_Um:
-                    # Enter this block the first time the Un query validly matches an Nf.
-                    seq_Un = dict_Un.pop(name_Un)
-
-                    # Assume that 5' extensions are the same for the query regardless of the reference.
-                    # This could be false when
-                    # 1. tRNA profiling erroneously identified the end of the acceptor stem
-                    # or 2. the query mapped to different places at the end of the acceptor stem in different tRNAs.
-                    if length_target_5prime - query_start > 0:
-                        length_query_5prime = length_target_5prime - query_start
-                        start_Tm_in_Nf = 0
-                    else:
-                        length_query_5prime = 0
-                        start_Tm_in_Nf = query_start - length_target_5prime
-
-                    seq_Um = UniqueMappedSequence(seq_Un.string, name_Un, seq_Un.read_count, xtra_5prime_length=length_query_5prime)
-                    dict_Um[name_Un] = seq_Um
-
-                    seq_Tm = TrimmedMappedSequence(seq_Um)
-                    seq_Nf.names_T.append(name_Un)
-                    seq_Nf.categories_T.append('Tm')
-                    seq_Tm.names_N.append(seq_Nf.name)
-                    seq_Nf.starts_T_in_N.append(start_Tm_in_Nf)
-                    seq_Nf.stops_T_in_N.append(stop_Tm_in_Nf)
-                    dict_Tm[name_Un] = seq_Tm
-                else:
-                    for prev_name_T, prev_category_T in zip(seq_Nf.names_T[::-1], seq_Nf.categories_T[::-1]):
-                        # Ensure that Tm maps to Nf only once. Multiple targets can be created from
-                        # the same Nf for different 5' extensions. Tm are added after Tf and Tc to
-                        # the list of T in Nf.
-                        if seq_Tm.name == prev_name_T:
-                            break
-
-                        if prev_category_T != 'Tm':
-                            seq_Nf.names_T.append(seq_Tm.name)
-                            seq_Nf.categories_T.append('Tm')
-                            seq_Tm.names_N.append(seq_Nf.name)
-                            if length_target_5prime - query_start > 0:
-                                start_Tm_in_Nf = 0
-                            else:
-                                start_Tm_in_Nf = query_start - length_target_5prime
-                            seq_Nf.starts_T_in_N.append(start_Tm_in_Nf)
-                            seq_Nf.stops_T_in_N.append(stop_Tm_in_Nf)
-                            break
+                seq_Nf.names_T.append(name_Un)
+                seq_Nf.categories_T.append('Tm')
+                seq_Nf.starts_T_in_N.append(max(0, start_Un_in_Nf))
+                seq_Nf.stops_T_in_N.append(start_Un_in_Nf + len(seq_Un.string))
+                seq_Tm.names_N.append(name_Nf)
         self.progress.end()
 
         with open(self.analysis_summary_path, 'a') as f:
             f.write(self.get_summary_line("Time elapsed mapping tRNA fragments (min)", time.time() - start_time, is_time_value=True))
-
-
-    def restructure_fragment_match_table(self, match_df):
-        """Helper method for `map_fragments`."""
-        names_U = []
-        for query_name in match_df['query_name']:
-            # Sequence names in anvi'o cannot contain a hyphen.
-            name_U, length_U = query_name.split('-')
-            names_U.append(name_U)
-        match_df.loc[:, 'query_name'] = names_U
-
-        names_N = []
-        lengths_5prime = []
-        for target_name in match_df['target_name']:
-            name_N, length_5prime, index_5prime = target_name.split('-')
-            names_N.append(name_N)
-            lengths_5prime.append(int(length_5prime))
-        match_df.loc[:, 'target_name'] = names_N
-        match_df['length_5prime'] = lengths_5prime
 
 
     def report_mapping_statistics(self):
@@ -3643,7 +3568,7 @@ class TRNASeqDataset(object):
         # than 3 nts in 100 (by default) in a gapless end-to-end alignment with no clipping.
         dict_Nf = self.dict_Nf
         strings_Nf = [seq_Nf.string for seq_Nf in dict_Nf.values()]
-        agglomerator = Agglomerator(list(dict_Nf), strings_Nf, num_threads=self.num_threads)
+        agglomerator = Agglomerator(list(dict_Nf), strings_Nf)
         agglomerator.align(max_mismatch_freq=self.agglom_max_mismatch_freq)
         aligned_query_dict = agglomerator.aligned_query_dict
 
@@ -3775,10 +3700,10 @@ class TRNASeqDataset(object):
         These seqs form *Ni* objects, which are incorporated into corresponding mod seq objects,
         notated *M*.
 
-        Nq are aligned to N with potential mod-induced subs comprising M, notated *Nb*. Vmatch
-        alignments are conducted with Nq as queries and Nb as targets and vice versa, with Nb as
-        queries and Nq as targets. Query seqs must be found fully in the target seq. M may be
-        shorter than Nq due to unknown, untrimmed 5' and 3' nts in Nq.
+        Nq are aligned to N with potential mod-induced subs comprising M, notated *Nb*. Alignments
+        are conducted with Nq as queries and Nb as targets and vice versa, with Nb as queries and Nq
+        as targets. Query seqs must be found fully in the target seq. M may be shorter than Nq due
+        to unknown, untrimmed 5' and 3' nts in Nq.
 
         Two pools of Nq are searched for indels:
         1. normalized seqs with a full feature profile and not assigned to M, notated *Nqf*, and
@@ -3805,133 +3730,56 @@ class TRNASeqDataset(object):
         pid = "Finding seqs with mod-induced indels"
         self.progress.new(pid)
 
-        # Write FASTA files of queries and targets to a temp dir used in running Vmatch. Do not
-        # allow the Vmatch driver to automatically remove the dir, as the FASTA file of Nq is used
-        # in multiple searches. The file of parsed output generated by the Vmatch driver must be
-        # removed between searches, as it would otherwise be appended by the next search.
-        temp_dir_path = filesnpaths.get_temp_directory_path()
-        parsed_output_path = os.path.join(temp_dir_path, 'parsed_output.tsv')
-        fasta_path_Nb = os.path.join(temp_dir_path, 'Nb.fa')
-        fasta_path_Nqf = os.path.join(temp_dir_path, 'Nqf.fa')
-
-        # Write a FASTA file of Nb.
-        self.progress.update_pid(pid)
-        self.progress.update("Writing FASTA of norm tRNA seqs with mod-induced subs")
-        count_Nb, max_length_M = self.write_fasta_Nb(fasta_path_Nb)
-
-        # Write a FASTA file of Nqf.
-        self.progress.update_pid(pid)
-        self.progress.update("Writing FASTA of norm tRNA seqs without mod-induced subs")
-        count_Nqf, max_length_Nqf = self.write_fasta_Nqf(fasta_path_Nqf)
+        align = partial(align_with_indels,
+                        max_indel_freq=self.max_indel_freq,
+                        left_buffer=self.left_indel_buffer,
+                        right_buffer=self.right_indel_buffer)
+        # Nq may have as many untrimmed 3' nts as the longest 3' terminus allowed in profiling. With
+        # more, Nb could align to the 5' part of a chimeric Nc, which is not counted as tRNA
+        # elsewhere.
+        max_overhang = self.max_length_3prime_terminus
+        results_dict = {}
 
         # Search Nqf against Nb.
-        self.progress.update_pid(pid)
         self.progress.update("Searching for norm tRNA seqs within mod tRNA seqs")
-        match_df = Vmatch(argparse.Namespace(match_mode='query_substring_with_indels',
-                                             fasta_db_file=fasta_path_Nb,
-                                             fasta_query_file=fasta_path_Nqf,
-                                             num_threads=self.num_threads,
-                                             query_chunk_size=count_Nqf // self.num_threads + 1 if count_Nqf < Vmatch.QUERY_CHUNK_SIZE_DEFAULT else 0,
-                                             # The distance must be at least 1, even without Nqf.
-                                             max_edit_dist=math.ceil(max(max_length_Nqf, 1) * self.max_indel_freq),
-                                             min_ident=int(100 - 100 * self.max_indel_freq),
-                                             align_output_length=10, # This value is chosen to speed up alignment parsing in Vmatch output.
-                                             temp_dir=temp_dir_path,
-                                             keep_temp_dir=True,
-                                             edit_left_buffer=self.left_indel_buffer,
-                                             edit_right_buffer=self.right_indel_buffer)).search_queries()
-        self.organize_vmatch_driver_output(match_df, False)
-        os.remove(parsed_output_path)
-
-        results_dict = {}
+        strings_Nb = self.get_strings_Nb()
+        strings_Nqf = self.get_strings_Nqf()
+        match_df = align(strings_Nqf, strings_Nb)
+        self.organize_alignment_table(match_df, False)
         # The following method updates `results_dict`.
         count_Nqf_with_indels = self.process_Nq_with_indels(match_df, self.dict_Nf, results_dict, False)
         self.progress.end()
         self.run.info_single("Completed indel search Stage 1/4: norm tRNA seqs within mod tRNA seqs", nl_before=2 if self.write_checkpoints else 0)
 
 
-        # Search Nb against Nqf.
+        # Search Nb against Nqf, excluding those in which indels were found.
         self.progress.new(pid)
-        if count_Nqf_with_indels:
-            # Indels were found in some Nqf, so rewrite the FASTA file of Nqf to exclude these.
-            self.progress.update("Writing FASTA of norm tRNA seqs without known mod-induced mutations")
-            count_Nqf, max_length_Nqf = self.write_fasta_Nqf(fasta_path_Nqf)
-
-        self.progress.update_pid(pid)
         self.progress.update("Searching for mod tRNA seqs within norm tRNA seqs")
-        match_df = Vmatch(argparse.Namespace(match_mode='query_substring_with_indels',
-                                             fasta_db_file=fasta_path_Nqf,
-                                             fasta_query_file=fasta_path_Nb,
-                                             num_threads=self.num_threads,
-                                             query_chunk_size=count_Nb // self.num_threads + 1 if count_Nb < Vmatch.QUERY_CHUNK_SIZE_DEFAULT else 0,
-                                             max_edit_dist=math.ceil(max_length_M * self.max_indel_freq),
-                                             min_ident=int(100 - 100 * self.max_indel_freq),
-                                             align_output_length=10,
-                                             temp_dir=temp_dir_path,
-                                             keep_temp_dir=True,
-                                             edit_left_buffer=self.left_indel_buffer,
-                                             edit_right_buffer=self.right_indel_buffer)).search_queries()
-        self.organize_vmatch_driver_output(match_df, True)
-        os.remove(parsed_output_path)
-
+        strings_Nqf = self.get_strings_Nqf()
+        match_df = align(strings_Nb, strings_Nqf, max_overhang=max_overhang)
+        self.organize_alignment_table(match_df, True)
         count_Nqf_with_indels += self.process_Nq_with_indels(match_df, self.dict_Nf, results_dict, True)
         self.progress.end()
         self.run.info_single("Completed indel search Stage 2/4: mod tRNA seqs within norm tRNA seqs")
 
 
-        # Write a FASTA file of Nc.
-        self.progress.new(pid)
-        self.progress.update("Writing FASTA of norm trunc seqs")
-        fasta_path_Nc = os.path.join(temp_dir_path, 'Nc.fa')
-        count_Nc, max_length_Nc = self.write_fasta_Nc(fasta_path_Nc)
-
         # Search Nc against Nb.
-        self.progress.update_pid(pid)
+        self.progress.new(pid)
         self.progress.update("Searching for trunc tRNA seqs within mod tRNA seqs")
-        match_df = Vmatch(argparse.Namespace(match_mode='query_substring_with_indels',
-                                             fasta_db_file=fasta_path_Nb,
-                                             fasta_query_file=fasta_path_Nc,
-                                             num_threads=self.num_threads,
-                                             query_chunk_size=count_Nc // self.num_threads + 1 if count_Nc < Vmatch.QUERY_CHUNK_SIZE_DEFAULT else 0,
-                                             max_edit_dist=math.ceil(max(max_length_Nc, 1) * self.max_indel_freq),
-                                             min_ident=int(100 - 100 * self.max_indel_freq),
-                                             align_output_length=10,
-                                             temp_dir=temp_dir_path,
-                                             keep_temp_dir=True,
-                                             edit_left_buffer=self.left_indel_buffer,
-                                             edit_right_buffer=self.right_indel_buffer)).search_queries()
-        self.organize_vmatch_driver_output(match_df, False)
-        os.remove(parsed_output_path)
-
+        strings_Nc = self.get_strings_Nc()
+        match_df = align(strings_Nc, strings_Nb)
+        self.organize_alignment_table(match_df, False)
         count_Nc_with_indels = self.process_Nq_with_indels(match_df, self.dict_Nc, results_dict, False)
         self.progress.end()
         self.run.info_single("Completed indel search Stage 3/4: trunc tRNA seqs within mod tRNA seqs")
 
 
-        # Search Nb against Nc.
+        # Search Nb against Nc, excluding those in which indels were found.
         self.progress.new(pid)
-        if count_Nc_with_indels:
-            # Indels were found in some Nc, so rewrite the FASTA file of Nc to exclude these.
-            self.progress.update("Writing FASTA of norm trunc seqs without known mod-induced mutations")
-            count_Nc, max_length_Nc = self.write_fasta_Nc(fasta_path_Nc)
-
-        self.progress.update_pid(pid)
         self.progress.update("Searching for mod tRNA seqs within trunc tRNA seqs")
-        match_df = Vmatch(argparse.Namespace(match_mode='query_substring_with_indels',
-                                             fasta_db_file=fasta_path_Nc,
-                                             fasta_query_file=fasta_path_Nb,
-                                             num_threads=self.num_threads,
-                                             query_chunk_size=count_Nb // self.num_threads + 1 if count_Nb < Vmatch.QUERY_CHUNK_SIZE_DEFAULT else 0,
-                                             max_edit_dist=math.ceil(max_length_M * self.max_indel_freq),
-                                             min_ident=int(100 - 100 * self.max_indel_freq),
-                                             align_output_length=10,
-                                             temp_dir=temp_dir_path,
-                                             keep_temp_dir=True,
-                                             edit_left_buffer=self.left_indel_buffer,
-                                             edit_right_buffer=self.right_indel_buffer)).search_queries()
-        self.organize_vmatch_driver_output(match_df, True)
-        os.remove(parsed_output_path)
-
+        strings_Nc = self.get_strings_Nc()
+        match_df = align(strings_Nb, strings_Nc, max_overhang=max_overhang)
+        self.organize_alignment_table(match_df, True)
         count_Nc_with_indels += self.process_Nq_with_indels(match_df, self.dict_Nc, results_dict, True)
         self.progress.end()
         self.run.info_single("Completed indel search Stage 4/4: mod tRNA seqs within trunc tRNA seqs")
@@ -3939,7 +3787,7 @@ class TRNASeqDataset(object):
 
         # Consolidate Nq differing by 5' and 3' extensions into a new Ni object.
         self.progress.new(pid)
-        self.progress.update("Finalizing norm seqs with indels")
+        self.progress.update("Finalizing norm seqs added in indel search")
         self.add_Ni_to_M(results_dict)
         self.progress.end()
 
@@ -3950,54 +3798,29 @@ class TRNASeqDataset(object):
         trnaseq_db.disconnect()
 
 
-    def write_fasta_Nb(self, fasta_path):
-        """This helper method for `find_indels` writes a FASTA file of Nb constituting M."""
-        count_Nb = 0
-        max_length_M = 0
-        dict_Nf = self.dict_Nf
-        with open(fasta_path, 'w') as fasta:
-            for name_M, seq_M in self.dict_M.items():
-                length_M = seq_M.length
-                for num_Nb, name_Nb in enumerate(seq_M.names_Nb):
-                    string_Nb = dict_Nf[name_Nb].string
-                    length_Nb = len(string_Nb)
-                    fasta.write(f">{name_M}_{num_Nb}_{length_M - length_Nb}\n{string_Nb}\n")
-                    count_Nb += 1
-                    if length_Nb > max_length_M:
-                        max_length_M = length_Nb
-        return count_Nb, max_length_M
+    def get_strings_Nb(self):
+        """This helper method for `find_indels` gets the strings of Nb constituting M. Keys are
+        tuples of the names of M and Nb and the start position of Nb in M."""
+        strings_Nb = {}
+        for name_M, seq_M in self.dict_M.items():
+            for name_Nb in seq_M.names_Nb:
+                string_Nb = self.dict_Nf[name_Nb].string
+                strings_Nb[name_M, name_Nb, seq_M.length - len(string_Nb)] = string_Nb
+        return strings_Nb
 
 
-    def write_fasta_Nqf(self, fasta_path):
-        """This helper method for `find_indels` writes a FASTA file of Nqf."""
-        count_Nqf = 0
-        max_length_Nqf = 0
-        with open(fasta_path, 'w') as fasta:
-            for name_Nf, seq_Nf in self.dict_Nf.items():
-                if not seq_Nf.names_M:
-                    string_Nf = seq_Nf.string
-                    length_Nf = len(string_Nf)
-                    fasta.write(f">{name_Nf}_{length_Nf}\n{string_Nf}\n")
-                    count_Nqf += 1
-                    if length_Nf > max_length_Nqf:
-                        max_length_Nqf = length_Nf
-        return count_Nqf, max_length_Nqf
+    def get_strings_Nqf(self):
+        """This helper method for `find_indels` gets the strings of Nqf, keyed by name."""
+        return {name_Nf: seq_Nf.string
+                for name_Nf, seq_Nf in self.dict_Nf.items() if not seq_Nf.names_M}
 
 
-    def write_fasta_Nc(self, fasta_path):
-        """This helper method for `find_indels` writes a FASTA file of Nc."""
-        max_length_Nc = 0
-        with open(fasta_path, 'w') as fasta:
-            for name_Nc, seq_Nc in self.dict_Nc.items():
-                string_Nc = seq_Nc.string
-                length_Nc = len(string_Nc)
-                fasta.write(f">{name_Nc}_{length_Nc}\n{string_Nc}\n")
-                if length_Nc > max_length_Nc:
-                    max_length_Nc = length_Nc
-        return len(self.dict_Nc), max_length_Nc
+    def get_strings_Nc(self):
+        """This helper method for `find_indels` gets the strings of Nc, keyed by name."""
+        return {name_Nc: seq_Nc.string for name_Nc, seq_Nc in self.dict_Nc.items()}
 
 
-    def organize_vmatch_driver_output(self, match_df, queries_are_Nb):
+    def organize_alignment_table(self, match_df, queries_are_Nb):
         """This helper method for `find_indels` organizes a table of alignment data for further
         analysis."""
         if queries_are_Nb:
@@ -4007,25 +3830,11 @@ class TRNASeqDataset(object):
             col_name_Nb = 'target_name'
             col_name_N = 'query_name'
 
-        names_M = []
-        starts_Nb_in_M = []
-        for defline in match_df[col_name_Nb]:
-            split_name = defline.split('_')
-            names_M.append('_'.join(split_name[: -2]))
-            starts_Nb_in_M.append(int(split_name[-1]))
-        match_df['M_name'] = names_M
-        match_df['Nb_start_in_M'] = starts_Nb_in_M
+        # Nb are identified by tuples from `get_strings_Nb`.
+        for index, col_name in enumerate(['M_name', 'Nb_name', 'Nb_start_in_M']):
+            match_df[col_name] = [identifier[index] for identifier in match_df[col_name_Nb]]
         match_df.drop(col_name_Nb, axis=1, inplace=True)
-
-        names_N = []
-        lengths_N = []
-        for defline in match_df[col_name_N]:
-            split_name = defline.split('_')
-            names_N.append('_'.join(split_name[: -1]))
-            lengths_N.append(int(defline.split('_')[-1]))
-        match_df['Nq_name'] = names_N
-        match_df['Nq_length'] = lengths_N
-        match_df.drop(col_name_N, axis=1, inplace=True)
+        match_df.rename({col_name_N: 'Nq_name'}, axis=1, inplace=True)
 
         if queries_are_Nb:
             match_df.rename({'query_start_in_target': 'Nb_start_in_Nq',
@@ -4044,9 +3853,9 @@ class TRNASeqDataset(object):
 
 
     def process_Nq_with_indels(self, match_df, dict_N, results_dict, queries_are_Nb):
-        """This helper method for `find_indels` finds indels in Nq from parsed Vmatch output. This
-        method is generalized to handle Nq (Nqf or Nc) as queries and Nb as targets (Nq length ≤ Nb
-        length in alignments) and vice versa (Nb as queries, Nq as targets, Nb length ≤ Nq length in
+        """This helper method for `find_indels` finds indels in Nq from alignments. This method is
+        generalized to handle Nq (Nqf or Nc) as queries and Nb as targets (Nq length ≤ Nb length in
+        alignments) and vice versa (Nb as queries, Nq as targets, Nb length ≤ Nq length in
         alignments).
 
         A mod-induced insertion in Nq is a gap in Nb (or M), whereas a del in Nq corresponds to nts
@@ -4055,62 +3864,21 @@ class TRNASeqDataset(object):
         position of the adjacent 5' nt."""
         count_of_Nq_with_indels = 0
         dict_M = self.dict_M
-        max_length_3prime_terminus = self.max_length_3prime_terminus
+        match_df = self.rank_indel_alignments(match_df, dict_N, queries_are_Nb)
         for name_Nq, match_df_Nq in match_df.groupby('Nq_name'):
-            names_M = match_df_Nq['M_name']
-            if len(set(names_M)) > 1:
-                # Ignore Nq with indels that can arise from multiple M for simplicity's sake. This
-                # can exclude real molecules with indels. For instance, a mod occurring next to a
-                # SNV that distinguishes two M could generate a del that removes the SNV in both M,
-                # resulting in a single Nq derived from two M.
-                continue
+            best_match = match_df_Nq.iloc[0]
+            name_M = best_match['M_name']
+            start_Nq_in_M = best_match['Nq_start_in_M']
+            stop_Nq_in_M = best_match['Nq_stop_in_M']
+            # Ni lacks the nts of Nq 5' of the most 5' alignment that places Nq the same way in M.
+            match_df_Nq = match_df_Nq[(match_df_Nq['M_name'] == name_M)
+                                      & (match_df_Nq['Nq_start_in_M'] == start_Nq_in_M)
+                                      & (match_df_Nq['Nq_stop_in_M'] == stop_Nq_in_M)]
+            xtra_5prime_Nq = match_df_Nq['Nb_start_in_Nq'].min() if queries_are_Nb else 0
+            # Alignments with the same Nb can be equally good but have indels at other positions.
+            match_df_Nq = match_df_Nq[(match_df_Nq['Nb_name'] == best_match['Nb_name'])
+                                      & (match_df_Nq['unmatched_nt_count'] == best_match['unmatched_nt_count'])]
 
-            # Ignore Nq that align to different places in M.
-            if queries_are_Nb:
-                # When searching Nb against Nq, Nq may start before M.
-                starts_Nq_in_M = match_df_Nq['Nb_start_in_M'] - match_df_Nq['Nb_start_in_Nq']
-                if len(set(starts_Nq_in_M)) > 1:
-                    continue
-            else:
-                # When searching Nq against Nb, the start position of Nq in M is ≥ 0.
-                starts_Nq_in_M = match_df_Nq['Nq_start_in_Nb'] + match_df_Nq['Nb_start_in_M']
-                if len(set(starts_Nq_in_M)) > 1:
-                    continue
-
-            start_Nq_in_M = starts_Nq_in_M.iat[0]
-
-            insert_length_configs = []
-            sum_insert_lengths = []
-            for insert_length_config in match_df_Nq['insert_lengths']:
-                if insert_length_config:
-                    parsed_insert_length_config = tuple(map(int, insert_length_config.split(',')))
-                    insert_length_configs.append(parsed_insert_length_config)
-                    sum_insert_lengths.append(sum(parsed_insert_length_config))
-                else:
-                    insert_length_configs.append(tuple())
-                    sum_insert_lengths.append(0)
-            sum_insert_lengths = np.array(sum_insert_lengths)
-            del_length_configs = []
-            sum_del_lengths = []
-            for del_length_config in match_df_Nq['del_lengths']:
-                if del_length_config:
-                    parsed_del_length_config = tuple(map(int, del_length_config.split(',')))
-                    del_length_configs.append(parsed_del_length_config)
-                    sum_del_lengths.append(sum(parsed_del_length_config))
-                else:
-                    del_length_configs.append(tuple())
-                    sum_del_lengths.append(0)
-            sum_del_lengths = np.array(sum_del_lengths)
-
-            # If Nq length ≤ M length, Nq must align to the 3' end of M. If Nq length > M length, Nq
-            # must have the same number of extra 3' nts in all alignments.
-            stops_Nq_in_M = starts_Nq_in_M + match_df_Nq['Nq_length'] - sum_insert_lengths + sum_del_lengths
-
-            if len(set(stops_Nq_in_M)) > 1:
-                continue
-            stop_Nq_in_M = stops_Nq_in_M.iat[0]
-
-            name_M = names_M.iat[0]
             try:
                 results_M_dict = results_dict[name_M]
                 seq_M = results_M_dict['M_seq']
@@ -4118,20 +3886,7 @@ class TRNASeqDataset(object):
                 results_M_dict = None
                 seq_M = dict_M[name_M]
 
-            if queries_are_Nb:
-                # Ensure that the 3' overhang of Nq in M does not exceed the maximum 3' terminus
-                # length allowed in profiling. This heuristic mainly addresses an inconsistency
-                # caused by chimeric Nc targets with a 5' part that is tRNA. The Nb query may align
-                # to the 5' part of the target, resulting in numerous extra 3' nts in Nc. Were these
-                # sequences allowed, this would be the only case in the workflow where the 5' part
-                # of a chimera is counted as tRNA.
-                if stop_Nq_in_M - seq_M.length > max_length_3prime_terminus:
-                    continue
-            else:
-                if stop_Nq_in_M != seq_M.length:
-                    continue
-
-            # Nq is now known to have indels. Their locations are to be determined.
+            # Nq joins M. The locations of its indels, if it has any, are to be determined.
             count_of_Nq_with_indels += 1
 
             seq_Nq = dict_N.pop(name_Nq)
@@ -4151,10 +3906,9 @@ class TRNASeqDataset(object):
             results_M_dict['Nq_seqs'].append(seq_Nq)
             results_M_dict['Nq_starts_in_M'].append(start_Nq_in_M)
             results_M_dict['Nq_stops_in_M'].append(stop_Nq_in_M)
-            # Ni lacks the nts of Nq 5' of its most 5' alignment, including any overhanging M.
-            results_M_dict['Nq_xtra_5primes'].append(match_df_Nq['Nb_start_in_Nq'].min() if queries_are_Nb else 0)
+            results_M_dict['Nq_xtra_5primes'].append(xtra_5prime_Nq)
 
-            indel_configs = []
+            indel_configs = set()
             if queries_are_Nb:
                 align_starts_in_Nq = match_df_Nq['Nb_start_in_Nq']
                 align_starts_in_Nb = [0] * len(match_df_Nq)
@@ -4174,37 +3928,23 @@ class TRNASeqDataset(object):
                                      match_df_Nq['Nb_start_in_M'],
                                      match_df_Nq['Nq_align_insert_starts'],
                                      match_df_Nq['Nb_align_insert_starts'],
-                                     insert_length_configs,
+                                     match_df_Nq['insert_lengths'],
                                      match_df_Nq['Nq_align_del_starts'],
                                      match_df_Nq['Nb_align_del_starts'],
-                                     del_length_configs):
-                indel_config = []
-                if align_insert_starts_Nq:
-                    indel_config.append(tuple(
-                        [align_insert_start_Nq + align_start_in_Nq for align_insert_start_Nq
-                         in map(int, align_insert_starts_Nq.split(','))]))
-                    indel_config.append(tuple(
-                        [align_insert_start_Nb + align_start_in_Nb + start_Nb_in_M for align_insert_start_Nb
-                         in map(int, align_insert_starts_Nb.split(','))]))
-                    indel_config.append(insert_lengths)
-                else:
-                    indel_config.append(tuple())
-                    indel_config.append(tuple())
-                    indel_config.append(tuple())
-                if align_del_starts_Nq:
-                    indel_config.append(tuple(
-                        [align_del_start_Nq + align_start_in_Nq for align_del_start_Nq
-                         in map(int, align_del_starts_Nq.split(','))]))
-                    indel_config.append(tuple(
-                        [align_del_start_Nb + align_start_in_Nb + start_Nb_in_M for align_del_start_Nb
-                         in map(int, align_del_starts_Nb.split(','))]))
-                    indel_config.append(del_lengths)
-                else:
-                    indel_config.append(tuple())
-                    indel_config.append(tuple())
-                    indel_config.append(tuple())
-                indel_configs.append(tuple(indel_config))
-            indel_configs = list(set(tuple(indel_configs)))
+                                     match_df_Nq['del_lengths']):
+                align_start_in_M = align_start_in_Nb + start_Nb_in_M
+                insert_starts_Nq = tuple(start + align_start_in_Nq
+                                         for start in align_insert_starts_Nq)
+                insert_starts_M = tuple(start + align_start_in_M
+                                        for start in align_insert_starts_Nb)
+                del_starts_Nq = tuple(start + align_start_in_Nq for start in align_del_starts_Nq)
+                del_starts_M = tuple(start + align_start_in_M for start in align_del_starts_Nb)
+                indel_configs.add((insert_starts_Nq,
+                                   insert_starts_M,
+                                   insert_lengths,
+                                   del_starts_Nq,
+                                   del_starts_M,
+                                   del_lengths))
 
             if len(indel_configs) > 1:
                 # Determine the configuration of indels in Nq from the different possibilities
@@ -4222,6 +3962,70 @@ class TRNASeqDataset(object):
             results_M_dict['del_lengths'].append(indel_config[5])
 
         return count_of_Nq_with_indels
+
+
+    def rank_indel_alignments(self, match_df, dict_N, queries_are_Nb):
+        """This helper method for `process_Nq_with_indels` removes alignments that do not show Nq to
+        be a variant of M with indels, and sorts the others to put the best one of each Nq first.
+
+        Nq can align with multiple M, as variants of a tRNA with indels can form M of their own. It
+        can align with multiple Nb of M, which can require different indels and so place Nq
+        differently in M. The best alignment is chosen by the following criteria, in order.
+        1. M has a complete feature profile.
+        2. M has more reads, making it a more likely source of Nq.
+        3. The alignment leaves fewer nts of Nq and M unmatched.
+        4. Nb has more reads. A rare Nb can place an indel away from its true position, which shifts
+           the nts between the two and adds false subs to M."""
+        dict_Nf = self.dict_Nf
+        dict_M = self.dict_M
+
+        insert_nt_counts = match_df['insert_lengths'].map(sum)
+        del_nt_counts = match_df['del_lengths'].map(sum)
+        if queries_are_Nb:
+            # Nq may start before M.
+            starts_Nq_in_M = match_df['Nb_start_in_M'] - match_df['Nb_start_in_Nq']
+            # Nq and M can both have nts 5' of Nb, which do not match.
+            unmatched_5prime_nt_counts = np.minimum(match_df['Nb_start_in_M'], match_df['Nb_start_in_Nq'])
+        else:
+            # Nq is found fully in Nb.
+            starts_Nq_in_M = match_df['Nq_start_in_Nb'] + match_df['Nb_start_in_M']
+            unmatched_5prime_nt_counts = 0
+        lengths_Nq = match_df['Nq_name'].map(lambda name_Nq: len(dict_N[name_Nq].string))
+        stops_Nq_in_M = starts_Nq_in_M + lengths_Nq - insert_nt_counts + del_nt_counts
+        match_df['Nq_start_in_M'] = starts_Nq_in_M
+        match_df['Nq_stop_in_M'] = stops_Nq_in_M
+        match_df['unmatched_nt_count'] = match_df['diff_count'] + unmatched_5prime_nt_counts
+        match_df['Nb_read_count'] = [dict_Nf[name_Nb].spec_read_count for name_Nb in match_df['Nb_name']]
+
+        dict_M_is_complete = {}
+        dict_M_read_count = {}
+        for name_M, seq_M in dict_M.items():
+            dict_M_is_complete[name_M] = bool(dict_Nf[name_M].has_complete_feature_set)
+            dict_M_read_count[name_M] = sum([dict_Nf[name_Nb].spec_read_count for name_Nb in seq_M.names_Nb])
+        match_df['M_is_complete'] = match_df['M_name'].map(dict_M_is_complete)
+        match_df['M_read_count'] = match_df['M_name'].map(dict_M_read_count)
+        if queries_are_Nb and dict_N is dict_Nf:
+            # Do not trim Nf that hold more of a tRNA than M or Nb: those that start before an
+            # incomplete M, and complete ones that start before Nb in M. Other Nf can have extra 5'
+            # nts before Nb.
+            are_Nq_complete = match_df['Nq_name'].map(
+                lambda name_Nq: bool(dict_Nf[name_Nq].has_complete_feature_set))
+            are_variants = (starts_Nq_in_M >= 0) | match_df['M_is_complete']
+            are_variants &= (unmatched_5prime_nt_counts == 0) | ~are_Nq_complete
+            match_df = match_df[are_variants]
+
+        # The names and the last criteria break ties, so the choice does not depend on the order of
+        # alignments.
+        sort_criteria = [('M_is_complete', False),
+                         ('M_read_count', False),
+                         ('M_name', True),
+                         ('unmatched_nt_count', True),
+                         ('Nb_read_count', False),
+                         ('Nb_name', True),
+                         ('Nq_start_in_M', True),
+                         ('Nq_stop_in_M', True)]
+        col_names, are_ascending = zip(*sort_criteria)
+        return match_df.sort_values(list(col_names), ascending=list(are_ascending))
 
 
     def select_indel_config(self, indel_configs, sub_positions):
@@ -4443,6 +4247,17 @@ class TRNASeqDataset(object):
             seqs_Ni.append(seq_Ni)
             seqs_Ti_in_Ni.append(seqs_Tip + seqs_Tim)
 
+        # Ni that were aligned without indels add their mismatches to the subs of M.
+        string_M = self.dict_Nf[seq_M.name].string
+        sub_positions = set(seq_M.sub_positions)
+        for seq_Ni, start_Ni_in_M in zip(seqs_Ni, starts_Ni_in_M):
+            if seq_Ni.insert_starts_Ni or seq_Ni.del_starts_Ni:
+                continue
+            for position, nt_Ni in enumerate(seq_Ni.string, start_Ni_in_M):
+                if nt_Ni != string_M[position]:
+                    sub_positions.add(position)
+        seq_M.sub_positions = tuple(sorted(sub_positions))
+
         # Ti can be in more than one Ni of M, so the specificity of Ti is only known once all Ni of
         # M are formed.
         dict_Ti_with_Ui_in_Ni = self.dict_Ti_with_Ui_in_Ni
@@ -4635,8 +4450,8 @@ class TRNASeqDataset(object):
             count_Nqf_with_indels = get_meta_value('count_Nqf_with_indels')
             count_Nc_with_indels = get_meta_value('count_Nc_with_indels')
             trnaseq_db.disconnect()
-            info("Normalized tRNA seqs found to have indels", count_Nqf_with_indels)
-            info("Normalized trunc seqs found to have indels", count_Nc_with_indels, nl_after=2)
+            info("Normalized tRNA seqs added in indel search", count_Nqf_with_indels)
+            info("Normalized trunc seqs added in indel search", count_Nc_with_indels, nl_after=2)
 
 
     def report_stats(self):
@@ -5222,6 +5037,307 @@ def raise_if_process_failed(processes, task, progress):
     raise ConfigError(f"One of the processes {task} failed with exit code {exit_codes[0]}. The "
                       "error message of this process should be shown above. If there is none, the "
                       "process may have been killed because the computer ran out of memory.")
+
+
+def align_with_indels(query_dict,
+                      target_dict,
+                      max_indel_freq,
+                      left_buffer=0,
+                      right_buffer=0,
+                      max_overhang=0):
+    """Find queries that differ from targets by indels but not by mismatches.
+
+    Whole queries are aligned to the 3' ends of targets. Of all alignments of a query and target,
+    including those with mismatches, only the ones with the fewest differences count, where a
+    difference is a mismatch or an inserted or deleted nt. The pair is reported if one of these
+    alignments has no mismatches, even if others do. If one of the others has no indels, only this
+    one is returned, since substitutions are more common than indels.
+
+    An indel in a repeat can be placed at different positions. Of the alignments without mismatches,
+    the ones with the fewest separate indels are returned, in all their placements. If one of these
+    has an indel within a buffer at either end, the pair is not reported, since the query may just
+    have extra or different nts at the end.
+
+    Parameters
+    ==========
+    query_dict : dict
+        Query strings keyed by name
+
+    target_dict : dict
+        Target strings keyed by name
+
+    max_indel_freq : float
+        Maximum number of inserted and deleted nts relative to the length of the query or the
+        aligned part of the target, whichever is longer. It is rounded to the nearest hundredth.
+        Above 0.5, the search can take too much time and memory.
+
+    left_buffer : int, 0
+        Minimum number of nts between the 5' end of the alignment and an indel
+
+    right_buffer : int, 0
+        Minimum number of nts between the 3' end of the alignment and an indel
+
+    max_overhang : int, 0
+        Maximum number of nts in the target beyond the 3' end of the query
+
+    Returns
+    =======
+    pandas.DataFrame
+        Each row is an alignment. Indels are given by tuples of their lengths and their starts in
+        the aligned parts of the query and target. The start of an insertion is its first nt in the
+        query and the nt before it in the target, and vice versa for a deletion. The last column is
+        the number of differences, which are mismatches if there are no indels.
+    """
+    # Sequences are aligned from the 3' end, so nts are stored in reverse.
+    target_names = list(target_dict)
+    target_lengths = np.array([len(string) for string in target_dict.values()], dtype=int)
+    targets = np.zeros((len(target_lengths), target_lengths.max(initial=0)), dtype=np.uint8)
+    for target, target_string in zip(targets, target_dict.values()):
+        target[: len(target_string)] = np.frombuffer(target_string[::-1].encode(), dtype=np.uint8)
+
+    max_indel_percent = round(100 * max_indel_freq)
+    rows = []
+    for query_name, query_string in query_dict.items():
+        query = np.frombuffer(query_string[::-1].encode(), dtype=np.uint8)
+        indels = get_indels_in_alignments(query,
+                                          targets,
+                                          target_lengths,
+                                          max_indel_percent,
+                                          left_buffer,
+                                          right_buffer,
+                                          max_overhang)
+
+        alignments = groupby(indels, key=itemgetter(0, 1, 2, 3))
+        for (target_index, diff_count, query_start, _), alignment_indels in alignments:
+            insertions = []
+            deletions = []
+            for *_, is_insertion, query_indel_start, target_indel_start, length in alignment_indels:
+                if length == 0:
+                    continue
+                typed_indels = insertions if is_insertion else deletions
+                typed_indels.append((query_indel_start, target_indel_start, length))
+
+            row = [query_name, target_names[target_index], query_start]
+            for typed_indels in (insertions, deletions):
+                row.extend(zip(*typed_indels) if typed_indels else [(), (), ()])
+            row.append(diff_count)
+            rows.append(row)
+
+    return pd.DataFrame(rows, columns=['query_name',
+                                       'target_name',
+                                       'query_start_in_target',
+                                       'query_align_insert_starts',
+                                       'target_align_insert_starts',
+                                       'insert_lengths',
+                                       'query_align_del_starts',
+                                       'target_align_del_starts',
+                                       'del_lengths',
+                                       'diff_count'])
+
+
+@jit(nopython=True)
+def get_indels_in_alignments(query,
+                             targets,
+                             target_lengths,
+                             max_indel_percent,
+                             left_buffer,
+                             right_buffer,
+                             max_overhang):
+    """This helper function for `align_with_indels` compares a query to every target. It returns a
+    tuple for each indel in the alignments, with the index of the target and the number of
+    differences followed by what `place_indels` returns. An alignment without indels has one tuple,
+    with an indel of length 0."""
+    indels = []
+    # The aligned part of the target can be longer than the query by this number of deleted nts.
+    max_diff_count = max_indel_percent * len(query) // (100 - max_indel_percent)
+    reach = np.full((2, max_diff_count + 1, 2 * max_diff_count + max_overhang + 3), -1)
+    for target_index in range(len(target_lengths)):
+        target = targets[target_index, : target_lengths[target_index]]
+        if len(target) < len(query) - max_diff_count:
+            continue
+
+        diff_count = count_differences(query, target, max_overhang, max_diff_count, 0, reach)
+        if diff_count == 0 or diff_count > max_diff_count:
+            continue
+        if count_differences(query, target, max_overhang, diff_count, 1, reach) < diff_count:
+            # Mismatches explain the differences better than indels alone.
+            continue
+
+        placed_indels = place_indels(query,
+                                     target,
+                                     diff_count,
+                                     max_indel_percent,
+                                     left_buffer,
+                                     right_buffer,
+                                     reach[0])
+        if placed_indels:
+            query_start = find_gapless_alignment(query, target, diff_count, max_overhang)
+            if query_start >= 0:
+                indels.append((target_index, diff_count, query_start, 0, False, 0, 0, 0))
+                continue
+        for indel in placed_indels:
+            indels.append((target_index, diff_count) + indel)
+    return indels
+
+
+@jit(nopython=True)
+def find_gapless_alignment(query, target, mismatch_count, max_overhang):
+    """This helper function for `get_indels_in_alignments` returns the start of the query in the
+    target in an alignment with this number of mismatches and no indels, or -1 if there is none."""
+    for overhang in range(min(max_overhang, len(target) - len(query)) + 1):
+        if np.sum(query != target[overhang: overhang + len(query)]) == mismatch_count:
+            return len(target) - overhang - len(query)
+    return -1
+
+
+@jit(nopython=True)
+def count_differences(query, target, max_overhang, max_diff_count, has_mismatches, reach):
+    """This helper function for `get_indels_in_alignments` returns the fewest differences in
+    alignments of the whole query, either without mismatches (`has_mismatches` is 0) or with at
+    least one (1). It returns a higher number than `max_diff_count` if there are more differences.
+
+    Sequences start at the 3' end. Matches are free, so what matters is how far into the query an
+    alignment with a certain number of differences can get, as in the algorithms of Ukkonen and
+    Myers. This number of query nts is stored in `reach`, which has a table of alignments without
+    mismatches and one of those with mismatches, filled in this order. Rows are for the number of
+    differences. Columns are for the number of target nts, including any overhang, minus the number
+    of query nts. The first and last columns stay at -1, which stands for no alignment."""
+    # In this column, the numbers of target and query nts are equal.
+    zero_column = reach.shape[1]
+    for diff_count in range(max_diff_count + 1):
+        is_query_aligned = False
+        for column in range(1, reach.shape[2] - 1):
+            offset = column - zero_column
+            query_count = -1
+            if diff_count == 0:
+                if not has_mismatches and 0 <= offset <= min(max_overhang, len(target)):
+                    query_count = 0
+            else:
+                # Add a difference to alignments with one fewer.
+                prev_reach = reach[has_mismatches, diff_count - 1]
+                if prev_reach[column + 1] >= 0:
+                    # insertion
+                    query_count = prev_reach[column + 1] + 1
+                if prev_reach[column - 1] + offset <= len(target):
+                    # deletion
+                    query_count = max(query_count, prev_reach[column - 1])
+                if has_mismatches:
+                    prev_query_count = max(prev_reach[column], reach[0, diff_count - 1, column])
+                    if prev_query_count >= 0 and prev_query_count + offset < len(target):
+                        query_count = max(query_count, prev_query_count + 1)
+
+            if query_count >= 0:
+                while (query_count < len(query)
+                       and query_count + offset < len(target)
+                       and query[query_count] == target[query_count + offset]):
+                    query_count += 1
+                if query_count == len(query):
+                    is_query_aligned = True
+            reach[has_mismatches, diff_count, column] = query_count
+        if is_query_aligned:
+            return diff_count
+    return max_diff_count + 1
+
+
+class IndelStep(NamedTuple):
+    """A step of `place_indels`, which adds an indel to an alignment. The first step of an alignment
+    has no indel."""
+    query_count: int # query nts on the 3' side of the indel
+    column: int # column of `reach` for that side
+    diffs_left: int # differences on that side
+    length: int # length of the indel, negative for a deletion
+    prev_step: int # index of the previous step, -1 in the first step
+    first_column: int # column of the first step
+
+
+@jit(nopython=True)
+def place_indels(query, target, diff_count, max_indel_percent, left_buffer, right_buffer, reach):
+    """This helper function for `get_indels_in_alignments` places indels in alignments of the query
+    with `diff_count` inserted and deleted nts, using `reach` from `count_differences`.
+
+    Indels are placed from the 5' end. Each round adds an indel to every incomplete alignment, so
+    the first alignments to be completed have the fewest separate indels.
+
+    A tuple is returned for each indel, with the start of the query in the target, a number shared
+    by the indels of an alignment, whether the indel is an insertion, its starts in the aligned
+    parts of the query and target, and its length. Nothing is returned if an indel is within a
+    buffer."""
+    steps = []
+    zero_column = len(reach)
+    for column in range(1, reach.shape[1] - 1):
+        if reach[diff_count, column] == len(query):
+            steps.append(IndelStep(len(query), column, diff_count, 0, -1, column))
+    first_step = 0
+    is_complete = False
+    while first_step < len(steps) and not is_complete:
+        stop_step = len(steps)
+        for prev_step in range(first_step, stop_step):
+            query_count, column, diffs_left, length, _, first_column = steps[prev_step]
+            # Separate indels have a match between them.
+            can_place_indel = length == 0
+            while True:
+                if can_place_indel:
+                    start_column = max(1, column - diffs_left)
+                    stop_column = min(reach.shape[1] - 1, column + diffs_left + 1)
+                    for next_column in range(start_column, stop_column):
+                        length = next_column - column
+                        next_query_count = query_count - max(0, length)
+                        next_diffs_left = diffs_left - abs(length)
+                        # Query nts up to `reach` can be aligned with the differences that are left.
+                        next_reach = reach[next_diffs_left, next_column]
+                        if length == 0 or not 0 <= next_query_count <= next_reach:
+                            continue
+                        # The last column is that of the overhang. The aligned part of the target is
+                        # longest if all of the differences that are left are deletions.
+                        last_column = max(zero_column, next_column - next_diffs_left)
+                        max_length = len(query) + max(0, first_column - last_column)
+                        if 100 * diff_count > max_indel_percent * max_length:
+                            continue
+                        if next_diffs_left == 0:
+                            is_complete = True
+                        steps.append(IndelStep(next_query_count,
+                                               next_column,
+                                               next_diffs_left,
+                                               length,
+                                               prev_step,
+                                               first_column))
+                target_count = query_count + column - zero_column
+                if query_count == 0 or target_count == 0:
+                    break
+                if query[query_count - 1] != target[target_count - 1]:
+                    break
+                query_count -= 1
+                can_place_indel = True
+        first_step = stop_step
+
+    indels = []
+    for last_step in range(first_step, len(steps)):
+        if steps[last_step].diffs_left > 0:
+            # The alignment is incomplete.
+            continue
+        alignment_steps = []
+        step = steps[last_step]
+        while step.prev_step >= 0:
+            alignment_steps.append(step)
+            step = steps[step.prev_step]
+        # Target nts are counted from the 3' end of the target.
+        first_target_count = len(query) + step.column - zero_column
+        for step in alignment_steps[::-1]:
+            is_insertion = step.length > 0
+            length = abs(step.length)
+            query_nts_5prime = len(query) - step.query_count - (length if is_insertion else 0)
+            if query_nts_5prime < left_buffer or step.query_count < right_buffer:
+                # Numba needs an empty list with the right type.
+                return indels[:0]
+            target_count = step.query_count + step.column - zero_column
+            target_nts_5prime = first_target_count - target_count - (0 if is_insertion else length)
+            indels.append((len(target) - first_target_count,
+                           last_step,
+                           is_insertion,
+                           query_nts_5prime - (0 if is_insertion else 1),
+                           target_nts_5prime - (1 if is_insertion else 0),
+                           length))
+    return indels
 
 
 class NormalizedSequenceSummary(object):

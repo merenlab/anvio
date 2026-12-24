@@ -38,6 +38,8 @@ A normalized sequence that fits more than one modified sequence is kept in only 
 * greater length, not counting the 5'-G of tRNA-His, and
 * more reads that are found in no other normalized sequence.
 
+Modified nucleotides can also cause insertions and deletions. A normalized sequence that matches a member of a modified sequence, except for insertions or deletions, is added to that modified sequence afterward. If it fits more than one modified sequence, it is added to the modified sequence with the most reads, and modified sequences with a complete tRNA feature profile come before those without. If substitutions alone explain the differences from the member equally well, they are recorded instead of insertions and deletions, even at positions with only 2 different nucleotides. By default, %(anvi-merge-trnaseq)s only reports positions with a third nucleotide.
+
 ## Parameterize tRNA feature profiling
 
 Feature profiling parameters can be modified by the user by in an optional `.ini` file. For example, the user may want a more permissive definition of a tRNA (more false positive identifications of sequences as tRNA, fewer false negative failures to identify sequences as tRNA), increasing the number of unpaired nucleotides allowed in the T stem or increasing the number of unconserved canonical nucleotides allowed in the anticodon loop. Numerous structural parameters like these can be altered.
