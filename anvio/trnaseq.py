@@ -2920,7 +2920,9 @@ class TRNASeqDataset(object):
                 dict_Uc_trna[name_Uc] = seq_Uc
                 seqs_Uc.append(seq_Uc)
 
-            for seq_Nf in seqs_Nf:
+            # The same Nf can be in the clusters of multiple longer Tc, so it can be represented
+            # multiple times in `seqs_Nf`.
+            for seq_Nf in dict.fromkeys(seqs_Nf):
                 seq_Nf.names_T.append(seq_Tc.name)
                 seq_Nf.categories_T.append('Tc_trna')
                 length_Nf = len(seq_Nf.string)
