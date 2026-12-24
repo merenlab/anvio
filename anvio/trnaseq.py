@@ -6400,9 +6400,6 @@ class DatabaseMerger(object):
                     total_nt_cov_dict[nt] += summary_M.spec_nt_covs_dict[nt]
 
             seed.string = ''.join([INT_NT_DICT[i + 1] for i in np.argmax(np.array([total_nt_cov_dict[nt] for nt in UNAMBIG_NTS]), axis=0)])
-
-            # Set GC fraction of the seed.
-            seed.gc_fraction = sum([1 for nt in seed.string if nt == 'C' or nt == 'G']) / len(seed.string)
         self.seeds = seeds
         self.total_seed_length = sum([len(seed.string) for seed in seeds])
 
@@ -6410,6 +6407,9 @@ class DatabaseMerger(object):
         self.progress.update_pid(pid)
         self.progress.update("Setting mod-induced substitutions")
         self.set_substitutions()
+        # Set GC fractions after `set_substitutions`, which can change seed strings.
+        for seed in seeds:
+            seed.gc_fraction = sum([1 for nt in seed.string if nt == 'C' or nt == 'G']) / len(seed.string)
         self.progress.update_pid(pid)
         self.progress.update("Setting mod-induced indels")
         self.set_sample_indels()
