@@ -163,23 +163,6 @@ class Kmerizer:
         self.seqs = seqs
 
 
-    def get_prefixes_full_seq_dict(self, kmer_sizes):
-        kmer_sizes.sort()
-        kmer_dict = {kmer_size: defaultdict(list) for kmer_size in kmer_sizes}
-        targets = []
-        for name, seq_string in zip(self.names, self.seqs):
-            target = MappableAlignedTarget(seq_string, name=name)
-            targets.append(target)
-            seq_length = len(seq_string)
-            for kmer_size in kmer_sizes:
-                if kmer_size > seq_length:
-                    break
-
-                hashed_kmer = sha1(seq_string[: kmer_size].encode('utf-8'), usedforsecurity=False).hexdigest()
-                kmer_dict[kmer_size][hashed_kmer].append(target)
-        return kmer_dict, targets
-
-
     def get_prefix_target_dict(self, kmer_size):
         kmer_dict = defaultdict(dict)
         targets = []
@@ -193,46 +176,6 @@ class Kmerizer:
             hashed_kmer = sha1(seq_string[: kmer_size].encode('utf-8'), usedforsecurity=False).hexdigest()
             kmer_dict[hashed_kmer][name] = target
         return kmer_dict, targets
-
-
-    def get_prefix_kmer_dict(self, kmer_size, include_full_length=True):
-        """Get k-mers of a given size from the beginning of input sequences.
-
-        Parameters
-        ==========
-        kmer_size : int
-            Length of the k-mers to be extracted
-
-        include_full_length : bool, True
-            Whether to include or ignore full-length input sequences among the hashed k-mers
-
-        Returns
-        =======
-        kmer_dict : dict
-            Keys are unique k-mer strings identified from the input sequences.
-            Values are lists of the names of input sequences containing the k-mer.
-            These lists are sorted in descending order of sequence length and then alphanumerically by ID.
-        """
-        kmer_dict = {}
-        for name, seq in zip(self.names, self.seqs):
-            if include_full_length:
-                # Include input seqs as k-mers.
-                if kmer_size > len(seq):
-                    continue
-            elif kmer_size >= len(seq):
-                # Do not include input seqs as k-mers.
-                continue
-
-            hashed_kmer = sha1(seq[: kmer_size].encode('utf-8'), usedforsecurity=False).hexdigest()
-            if hashed_kmer in kmer_dict:
-                kmer_dict[hashed_kmer].append((name, len(seq)))
-            else:
-                kmer_dict[hashed_kmer] = [(name, len(seq))]
-
-        for hashed_kmer, parent_seqs in kmer_dict.items():
-            kmer_dict[hashed_kmer] = [name for name, seq_length
-                                      in sorted(parent_seqs, key=lambda t: (-t[1], t[0]))]
-        return kmer_dict
 
 
 class Cluster:
@@ -399,17 +342,16 @@ class Dereplicator:
 
 
 class AlignedTarget:
-    __slots__ = ('seq_string', 'name', 'alignments')
+    __slots__ = ('seq_string', 'alignments')
 
-    def __init__(self, seq_string, name=None):
+    def __init__(self, seq_string):
         self.seq_string = seq_string
-        self.name = name
         self.alignments = []
 
 
 class MappableAlignedTarget(AlignedTarget):
     __slots__ = ('hit_another_target', )
 
-    def __init__(self, seq_string, name=None):
-        super().__init__(seq_string, name=name)
+    def __init__(self, seq_string):
+        super().__init__(seq_string)
         self.hit_another_target = False
