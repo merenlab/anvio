@@ -24,7 +24,6 @@ dependencies:
 - iqtree
 - trnascan-se
 - fasttree
-- vmatch
 - r-base
 - r-tidyverse
 - r-optparse
