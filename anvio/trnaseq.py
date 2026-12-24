@@ -3788,7 +3788,7 @@ class TRNASeqDataset(object):
 
         # Consolidate Nq differing by 5' and 3' extensions into a new Ni object.
         self.progress.new(pid)
-        self.progress.update("Finalizing norm seqs with indels")
+        self.progress.update("Finalizing norm seqs added in indel search")
         self.add_Ni_to_M(results_dict)
         self.progress.end()
 
@@ -4451,8 +4451,8 @@ class TRNASeqDataset(object):
             count_Nqf_with_indels = get_meta_value('count_Nqf_with_indels')
             count_Nc_with_indels = get_meta_value('count_Nc_with_indels')
             trnaseq_db.disconnect()
-            info("Normalized tRNA seqs found to have indels", count_Nqf_with_indels)
-            info("Normalized trunc seqs found to have indels", count_Nc_with_indels, nl_after=2)
+            info("Normalized tRNA seqs added in indel search", count_Nqf_with_indels)
+            info("Normalized trunc seqs added in indel search", count_Nc_with_indels, nl_after=2)
 
 
     def report_stats(self):
