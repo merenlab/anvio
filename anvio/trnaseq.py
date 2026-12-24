@@ -7976,7 +7976,9 @@ class ResultTabulator(object):
         get_meta_value = spec_profile_db.db.get_meta_value
         self.sample_names = sample_names = get_meta_value('samples').split(', ')
         sample_total_mean_spec_covs = tuple(map(float, get_meta_value('sample_total_mean_specific_coverage').split(', ')))
-        sample_total_discriminator_spec_covs = tuple(map(int, get_meta_value('sample_total_discriminator_specific_coverage').split(', ')))
+        # With one sample, the value is a single number, which must stay a string to be split.
+        sample_total_discriminator_spec_covs = tuple(map(int, get_meta_value(
+            'sample_total_discriminator_specific_coverage', try_as_type_int=False).split(', ')))
         mean_spec_cov_df = spec_profile_db.db.get_table_as_dataframe('mean_coverage_contigs', error_if_no_data=False)
         # zero-coverage contigs are stored in a separate table since profile db v42
         if 'zero_coverage_contigs' in spec_profile_db.db.get_table_names():
