@@ -121,9 +121,6 @@ rule anvi_trnaseq:
         right_indel_buffer=M.get_rule_param("anvi_trnaseq", "--right-indel-buffer"),
         skip_fasta_check=M.get_rule_param("anvi_trnaseq", "--skip-fasta-check"),
         profiling_chunk_size=M.get_rule_param("anvi_trnaseq", "--profiling-chunk-size"),
-        alignment_target_chunk_size=M.get_rule_param(
-            "anvi_trnaseq", "--alignment-target-chunk-size"
-        ),
     run:
         sample_name = wildcards.sample_name
         if M.run_anvi_reformat_fasta:
@@ -153,7 +150,7 @@ rule anvi_trnaseq:
         library_num = M.sample_names.index(wildcards.sample_name)
         treatment = M.treatments[library_num]
         shell(
-            "anvi-trnaseq --trnaseq-fasta %s --sample-name {wildcards.sample_name} --output-dir %s --treatment %s {params.overwrite_output_destinations} {params.description} {params.write_checkpoints} {params.load_checkpoint} {params.feature_param_file} {params.threeprime_termini} {params.min_length_long_fiveprime} {params.min_trna_fragment_size} {params.agglomeration_max_mismatch_freq} {params.skip_INDEL_profiling} {params.max_indel_freq} {params.left_indel_buffer} {params.right_indel_buffer} {params.skip_fasta_check} {params.profiling_chunk_size} {params.alignment_target_chunk_size} -T {threads} >> {log} 2>&1"
+            "anvi-trnaseq --trnaseq-fasta %s --sample-name {wildcards.sample_name} --output-dir %s --treatment %s {params.overwrite_output_destinations} {params.description} {params.write_checkpoints} {params.load_checkpoint} {params.feature_param_file} {params.threeprime_termini} {params.min_length_long_fiveprime} {params.min_trna_fragment_size} {params.agglomeration_max_mismatch_freq} {params.skip_INDEL_profiling} {params.max_indel_freq} {params.left_indel_buffer} {params.right_indel_buffer} {params.skip_fasta_check} {params.profiling_chunk_size} -T {threads} >> {log} 2>&1"
             % (decompressed_fasta, out_dir, treatment)
         )
         if (

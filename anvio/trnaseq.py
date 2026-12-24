@@ -1595,7 +1595,6 @@ class TRNASeqDataset(object):
         self.num_threads = A('num_threads')
         self.skip_fasta_check = A('skip_fasta_check')
         self.profiling_chunk_size = A('profiling_chunk_size')
-        self.alignment_target_chunk_size = A('alignment_target_chunk_size')
 
         if not self.input_fasta_path:
             raise ConfigError("Please specify the path to a FASTA file of tRNA-seq reads using `--fasta-file` or `-f`.")
