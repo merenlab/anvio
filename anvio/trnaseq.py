@@ -4124,7 +4124,8 @@ class TRNASeqDataset(object):
         M (Nb). Ni objects can then be instantiated from their component Tip objects. Tim objects,
         derived from Tm adjusted for extra 5'/3' nts, are then added to Ni. Tim membership in Ni
         was known from the relation of Nq to Ni: Tm are part of Nq, and each Tm yields one Tim,
-        which joins each Ni ending in the trimmed string of an Nq holding Tm."""
+        trimmed as in the first Nq holding Tm. The Tim joins each Ni ending in the trimmed string of
+        an Nq in which Tm is trimmed the same way."""
         # Indels have not been added to M, which only has subs.
         seq_M = results_M_dict['M_seq']
         # From the search against M, Nq may have been found to have extra 5'/3' nts. The following
@@ -4139,7 +4140,6 @@ class TRNASeqDataset(object):
         # Relate Tm names to the Uim and Tim made from Tm and the starts of Tim in the trimmed
         # strings of the Nq holding Tm.
         dict_Tim = {}
-        dict_Ti_strings_from_T_name = defaultdict(list)
         for seq_Nq, stop_Nq_in_M, xtra_5prime_Nq in zip(results_M_dict['Nq_seqs'],
                                                         results_M_dict['Nq_stops_in_M'],
                                                         results_M_dict['Nq_xtra_5primes']):
@@ -4159,15 +4159,12 @@ class TRNASeqDataset(object):
                                  xtra_5prime_Nq,
                                  xtra_3prime_Nq,
                                  dict_Uip_from_Tp,
-                                 dict_Tim,
-                                 dict_Ti_strings_from_T_name)
+                                 dict_Tim)
 
-        # Pool Uip by Tip string and by whether other N hold their T, leaving out T that yield
-        # different Ti in different Nq of M.
+        # Pool Uip by Tip string and by whether other N hold their T.
         dict_Uip_in_Tip = defaultdict(lambda: {False: [], True: []})
-        for name_Tp, (string_Tip, seqs_Uip, from_nonspec_T) in dict_Uip_from_Tp.items():
-            if len(dict_Ti_strings_from_T_name[name_Tp]) == 1:
-                dict_Uip_in_Tip[string_Tip][from_nonspec_T] += seqs_Uip
+        for string_Tip, seqs_Uip, from_nonspec_T in dict_Uip_from_Tp.values():
+            dict_Uip_in_Tip[string_Tip][from_nonspec_T] += seqs_Uip
 
         # 3' dereplicate Tip strings to form Ni clusters and then Ni objects. A string can have a Tip
         # from specific T and a Tip from nonspecific T.
@@ -4227,9 +4224,7 @@ class TRNASeqDataset(object):
                                              contains_anticodon)
             # Add Tim to Ni.
             seqs_Tim = []
-            for name_Tm, (seq_Uim, seq_Tim, starts_Tim_in_Nq_Ni) in dict_Tim.items():
-                if len(dict_Ti_strings_from_T_name[name_Tm]) > 1:
-                    continue
+            for seq_Uim, seq_Tim, starts_Tim_in_Nq_Ni in dict_Tim.values():
                 for string_Nq_Ni, start_Tim_in_Nq_Ni in starts_Tim_in_Nq_Ni.items():
                     if string_Ni.endswith(string_Nq_Ni):
                         name_Tim = seq_Tim.name
@@ -4274,8 +4269,7 @@ class TRNASeqDataset(object):
                         xtra_5prime_Nq,
                         xtra_3prime_Nq,
                         dict_Uip_from_Tp,
-                        dict_Tim,
-                        dict_Ti_strings_from_T_name):
+                        dict_Tim):
         """Process T in an Nq mapped to M with indels. Generate Ui and Tim objects. Gather
         information to generate Tip objects, which can come from multiple Ni."""
         length_Nq = len(seq_Nq.string)
@@ -4309,17 +4303,12 @@ class TRNASeqDataset(object):
                 continue
             from_nonspec_T = len(seq_T.names_N) > 1
 
-            # A T in more than one Nq of M must yield the same Ti in each, or it is left out of Ni.
-            strings_Ti_from_T_name = dict_Ti_strings_from_T_name[seq_T.name]
-            T_in_earlier_Nq = len(strings_Ti_from_T_name) > 0
-            if string_Ti not in strings_Ti_from_T_name:
-                strings_Ti_from_T_name.append(string_Ti)
-
             start_Ti_in_Ni = 0 if start_T_in_Nq < xtra_5prime_Nq else start_T_in_Nq - xtra_5prime_Nq
 
-            if T_in_earlier_Nq:
-                # Ui were already made from T, so its reads are not added again. A Tim also joins
-                # the Ni of this Nq.
+            if name_T in dict_Uip_from_Tp or name_T in dict_Tim:
+                # Ui were already made from T in an earlier Nq, so its reads are not added again,
+                # even if T is trimmed differently here. A Tim that is trimmed the same way also
+                # joins the Ni of this Nq.
                 if type_T is TrimmedMappedSequence:
                     seq_Tim, starts_Tim_in_Nq_Ni = dict_Tim[name_T][1:]
                     if seq_Tim.string == string_Ti:
@@ -4897,11 +4886,11 @@ class TRNASeqDataset(object):
         reads of T. If `anvi-merge-trnaseq` joins some of them in a seed, it uses the table to count
         the reads only once.
 
-        There is a row for each Nu or M that T is in, with the start and stop of T in the seq. A
-        CIGAR string is added if there is an indel in T or if M lacks the 3' end of T. The start and
-        stop are empty if M does not count the reads of T. This can happen when T is only in N of M
-        with indels. T is left out of M if all of its nts are cut to fit M, or if it is cut
-        differently in different N.
+        There is a row for each Nu or M that T is in, with the start and stop of T in that seq. A
+        CIGAR string is added if T has an indel compared to M, or if T extends past the 3' end of M.
+        The start and stop are empty if M does not count the reads of T, which is rare. When an N is
+        added to M with indels, nts at its ends that were not aligned to M are cut off. M does not
+        count T if T is only in these ends.
 
         Tc_nontrna are not in the table, because the database does not have their strings. They are
         only in Nc, and a seed only has the reads of Nc that joined M with indels, so it should be
