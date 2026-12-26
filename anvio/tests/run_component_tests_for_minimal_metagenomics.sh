@@ -16,6 +16,46 @@ done
 INFO "Generating an EMPTY contigs database"
 anvi-gen-contigs-database -f $files/contigs.fa -o $output_dir/CONTIGS.db -L 1000 --project-name "Contigs DB for anvi'o mini self-test" $thread_controller
 
+INFO "Preparing custom HMM and FASTA annotation sources"
+mkdir -p "$output_dir/USER-ANNOTATION-TEST"
+anvi-get-sequences-for-gene-calls -c "$output_dir/CONTIGS.db" \
+                                --get-aa-sequences \
+                                -o "$output_dir/USER-ANNOTATION-TEST/proteins.faa"
+printf 'name\tpath\nMiniHMM\t%s\nMiniFASTA\t%s\n' \
+       "$(pwd)/$files/example_HMM_file/PF01029.hmm" \
+       "$output_dir/USER-ANNOTATION-TEST/proteins.faa" \
+       > "$output_dir/USER-ANNOTATION-TEST/sources.tsv"
+anvi-setup-user-annotation-db --input-tsv "$output_dir/USER-ANNOTATION-TEST/sources.tsv" \
+                             --annotation-db-dir "$output_dir/USER-ANNOTATION-TEST/data" \
+                             $thread_controller
+
+INFO "Running custom HMM and FASTA annotations"
+anvi-run-user-annotation -c "$output_dir/CONTIGS.db" \
+                         --annotation-db-dir "$output_dir/USER-ANNOTATION-TEST/data" \
+                         $thread_controller
+python - "$output_dir/CONTIGS.db" <<'PY'
+import sys
+from pathlib import Path
+
+from anvio.dbops import ContigsDatabase
+import anvio.tables as t
+import anvio.utils as utils
+
+database = ContigsDatabase(sys.argv[1])
+try:
+    assert {'MiniHMM_HMM', 'MiniFASTA_DIAMOND'} <= set(database.meta['gene_function_sources'])
+    functions = database.db.get_table_as_dict(t.gene_function_calls_table_name)
+    assert {'MiniHMM_HMM', 'MiniFASTA_DIAMOND'} <= {hit['source'] for hit in functions.values()}
+    assert database.db.get_row_counts_from_table(t.hmm_hits_table_name) == 0
+    reports = list(Path(f'{sys.argv[1]}.cutoffs').glob('run_*'))
+    assert len(reports) == 1, reports
+    for engine, source in (('hmm', 'MiniHMM_HMM'), ('diamond', 'MiniFASTA_DIAMOND')):
+        rows = list(utils.get_TAB_delimited_file_as_dictionary(str(reports[0] / f'{engine}-cutoffs.tsv'), indexing_field=-1).values())
+        assert rows and all(row['source'] == source and row['status'] == 'completed' for row in rows), rows
+finally:
+    database.disconnect()
+PY
+
 INFO "Populating search tables in the latest contigs database using default HMM profiles"
 anvi-run-hmms -c $output_dir/CONTIGS.db $thread_controller
 
