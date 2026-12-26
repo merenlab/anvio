@@ -4086,7 +4086,9 @@ D = {
                      "(Modified sequences have the canonical 3'-CCA trimmed off, "
                      "so a sequence of length 71 represents the low end of the non-mitochondrial tRNA length range of 74-95.) "
                      "The default equivalently allows 2 indels of lengths 1 and 2 or 3 indels of length 1 in a sequence of length 71. "
-                     "An indel of length 4 would result in a frequency of 0.056 and so would not be considered."}
+                     "An indel of length 4 would result in a frequency of 0.056 and so would not be considered. "
+                     "The limit applies to each alignment. If a modified sequence turns out to be an indel variant of another one, "
+                     "the two are joined, and the indels from both alignments can add up to more than this."}
                 ),
     'left-indel-buffer': (
             ['--left-indel-buffer'],
