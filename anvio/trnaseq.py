@@ -3044,7 +3044,9 @@ class TRNASeqDataset(object):
                 dict_Uc_trna[name_Uc] = seq_Uc
                 seqs_Uc.append(seq_Uc)
 
-            for seq_Nf in seqs_Nf:
+            # The same Nf can be in the clusters of multiple longer Tc, so it can be represented
+            # multiple times in `seqs_Nf`.
+            for seq_Nf in dict.fromkeys(seqs_Nf):
                 seq_Nf.names_T.append(seq_Tc.name)
                 seq_Nf.categories_T.append('Tc_trna')
                 length_Nf = len(seq_Nf.string)
@@ -6799,9 +6801,6 @@ class DatabaseMerger(object):
                     total_nt_cov_dict[nt] += summary_M.spec_nt_covs_dict[nt]
 
             seed.string = ''.join([INT_NT_DICT[i + 1] for i in np.argmax(np.array([total_nt_cov_dict[nt] for nt in UNAMBIG_NTS]), axis=0)])
-
-            # Set GC fraction of the seed.
-            seed.gc_fraction = sum([1 for nt in seed.string if nt == 'C' or nt == 'G']) / len(seed.string)
         self.seeds = seeds
         self.total_seed_length = sum([len(seed.string) for seed in seeds])
 
@@ -6809,6 +6808,9 @@ class DatabaseMerger(object):
         self.progress.update_pid(pid)
         self.progress.update("Setting mod-induced substitutions")
         self.set_substitutions()
+        # Set GC fractions after `set_substitutions`, which can change seed strings.
+        for seed in seeds:
+            seed.gc_fraction = sum([1 for nt in seed.string if nt == 'C' or nt == 'G']) / len(seed.string)
         self.progress.update_pid(pid)
         self.progress.update("Setting mod-induced indels")
         self.set_sample_indels()
@@ -8375,7 +8377,9 @@ class ResultTabulator(object):
         get_meta_value = spec_profile_db.db.get_meta_value
         self.sample_names = sample_names = get_meta_value('samples').split(', ')
         sample_total_mean_spec_covs = tuple(map(float, get_meta_value('sample_total_mean_specific_coverage').split(', ')))
-        sample_total_discriminator_spec_covs = tuple(map(int, get_meta_value('sample_total_discriminator_specific_coverage').split(', ')))
+        # With one sample, the value is a single number, which must stay a string to be split.
+        sample_total_discriminator_spec_covs = tuple(map(int, get_meta_value(
+            'sample_total_discriminator_specific_coverage', try_as_type_int=False).split(', ')))
         mean_spec_cov_df = spec_profile_db.db.get_table_as_dataframe('mean_coverage_contigs', error_if_no_data=False)
         # zero-coverage contigs are stored in a separate table since profile db v42
         if 'zero_coverage_contigs' in spec_profile_db.db.get_table_names():
