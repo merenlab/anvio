@@ -91,14 +91,14 @@ def get_args():
                         help="Protein search engine: diamond (default) or NCBI blastp. Requires the matching prepared index. "
                              "Sources are stored separately as NAME_DIAMOND or NAME_BLASTP.")
     groupD.add_argument('--max-target-seqs', default=SUPPRESS, type=int, metavar='INT',
-                        help="Maximum target sequences per query gene. Default: 1. Use 0 for all reference targets.")
+                        help="Maximum candidate target sequences per query gene. Default: 1; 0 searches all targets. Only the best eligible hit per query and source is imported.")
     groupD.add_argument('--min-pident', default=None, type=float, metavar='FLOAT',
                         help="Minimum identity percentage (0–100). DIAMOND filters during search; BLASTP alignments "
                              "are filtered before import, after BLAST's target/HSP limits have been applied.")
     groupD.add_argument('--qcov', default=None, type=float, metavar='FLOAT',
                         help="Minimum query coverage percentage (0–100). BLASTP uses per-HSP query coverage.")
     groupD.add_argument('--max-hsps', default=None, type=int, metavar='INT',
-                        help="Maximum HSPs per target/query pair. Use 0 for all HSPs. Omit to use the chosen engine's "
+                        help="Maximum candidate HSPs per target/query pair. Use 0 for all HSPs. Only one hit per query and source is imported. Omit to use the chosen engine's "
                              "native default; BLASTP has no HSP limit by default.")
     groupD = parser.add_argument_group("DIAMOND OPTIONS", "Applies only with --fasta-program diamond.")
     groupD.add_argument('--diamond-sensitivity', default=None, metavar='MODE',

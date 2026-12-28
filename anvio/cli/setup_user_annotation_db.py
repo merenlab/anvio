@@ -16,7 +16,7 @@ __license__ = "GPL 3.0"
 __version__ = anvio.__version__
 __authors__ = ['l-gallucci', 'iwilkie']
 __requires__ = []
-__can_use__ = ['user-annotation-sources-txt', 'user-annotation-db']
+__can_use__ = ['user-annotation-sources-txt', 'user-annotation-db', 'user-annotation-hmm-cutoff-overrides-txt']
 __provides__ = []
 __can_provide__ = ['user-annotation-db']
 __description__ = ("Set up user-provided HMM profiles or protein FASTA files as custom functional "
@@ -72,6 +72,14 @@ def get_args():
                         {'help': "Remove the existing output directory and start fresh. Use with caution: "
                                  "all previously prepared databases in the directory will be lost. "
                                  "Cannot be combined with --list or --remove."}))
+
+    groupH = parser.add_argument_group("HMM OPTIONS", "Policy for newly prepared HMM sources; existing entries retain their saved policies.")
+    groupH.add_argument('--hmm-cutoff', default=SUPPRESS, choices=['ga', 'tc', 'nc', 'evalue', 'auto'],
+                        help="HMM cutoff policy. Default: ga, requiring GA in every model unless overridden. "
+                             "auto selects GA, then TC, then NC, then the --min-e-value fallback independently per model.")
+    groupH.add_argument('--hmm-cutoff-overrides', default=None, metavar='FILE',
+                        help="TSV with database, model, cutoff columns. Named model policies override --hmm-cutoff. "
+                             "Allowed policies: ga, tc, nc, evalue, auto. Unknown databases, models, and missing requested thresholds are errors.")
 
     groupD = parser.add_argument_group("MANIFEST MANAGEMENT",
                                        "Inspect or modify the manifest of an existing annotation directory "

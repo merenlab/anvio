@@ -4045,31 +4045,49 @@ def ununique_BLAST_tabular_output(tabular_output_path, names_dict):
     return tabular_output_path
 
 
-def get_BLAST_tabular_output_as_dict(tabular_output_path, target_id_parser_func=None, query_id_parser_func=None):
-    """Takes a BLAST output, returns a dict where each query appears only once!!
+def get_BLAST_tabular_output_as_dict(tabular_output_path, target_id_parser_func=None, query_id_parser_func=None, additional_fields=None, hit_filter_func=None):
+    """Return one hit per query, retaining the lowest E-value and the last row in a tie.
 
-    If there are multiple hits for a given query, the one with lower e-value.
-    remains in the dict.
+    Parameters
+    ==========
+    additional_fields : dict, optional
+        Map extra result keys to (zero-based column index, conversion function) pairs.
+        Without this option, results contain only 'hit' and 'evalue', as before.
+    hit_filter_func : callable, optional
+        Called with (query_id, hit) before selecting the best hit. Return False to discard
+        an alignment. This allows filters to exclude a top-scoring hit without losing a
+        lower-scoring eligible candidate.
 
     Notes
     =====
-    - Works only for the default "-outfmt 6"
+    The default interface reads standard outfmt 6 and preserves the existing result schema,
+    ID-parser callbacks, and tie handling. Opting into extra fields or filtering also skips
+    blank lines and reports malformed rows as ConfigError with their line number.
     """
-
+    extended = additional_fields is not None or hit_filter_func is not None
+    if additional_fields and {'hit', 'evalue'} & set(additional_fields):
+        raise ConfigError("Additional BLAST fields cannot replace the 'hit' or 'evalue' keys.")
     results_dict = {}
-
-    for line in open(tabular_output_path):
-        fields = line.strip().split('\t')
-        query_id = fields[0] if not query_id_parser_func else query_id_parser_func(fields[0])
-        target_id = fields[1] if not target_id_parser_func else target_id_parser_func(fields[1])
-        e_value = float(fields[10])
-
-        if query_id in results_dict:
-            if e_value > results_dict[query_id]['evalue']:
+    with open(tabular_output_path) as source:
+        for line_num, line in enumerate(source, 1):
+            if extended and not line.strip():
                 continue
-
-        results_dict[query_id] = {'hit': target_id, 'evalue': e_value}
-
+            try:
+                fields = line.strip().split('\t')
+                query_id = fields[0] if not query_id_parser_func else query_id_parser_func(fields[0])
+                target_id = fields[1] if not target_id_parser_func else target_id_parser_func(fields[1])
+                hit = {'hit': target_id, 'evalue': float(fields[10])}
+                for name, (column, converter) in (additional_fields or {}).items():
+                    hit[name] = converter(fields[column])
+                if hit_filter_func is not None and not hit_filter_func(query_id, hit):
+                    continue
+            except (ValueError, TypeError, IndexError, OverflowError) as e:
+                if not extended:
+                    raise
+                raise ConfigError(f"Invalid BLAST tabular output at row {line_num} of '{tabular_output_path}': {e}.") from e
+            if query_id in results_dict and hit['evalue'] > results_dict[query_id]['evalue']:
+                continue
+            results_dict[query_id] = hit
     return results_dict
 
 

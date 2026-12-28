@@ -65,6 +65,7 @@ BLAST_SUBDIR = 'blast'
 HMM_SOURCE_SUFFIX = '_HMM'
 DIAMOND_SOURCE_SUFFIX = '_DIAMOND'
 BLASTP_SOURCE_SUFFIX = '_BLASTP'
+HMM_CUTOFF_CHOICES = ('ga', 'tc', 'nc', 'evalue', 'auto')
 
 CUTOFF_REPORT_FIELDS = {
     'hmm': ['database', 'source', 'model', 'accession', 'program', 'cutoff',
@@ -268,6 +269,21 @@ def _resolve_manifest_entry(entry, annotation_dir):
     return resolved
 
 
+def _read_hmm_cutoff_overrides(path):
+    """Read explicit database/model cutoff policies with the standard TSV reader."""
+    rows, _ = _read_annotation_tsv(path, ('database', 'model', 'cutoff'), ('database', 'db'), indexing_field=-1)
+    overrides = {}
+    for row in rows.values():
+        database, model, cutoff = row['database'], row['model'], row['cutoff'].lower()
+        utils.is_this_name_OK_for_database('HMM cutoff database name', database)
+        if not model or cutoff not in HMM_CUTOFF_CHOICES:
+            raise ConfigError(f"Invalid HMM cutoff override in '{path}': supply a model and one of {', '.join(HMM_CUTOFF_CHOICES)}.")
+        if model in overrides.setdefault(database, {}):
+            raise ConfigError(f"Duplicate HMM cutoff override for '{database}' / '{model}' in '{path}'.")
+        overrides[database][model] = cutoff
+    return overrides
+
+
 class UserAnnotationHMMHits(TablesForHMMHits):
     """Collect functional HMM hits without writing intermediate sources to the database."""
 
@@ -310,6 +326,9 @@ class UserAnnotationDBSetup:
         A = lambda x: args.__dict__[x] if x in args.__dict__ else None
 
         self.fasta_program = A('fasta_program') or 'diamond'
+        self.hmm_cutoff = A('hmm_cutoff') or 'ga'
+        self.hmm_cutoff_overrides_path = A('hmm_cutoff_overrides')
+        self.hmm_cutoff_overrides = {}
         self.input_tsv = A('input_tsv')
         self.output_dir = A('annotation_db_dir') or constants.default_user_annotation_data_dir
         self.min_e_value = A('min_e_value') if A('min_e_value') is not None else anvio.K('min-e-value')['default']
@@ -319,10 +338,16 @@ class UserAnnotationDBSetup:
         self.remove_database = A('remove')
 
         self.sanity_check()
+        if self.hmm_cutoff_overrides_path:
+            self.hmm_cutoff_overrides = _read_hmm_cutoff_overrides(self.hmm_cutoff_overrides_path)
 
 
     def sanity_check(self):
         _check_evalue(self.min_e_value)
+        if self.hmm_cutoff not in HMM_CUTOFF_CHOICES:
+            raise ConfigError(f"--hmm-cutoff must be one of {', '.join(HMM_CUTOFF_CHOICES)}.")
+        if (self.list_databases_only or self.remove_database is not None) and (getattr(self.args, 'hmm_cutoff', None) is not None or self.hmm_cutoff_overrides_path is not None):
+            raise ConfigError('--hmm-cutoff and --hmm-cutoff-overrides cannot be combined with --list or --remove.')
         if self.fasta_program not in ('diamond', 'blastp', 'both'):
             raise ConfigError("--fasta-program must be diamond, blastp, or both during setup.")
         if (self.list_databases_only or self.remove_database is not None) and getattr(self.args, 'fasta_program', None) is not None:
@@ -468,11 +493,16 @@ class UserAnnotationDBSetup:
             return
 
         entries = self._load_sources()
+        unknown = set(self.hmm_cutoff_overrides) - set(entries)
+        if unknown:
+            raise ConfigError(f"Unknown databases in --hmm-cutoff-overrides: {', '.join(sorted(unknown))}. Use names from the source TSV.")
+        if (getattr(self.args, 'hmm_cutoff', None) is not None or self.hmm_cutoff_overrides_path is not None) and not self._has_hmm_inputs(entries):
+            raise ConfigError('--hmm-cutoff and --hmm-cutoff-overrides require an HMM source in the setup input.')
         if getattr(self.args, 'fasta_program', None) is not None and not self._has_fasta_inputs(entries):
             raise ConfigError('--fasta-program was supplied, but no FASTA source or HMM companion is present.')
         if self.reset:
             root = os.path.realpath(self.output_dir)
-            inputs = [self.input_tsv] + [path for entry in entries.values() for path in (entry['path'], entry['companion_fasta']) if path]
+            inputs = [path for path in (self.input_tsv, self.hmm_cutoff_overrides_path) if path] + [path for entry in entries.values() for path in (entry['path'], entry['companion_fasta']) if path]
             for path in inputs:
                 if os.path.commonpath([root, os.path.realpath(path)]) == root:
                     raise ConfigError(f"--reset would delete input '{path}'. Move the input outside '{self.output_dir}' first.")
@@ -483,6 +513,17 @@ class UserAnnotationDBSetup:
             self._process_entry(name, info, manifest, manifest_path, failures, skipped)
 
         self._report_results(entries, failures, skipped, manifest_path)
+
+
+    def _has_hmm_inputs(self, entries):
+        """Check applicability without replacing the existing per-source content validation."""
+        for info in entries.values():
+            try:
+                if self._sniff_file_type(info['path']) != 'fasta':
+                    return True
+            except (OSError, EOFError):
+                return True
+        return False
 
 
     def _has_fasta_inputs(self, entries):
@@ -558,6 +599,8 @@ class UserAnnotationDBSetup:
                 self.run.info('Companion FASTA', companion_fasta)
                 entry['companion_fasta'] = self.setup_fasta_source(name, companion_fasta)
         else:
+            if name in self.hmm_cutoff_overrides:
+                raise ConfigError(f"HMM cutoff overrides were supplied for FASTA database '{name}'.")
             if companion_fasta:
                 raise ConfigError(f"A companion FASTA was provided for '{name}', but this entry is a "
                                   f"FASTA database (not an HMM profile). The companion FASTA "
@@ -703,8 +746,8 @@ class UserAnnotationDBSetup:
     def parse_hmm_models(hmm_path):
         """Parse an HMMER3 profile file and return a list of per-model metadata dicts.
 
-        Each dict contains name, acc, has_tc/ga/nc, tc/ga/nc score pairs, and cutoff_type.
-        cutoff_type is the best available cutoff annotation ('tc', 'ga', 'nc', or None).
+        Each dict contains name, acc, has_tc/ga/nc and tc/ga/nc score pairs.
+        Cutoff selection is performed separately according to the requested policy.
         """
         models = []
         opener = gzip.open if hmm_path.lower().endswith('.gz') else open
@@ -758,19 +801,11 @@ class UserAnnotationDBSetup:
 
     @staticmethod
     def _finalize_hmm_model(current, line_num, hmm_path):
-        """Validate a completed HMM model record and assign its cutoff_type. Returns the model dict."""
+        """Validate a completed HMM model record and return its metadata."""
         if current['name'] is None:
             raise ConfigError(f"Found an HMM model without a NAME field near line {line_num} "
                               f"in '{hmm_path}'. Every model in a valid HMMER3 profile must "
                               f"have a NAME line.")
-        if current['has_tc']:
-            current['cutoff_type'] = 'tc'
-        elif current['has_ga']:
-            current['cutoff_type'] = 'ga'
-        elif current['has_nc']:
-            current['cutoff_type'] = 'nc'
-        else:
-            current['cutoff_type'] = None
         return current
 
 
@@ -791,50 +826,29 @@ class UserAnnotationDBSetup:
 
 
     def determine_noise_cutoff(self, models, db_name):
-        """Select the best HMMER noise cutoff strategy for a set of models.
-
-        Returns (cutoff_flag, cutoff_groups) where:
-          cutoff_flag   – single flag string when all models share a cutoff type, else None
-          cutoff_groups – dict mapping cutoff flag to list of model names
-                          (one key when uniform, multiple keys when mixed)
-
-        For mixed files, each model is assigned to the best available cutoff group
-        rather than falling back globally to the evalue threshold.
-        """
-        n = len(models)
-        # Choose the cutoff per model before grouping, even when all models share a lower-priority cutoff.
+        """Select a cutoff for each model, with named overrides preceding the source policy."""
+        overrides = self.hmm_cutoff_overrides.get(db_name, {})
+        unknown = set(overrides) - {model['name'] for model in models}
+        if unknown:
+            raise ConfigError(f"Unknown models in HMM cutoff overrides for '{db_name}': {', '.join(sorted(unknown))}.")
         fallback_flag = f'-E {self.min_e_value}'
         cutoff_groups = {}
-        for m in models:
-            if m['has_tc']:
-                key = '--cut_tc'
-            elif m['has_ga']:
-                key = '--cut_ga'
-            elif m['has_nc']:
-                key = '--cut_nc'
+        for model in models:
+            policy = overrides.get(model['name'], self.hmm_cutoff)
+            if policy == 'auto':
+                policy = next((kind for kind in ('ga', 'tc', 'nc') if model[f'has_{kind}']), 'evalue')
+            if policy == 'evalue':
+                flag = fallback_flag
             else:
-                key = fallback_flag
-            cutoff_groups.setdefault(key, []).append(m['name'])
-
+                if not model[f'has_{policy}']:
+                    raise ConfigError(f"Model '{model['name']}' in '{db_name}' lacks the requested {policy.upper()} cutoff. "
+                                      f"Choose --hmm-cutoff auto, or supply an explicit --hmm-cutoff-overrides row for this model.")
+                flag = f'--cut_{policy}'
+            cutoff_groups.setdefault(flag, []).append(model['name'])
         if len(cutoff_groups) == 1:
-            # All models share the same (possibly fallback) cutoff — not truly mixed
-            single_flag = list(cutoff_groups.keys())[0]
-            if single_flag == fallback_flag:
-                self.run.warning(
-                    f"No TC, GA, or NC cutoff annotations found in any model of '{db_name}'. "
-                    f"Using {fallback_flag} for all {n} model(s). To use profile-specific cutoffs, "
-                    f"add TC/GA/NC lines to your HMM profiles before running setup."
-                )
-            return single_flag, cutoff_groups
-
-        # Genuinely mixed: multiple cutoff types across models
-        group_summary = ', '.join(f"{k}: {len(v)} model(s)" for k, v in cutoff_groups.items())
-        self.run.info_single(
-            f"Models in '{db_name}' have mixed cutoff types. Anvi'o will run each group separately "
-            f"at annotation time using the optimal cutoff for each: {group_summary}.",
-            cut_after=None
-        )
-
+            return next(iter(cutoff_groups)), cutoff_groups
+        summary = ', '.join(f'{flag}: {len(names)} model(s)' for flag, names in cutoff_groups.items())
+        self.run.info_single(f"Models in '{db_name}' will be searched in the selected cutoff groups: {summary}.", cut_after=None)
         return None, cutoff_groups
 
 
@@ -909,6 +923,8 @@ class UserAnnotationDBSetup:
                 'num_models': len(models),
                 'noise_cutoff_terms': primary_cutoff,
                 'cutoff_groups': cutoff_groups,
+                'cutoff_policy': self.hmm_cutoff,
+                'model_cutoff_overrides': self.hmm_cutoff_overrides.get(db_name, {}),
                 'added_on': str(datetime.date.today()),
             }
         finally:
@@ -1608,7 +1624,7 @@ class UserAnnotationRunner:
         Results are written with source name '{db_name}_HMM'. If the source already
         exists, it is replaced only after all searches for this source complete successfully.
         For databases with mixed cutoff types, each group is searched separately with its
-        optimal cutoff flag and results are merged under the final source name.
+        selected cutoff flag and results are merged under the final source name.
 
         Parameters
         ==========
@@ -1662,7 +1678,7 @@ class UserAnnotationRunner:
 
 
     def run_fasta_annotation(self, db_name, entry):
-        """Search a prepared FASTA database and store reported alignments in the gene_functions table.
+        """Search a prepared FASTA database and store one best eligible hit per query in the gene_functions table.
 
         Results are written with source name '{db_name}_DIAMOND' or '{db_name}_BLASTP'. Existing sources are
         skipped unless replacement is requested, and are replaced only after a successful search.
@@ -1724,7 +1740,7 @@ class UserAnnotationRunner:
         if not os.path.isfile(tabular_output_path):
             raise ConfigError(f"{engine.upper()} produced no output for '{db_name}'. Check '{log_path}'.")
 
-        functions_dict = self.parse_fasta_tabular_output(tabular_output_path, db_name, id_mapping)
+        functions_dict = self._get_fasta_functions(tabular_output_path, db_name, id_mapping)
 
         if not functions_dict:
             self.run.warning(f"No {engine.upper()} hits found for '{db_name}'. Registering an empty functional source.")
@@ -1777,74 +1793,40 @@ class UserAnnotationRunner:
         blast.blast(outputfmt='6 qseqid sseqid pident length mismatch gapopen qstart qend sstart send evalue bitscore qlen nident')
 
 
-    def parse_fasta_tabular_output(self, tabular_output_path, db_name, id_mapping=None):
-        """Parse protein search outfmt 6 output and return a gene_functions dict.
+    def _filter_fasta_hit(self, query_id, hit, id_mapping):
+        """Validate every alignment and apply BLASTP identity filtering before hit selection."""
+        if query_id < 0 or not hit['hit'] or hit['length'] < 1 or hit['qlen'] < 1 or not all(math.isfinite(hit[key]) for key in ('pident', 'evalue', 'bitscore')) or not 0 <= hit['pident'] <= 100 or hit['evalue'] < 0:
+            raise ValueError('invalid identifier, alignment length, or numeric score')
+        if self.fasta_program == 'blastp':
+            if not 0 <= hit['nident'] <= hit['length']:
+                raise ValueError('invalid identical-residue count')
+            if hit['hit'] not in id_mapping:
+                raise ConfigError(f"Unknown BLASTP target '{hit['hit']}'. Restore the matching ID mapping.")
+            if self.min_pident is not None and 100 * hit['nident'] / hit['length'] < self.min_pident:
+                return False
+        return True
 
-        Uses id_mapping (built at setup time from FASTA headers) to:
-          - normalize the accession (clean_id from auto-detected format)
-          - populate the function field with the protein description from the FASTA header
 
-        Schema stored per hit:
-          accession = database accession with version and isoform suffixes preserved
-          function  = FASTA description, or the accession when no description is available
-
-        Preserve every reported alignment passing the requested identity filter, including multiple targets or HSPs.
-        """
+    def _get_fasta_functions(self, tabular_output_path, db_name, id_mapping):
+        """Convert the standard helper's best eligible hits into functional annotations."""
+        additional_fields = {'pident': (2, float), 'length': (3, int), 'bitscore': (11, float), 'qlen': (12, int)}
+        if self.fasta_program == 'blastp':
+            additional_fields['nident'] = (13, int)
+        hits = utils.get_BLAST_tabular_output_as_dict(tabular_output_path,
+                                                     query_id_parser_func=int,
+                                                     target_id_parser_func=lambda identifier: identifier.removeprefix('lcl|') if self.fasta_program == 'blastp' else identifier,
+                                                     additional_fields=additional_fields,
+                                                     hit_filter_func=lambda query_id, hit: self._filter_fasta_hit(query_id, hit, id_mapping))
         source_name = f'{db_name}{DIAMOND_SOURCE_SUFFIX if self.fasta_program == "diamond" else BLASTP_SOURCE_SUFFIX}'
-        if id_mapping is None:
-            id_mapping = {}
-
-        # outfmt 6 columns: qseqid sseqid pident length mismatch gapopen
-        #                   qstart qend sstart send evalue bitscore
-        functions_dict = {}
-        entry_id = 0
-
-        with open(tabular_output_path) as f:
-            for line_num, line in enumerate(f, 1):
-                if not line.strip():
-                    continue
-                fields = line.rstrip('\r\n').split('\t')
-                try:
-                    expected = (12, 13) if self.fasta_program == 'diamond' else (14,)
-                    if len(fields) not in expected or not fields[1]:
-                        raise ValueError(f'expected {expected} columns and a target identifier')
-                    qseqid = str(int(fields[0]))
-                    sseqid = fields[1]
-                    pident = float(fields[2])
-                    aln_len = int(fields[3])
-                    evalue = float(fields[10])
-                    bitscore = float(fields[11])
-                    qlen = int(fields[12]) if len(fields) >= 13 else None
-                    nident = int(fields[13]) if self.fasta_program == 'blastp' else None
-                    if nident is not None and not 0 <= nident <= aln_len:
-                        raise ValueError('invalid identical-residue count')
-                    if int(qseqid) < 0 or aln_len < 1 or (qlen is not None and qlen < 1) or not all(math.isfinite(v) for v in (pident, evalue, bitscore)) or not 0 <= pident <= 100 or evalue < 0:
-                        raise ValueError('invalid identifier, alignment length, or numeric score')
-                except (ValueError, OverflowError) as e:
-                    raise ConfigError(f"Invalid {self.fasta_program.upper()} output at row {line_num} of '{tabular_output_path}': {e}.") from e
-
-                if self.fasta_program == 'blastp':
-                    sseqid = sseqid.removeprefix('lcl|')
-                    if sseqid not in id_mapping:
-                        raise ConfigError(f"Unknown BLASTP target '{sseqid}' at row {line_num}. Restore the matching ID mapping.")
-                    if self.min_pident is not None and 100 * nident / aln_len < self.min_pident:
-                        continue
-                meta = id_mapping.get(sseqid, {})
-                clean_id = meta.get('clean_id', _auto_normalize_id(sseqid))
-                # Legacy mappings may contain entry-name fragments or stripped versions.
-                prefix = sseqid.split('|', 1)[0].lower()
-                if prefix in ('sp', 'tr', 'ref', 'gb', 'emb', 'dbj', 'prf', 'pir', 'tpe', 'tpg', 'tpd') or re.match(r'^(?:[A-Z]{1,3}_?\d+|PF\d+|TIGR\d+)\.\d+$', sseqid):
-                    clean_id = _auto_normalize_id(sseqid)
-                description = meta.get('description', '')
-
-                label = description if description else clean_id
-                functions_dict[entry_id] = {
-                    'gene_callers_id': int(qseqid),
-                    'source': source_name,
-                    'accession': clean_id,
-                    'function': label,
-                    'e_value': evalue,
-                }
-                entry_id += 1
-
-        return functions_dict
+        functions = {}
+        for query_id, hit in hits.items():
+            identifier = hit['hit']
+            meta = id_mapping.get(identifier, {})
+            accession = meta.get('clean_id', _auto_normalize_id(identifier))
+            prefix = identifier.split('|', 1)[0].lower()
+            if prefix in ('sp', 'tr', 'ref', 'gb', 'emb', 'dbj', 'prf', 'pir', 'tpe', 'tpg', 'tpd') or re.match(r'^(?:[A-Z]{1,3}_?\d+|PF\d+|TIGR\d+)\.\d+$', identifier):
+                accession = _auto_normalize_id(identifier)
+            functions[len(functions)] = {'gene_callers_id': query_id, 'source': source_name,
+                                         'accession': accession, 'function': meta.get('description') or accession,
+                                         'e_value': hit['evalue']}
+        return functions
