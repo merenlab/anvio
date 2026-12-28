@@ -36,3 +36,8 @@ TSV accepted by %(anvi-run-user-annotation)s through `--cut-tc`.
 The runner selects one FASTA engine per invocation with `--fasta-program diamond` (default)
 or `--fasta-program blastp`. This applies to standalone FASTA entries and enabled companions.
 HMM searches remain independent. Prepare `both` during setup to allow either engine later.
+
+New HMM entries use GA by default. Choose another source-wide policy through setup's
+`--hmm-cutoff`, or individual model policies through
+%(user-annotation-hmm-cutoff-overrides-txt)s. The source TSV retains its existing two/three-column
+format; model cutoff choices belong in the separate override file.

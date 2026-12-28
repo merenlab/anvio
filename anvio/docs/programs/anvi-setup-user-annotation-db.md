@@ -13,7 +13,7 @@ The program reads a %(user-annotation-sources-txt)s that maps a unique name to a
 
 * **HMM profiles** — parses every model, extracts per-model cutoff annotations (TC, GA, NC),
   creates a standard anvi'o HMM source directory (genes.hmm.gz, genes.txt, kind.txt,
-  noise_cutoff_terms.txt, reference.txt, target.txt). Models are grouped by their best available
+  noise_cutoff_terms.txt, reference.txt, target.txt). Models are grouped by their selected
   cutoff so each group is searched with the selected flag at run time. Missing `ACC` lines are
   detected at setup time: a single warning lists all affected models and the model name is used as
   the accession so downstream steps are never blocked. Clean accessions are written into both
@@ -95,43 +95,67 @@ appear in the gene_functions table after running %(anvi-run-user-annotation)s.
 
 ## Noise cutoff strategy for HMM profiles
 
-For each model in an HMM source the program selects the first available annotation in the
-priority order **TC > GA > NC > E-value fallback**. This choice is made independently for
-each model before models are grouped for searching:
+New HMM sources use **GA by default**. Use `--hmm-cutoff` to select a policy:
 
-| Per-model annotation | Cutoff used |
-|----------------------|-------------|
-| `TC` (trusted cutoffs) present | `--cut_tc` |
-| No TC; `GA` (gathering thresholds) present | `--cut_ga` |
-| No TC or GA; `NC` (noise cutoffs) present | `--cut_nc` |
-| None of the above | `-E` with the shared anvi'o `--min-e-value` default, or the value supplied during setup |
+| Policy | Behaviour |
+|--------|-----------|
+| `ga` (default) | Use each model's embedded GA sequence and domain thresholds. |
+| `tc` | Use each model's embedded TC thresholds. |
+| `nc` | Use each model's embedded NC thresholds. |
+| `evalue` | Use `--min-e-value` for every model. |
+| `auto` | Independently choose GA, then TC, then NC, then the E-value fallback for each model. |
 
-If all models share the same cutoff type the whole database is searched in one pass. If models
-have **mixed cutoff types**, %(anvi-run-user-annotation)s splits the search into groups and runs
-each group with its selected cutoff flag, then merges all hits under a single source name. This
-happens automatically — no manual intervention needed.
+An explicit `ga`, `tc`, or `nc` policy requires that threshold in every affected model.
+A missing requested threshold is a setup error: the affected source is skipped and is not
+registered. Select `auto`, `evalue`, or supply a model override to handle those models explicitly.
+There is no silent fallback from a requested GA policy. The `auto` order is a wrapper policy;
+use database authors' recommendations to choose thresholds for your sources.
 
-For example, if one model has both TC and GA and another has only GA, the first uses TC
-and the second uses GA. The presence of GA in every model does not make the entire database
-use GA. Likewise, a model with GA and NC uses GA even when all other models have NC.
-"Best" refers to this annotation priority, not to comparing the numeric scores across cutoff types.
+For example, prepare an HMM collection with different available annotations:
 
-The `cutoff_groups` entry in `manifest.json` records the selected flag for every model using
-its exact HMM `NAME`. See %(user-annotation-db)s for an example and commands to inspect the
-assignment and the numerical thresholds in the copied profiles. `genes.txt` maps model names
-to accessions; it does not record their cutoff groups.
+{{ codestart }}
+anvi-setup-user-annotation-db --input-tsv %(user-annotation-sources-txt)s \
+                               --annotation-db-dir %(user-annotation-db)s \
+                               --hmm-cutoff auto
+{{ codestop }}
 
-If all models lack cutoff annotations a warning is emitted and the E-value fallback is used.
+Use `--hmm-cutoff-overrides` with a %(user-annotation-hmm-cutoff-overrides-txt)s to override
+specific models. The TAB-delimited file has three required columns:
 
-Use `--min-e-value` (`-e`) during setup to choose the fallback for models without TC/GA/NC.
-The value is stored in the prepared HMM source. During annotation, an explicit `--min-e-value`
-overrides the fallback for that run; embedded TC/GA/NC cutoffs remain unchanged. The runner
-also accepts a database-scoped trusted-cutoff TSV through `--cut-tc` (see %(anvi-run-user-annotation)s).
-These runtime overrides do not rewrite the prepared manifest.
-The runner automatically writes a %(user-annotation-hmm-cutoffs-txt)s with the effective
-per-model thresholds. Use `--report-path` during annotation to change the report destination. Without an override,
-the prepared HMM threshold is preserved. Default values come from anvi'o's shared
-argument definition rather than module-specific constants.
+|**`database`**|**`model`**|**`cutoff`**|
+|:--|:--|:--|
+|MyHMMs|ModelA|tc|
+|MyHMMs|ModelC|evalue|
+
+Model names match the exact HMM `NAME`. These policies take precedence over `--hmm-cutoff`;
+for example, `ModelA` uses TC even when GA is the source default. All five policies are allowed.
+Unknown databases, unknown models, duplicate overrides and invalid policy names are errors.
+The database must be listed in this invocation's source TSV. Overrides apply only to HMM entries.
+
+{{ codestart }}
+anvi-setup-user-annotation-db --input-tsv %(user-annotation-sources-txt)s \
+                               --annotation-db-dir %(user-annotation-db)s \
+                               --hmm-cutoff ga \
+                               --hmm-cutoff-overrides %(user-annotation-hmm-cutoff-overrides-txt)s
+{{ codestop }}
+
+Setup stores `cutoff_policy`, `model_cutoff_overrides`, and the effective `cutoff_groups` in
+`manifest.json`. Uniform sources store their selected flag in `noise_cutoff_terms.txt`.
+Mixed sources store the E-value fallback in that file to remain valid anvi'o HMM sources;
+the user-annotation runner searches the actual per-model groups from the manifest and combines
+their hits under one source name. No other anvi'o program's cutoff handling is changed.
+
+`--min-e-value` (`-e`) supplies the E-value policy and fallback threshold. During annotation,
+an explicit `--min-e-value` overrides only E-value searches. The runner's `--cut-tc` TSV supplies
+numeric TC scores for named models and takes precedence over their prepared policies.
+The automatic %(user-annotation-hmm-cutoffs-txt)s records the effective flags and scores,
+including runtime overrides and models without hits. `--report-path` chooses its destination.
+
+Existing prepared entries retain their saved groups, including legacy TC-first assignments.
+Changing the setup default does not reinterpret or rewrite them. Remove and rebuild a prepared
+entry to change its policy; use `--force-overwrite` during annotation to replace existing
+annotations after the new search succeeds. To use different source-wide policies, prepare
+separate source TSVs in successive setup invocations, or use explicit model overrides.
 
 ## FASTA ID normalization
 
@@ -283,11 +307,12 @@ anvi-setup-user-annotation-db --remove MyOldHMMs
 Both commands use the default annotation directory unless `--annotation-db-dir` points elsewhere.
 Removing or resetting prepared databases does not remove annotations already stored in a %(contigs-db)s.
 
-`--fasta-program` cannot be combined with `--list` or `--remove`.
+`--fasta-program`, `--hmm-cutoff`, and `--hmm-cutoff-overrides` cannot be combined with
+`--list` or `--remove`.
 `--list` and `--remove` are mutually exclusive. Empty removal names and nonpositive thread
 counts are rejected. Removal refuses paths outside the annotation directory, including
 paths reached through symlinks. `--reset` refuses to proceed if it would delete the input TSV,
-an input profile, or a companion FASTA; move those inputs outside the output directory first.
+an input profile, a companion FASTA, or the HMM cutoff override TSV; move those inputs outside the output directory first.
 
 ## Output directory structure
 

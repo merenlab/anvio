@@ -2,6 +2,8 @@ A TAB-delimited report produced by %(anvi-run-user-annotation)s that records the
 cutoffs for custom HMM annotation. `hmm-cutoffs.tsv` is generated automatically whenever
 HMM databases are selected. A %(user-annotation-db)s manifest describes the
 prepared grouping, while this report also accounts for `--cut-tc` and `--min-e-value` overrides.
+New setup defaults to GA, with optional source and model policies; legacy prepared groups are
+retained. See %(user-annotation-hmm-cutoff-overrides-txt)s for setup-time model choices.
 
 ## Format
 

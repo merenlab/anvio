@@ -15,8 +15,8 @@ in %(user-annotation-hmm-cutoffs-txt)s. With `--fasta-program blastp`, the runne
 | `e_value_origin` | `runtime` for an explicit `--min-e-value`, otherwise `shared_default`. |
 | `min_pident` | Requested minimum percent identity; blank when no additional identity filter was requested. |
 | `qcov` | Requested minimum query coverage percentage; blank when no additional coverage filter was requested. |
-| `max_target_seqs` | Maximum targets per query; `0` requests all targets. |
-| `max_hsps` | Requested maximum HSPs per target/query pair; `0` requests all alternative HSPs. Blank uses DIAMOND's built-in default. |
+| `max_target_seqs` | Maximum candidate targets per query; `0` requests all targets. Import retains one best eligible hit. |
+| `max_hsps` | Requested maximum candidate HSPs per target/query pair; `0` requests all alternative HSPs. Blank uses DIAMOND's built-in default. |
 | `sensitivity` | Explicitly requested sensitivity mode; blank uses DIAMOND's built-in default. |
 | `status` | `completed`, `failed`, or `skipped_existing`. |
 
@@ -24,6 +24,11 @@ Identity and coverage values are percentages between 0 and 100. Blank optional f
 that the wrapper did not request an additional filter or override; they do not claim a
 specific built-in default for the installed DIAMOND version. Keep the invocation and tool
 version alongside the reports when documenting your Methods.
+
+The target and HSP values describe the search, not the number of annotations imported.
+For both FASTA engines, the native BLAST output helper retains one eligible hit per query
+and source: the lowest E-value, with the last eligible alignment winning an equal-E-value tie.
+Previously stored sources are unchanged until explicitly reannotated.
 
 ## Source status
 

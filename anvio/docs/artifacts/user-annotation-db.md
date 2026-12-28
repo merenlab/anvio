@@ -38,6 +38,8 @@ protein FASTA files.
     "hmm_dir": "hmm/MyHMMs",
     "num_models": 3,
     "noise_cutoff_terms": "-E 1e-15",
+    "cutoff_policy": "ga",
+    "model_cutoff_overrides": {"ModelA": "tc", "ModelC": "evalue"},
     "cutoff_groups": {
       "--cut_tc": ["ModelA"],
       "--cut_ga": ["ModelB"],
@@ -106,7 +108,7 @@ is an error. DIAMOND continues to use its existing header mapping and native `.d
 
 The runner chooses `diamond` by default or `blastp` with `--fasta-program`. It verifies that
 the selected sources and companions have that engine's index before searching; it never
-creates indices at run time. Both engines can populate distinct sources in the same
+creates indices at run time. Both engines import one best eligible hit per gene/source and can populate distinct sources in the same
 %(contigs-db)s. Removing an entry deletes all its prepared indices and mappings, including
 companions, and leaves contigs annotations unchanged.
 
@@ -116,16 +118,20 @@ it is distinct from the original input TSV's companion file path.
 
 ## Inspecting model cutoffs
 
-For each HMM entry, `cutoff_groups` maps a search flag to the exact HMM `NAME` values assigned
-to it. Setup chooses independently for every model: TC first, then GA, then NC, then an
-E-value fallback if none is present. A common GA or NC annotation across the database does
-not override a higher-priority cutoff in an individual model. The numerical scores for TC,
-GA, and NC are taken from the corresponding lines in the copied HMM profiles.
+For each HMM entry, `cutoff_groups` maps a search flag to exact HMM `NAME` values.
+New sources default to GA. Setup's `--hmm-cutoff` chooses `ga`, `tc`, `nc`, `evalue`, or
+`auto`; the current `auto` order is GA, TC, NC, then the E-value fallback. Explicit embedded
+policies require the requested threshold in every affected model. Model policies from
+%(user-annotation-hmm-cutoff-overrides-txt)s take precedence.
 
-In the example above, `ModelA` is searched with its TC scores, `ModelB` with its GA scores,
-and `ModelC` with the illustrative fallback `-E 1e-15`. That fallback is selected during
-setup with `--min-e-value`, whose default comes from anvi'o's shared argument definition.
-Models are searched in groups but all results share the source `MyHMMs_HMM`.
+The example selects GA globally, TC for `ModelA`, and the E-value threshold for `ModelC`.
+`cutoff_policy` and `model_cutoff_overrides` describe these setup choices; `cutoff_groups`
+contains the resulting execution plan. The numerical scores remain in the copied profiles.
+The fallback is selected with setup's `--min-e-value`, using anvi'o's shared default when omitted.
+
+Legacy manifests may lack the policy fields. Their saved groups remain authoritative and are
+not reinterpreted with GA as the new default. Remove and rebuild an entry to change its plan.
+All HMM groups still produce the single `MyHMMs_HMM` functional source.
 
 To inspect the assignment for every model:
 

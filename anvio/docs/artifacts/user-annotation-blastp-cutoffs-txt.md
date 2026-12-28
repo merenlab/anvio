@@ -15,14 +15,19 @@ DIAMOND invocations use %(user-annotation-diamond-cutoffs-txt)s instead.
 | `e_value_origin` | `runtime` for an explicit `--min-e-value`, otherwise `shared_default`. |
 | `min_pident` | Requested identity percentage; blank if no additional filter was requested. |
 | `qcov` | Requested per-HSP query coverage percentage; blank if no additional filter was requested. |
-| `max_target_seqs` | Requested maximum targets per query; `0` is translated to the reference sequence count. |
-| `max_hsps` | Requested maximum HSPs per target/query pair; `0` and a blank field both use BLASTP's unlimited native setting. |
+| `max_target_seqs` | Requested maximum candidate targets per query; `0` is translated to the reference sequence count. Import retains one best eligible hit. |
+| `max_hsps` | Requested maximum candidate HSPs per target/query pair; `0` and a blank field both use BLASTP's unlimited native setting. |
 | `status` | `completed`, `failed`, or `skipped_existing`. |
 
 Identity filtering uses exact identical-residue counts from BLASTP output and is applied before
-import, after BLASTP's target and HSP limits. Coverage uses native `-qcov_hsp_perc`. Blank
+best-hit selection, after BLASTP's target and HSP limits. Coverage uses native `-qcov_hsp_perc`. Blank
 optional fields indicate that no override was requested. Preserve the command and installed
 BLAST version alongside the report for your Methods.
+
+The target and HSP values describe the search, not the number of annotations imported.
+For both FASTA engines, the native BLAST output helper retains one eligible hit per query
+and source: the lowest E-value, with the last eligible alignment winning an equal-E-value tie.
+Previously stored sources are unchanged until explicitly reannotated.
 
 ## Source status
 

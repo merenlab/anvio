@@ -69,8 +69,12 @@ method; no `[HMM]` or `[DMND]` prefix is added to the function description.
 `--qcov` filters hits by query coverage using the selected engine's coverage option.
 
 Malformed search rows, non-finite scores, invalid identifiers, and invalid alignment lengths
-raise a configuration error before results are stored. Blank lines are ignored. Every reported alignment passing the requested identity filter is imported without an additional
-best-hit filter, including multiple targets per query and multiple HSPs when requested.
+raise a configuration error before results are stored. Blank lines are ignored. For both FASTA engines, the standard anvi'o BLAST tabular helper selects **one best eligible
+alignment per query gene and annotation source**. The lowest E-value wins; when E-values
+are equal, the last reported eligible alignment wins, matching the existing helper.
+Identity filtering is applied before selection, so an excluded top-scoring alignment does
+not hide another eligible candidate. Multiple targets or HSPs may be searched, but only one
+annotation is stored per gene/source. HMM sources can still assign multiple model annotations.
 
 Accession cleanup for HMM sources happens at setup time in the copied profile, before HMMER
 runs. Both prepared metadata and HMM headers carry the same accession. There is no SQL or
@@ -80,28 +84,28 @@ fragment or remove its version. Previously stored annotations require `--force-o
 
 ## HMM cutoff groups
 
-Per-model cutoff annotations (TC, GA, NC) embedded in HMM profiles are used **automatically** —
-no flag is required. Setup selects the first available cutoff for each model in the priority
-order **TC > GA > NC > E-value fallback**. For example, a model with TC and GA uses TC even
-when all other models have GA; a model with GA and NC uses GA even when all others have NC.
-The program groups models only after making these independent choices. "Best" means this
-priority, not the largest or smallest numeric threshold across types.
+Annotation uses the cutoff choices saved by %(anvi-setup-user-annotation-db)s. Newly prepared
+sources default to GA; setup accepts `--hmm-cutoff ga|tc|nc|evalue|auto` and model-specific
+policies through %(user-annotation-hmm-cutoff-overrides-txt)s. In `auto`, the current priority
+is **GA > TC > NC > E-value fallback**. Named model overrides take precedence over the
+source-wide setup policy.
 
-When all selected cutoff types are the same, a single search is run. When types are mixed,
-the program searches each group with its selected flag, then merges all hits under the
-single `{name}_HMM` source. Every model belongs to one cutoff group.
+These are setup options, not annotation options. Existing sources retain their saved groups,
+including legacy TC-first plans. The runner does not recalculate groups using a new default.
+Rebuild an entry to change its prepared policy.
 
-To find the group assigned to a model, inspect its exact `NAME` in the database's
-`cutoff_groups` mapping in `manifest.json`. The %(user-annotation-db)s page shows an example
-and inspection commands. Numerical TC/GA/NC scores remain in the copied `genes.hmm.gz`.
-The global `noise_cutoff_terms.txt` file alone does not describe mixed groups.
+A uniform source is searched once. Mixed sources are searched in cutoff groups and their
+hits are combined under the single `{name}_HMM` source. The manifest's `cutoff_groups` maps
+each flag to the exact HMM `NAME` values searched with it. `cutoff_policy` and
+`model_cutoff_overrides` record how a newly prepared plan was selected. Numerical embedded
+scores remain in `genes.hmm.gz`; `noise_cutoff_terms.txt` alone does not describe mixed groups.
 
-During a run, an explicit `--min-e-value` changes only E-value fallback groups. Models named
-in `--cut-tc` are searched with the supplied TC scores; all other models retain their prepared
-groups. The terminal reports the searched groups and the names with custom TC overrides.
-Runtime overrides do not rewrite the manifest. Each invocation automatically writes a
-%(user-annotation-hmm-cutoffs-txt)s for selected HMM databases, recording the effective
-per-model flags, numerical thresholds, provenance, and source status, including models without hits.
+An explicit runtime `--min-e-value` changes only E-value groups. Models named in `--cut-tc`
+use the supplied numerical TC thresholds, taking precedence over their saved policies.
+Other models retain their prepared groups. Runtime overrides do not rewrite the prepared
+source files or manifest. The terminal reports searched groups, and the automatic
+%(user-annotation-hmm-cutoffs-txt)s records their effective flags, scores, provenance and
+status, including models without hits.
 
 ## Automatic cutoff reports
 
@@ -262,10 +266,10 @@ anvi-run-user-annotation --contigs-db %(contigs-db)s \
 |------|---------|-------------|
 | `--fasta-program` | `diamond` | Select `diamond` or NCBI `blastp` for standalone FASTA sources and enabled companions. The corresponding index must already be prepared. |
 | `--min-e-value` / `-e` | Shared anvi'o default for FASTA; prepared fallback for HMM | E-value cutoff for FASTA and HMM fallback searches; embedded TC/GA/NC remain unchanged. |
-| `--max-target-seqs` | `1` | Maximum target sequences per query; `0` reports all targets. Every alignment passing the requested filters is stored. |
+| `--max-target-seqs` | `1` | Maximum candidate target sequences per query; `0` searches all targets. Only the best eligible hit per query/source is stored. |
 | `--min-pident` | none | Minimum percent identity (0–100). Hits below this threshold are discarded. |
 | `--qcov` | none | Minimum query coverage (0–100%%). Hits where the aligned region covers less than this fraction of the query sequence are discarded. |
-| `--max-hsps` | Selected engine's default | Maximum HSPs per target/query pair; `0` reports all alternative HSPs. |
+| `--max-hsps` | Selected engine's default | Maximum candidate HSPs per target/query pair; `0` requests all HSPs. Only one eligible hit per query/source is imported. |
 | `--diamond-sensitivity` | DIAMOND default | DIAMOND only. Sensitivity mode: `fast`, `mid-sensitive`, `sensitive`, `very-sensitive`, `ultra-sensitive`. |
 
 An explicit `--min-e-value` applies to FASTA searches and to HMM models using an E-value
@@ -301,8 +305,9 @@ requests no HSP limit; BLASTP has no HSP limit by default. DIAMOND's existing de
 `--qcov` uses BLASTP's per-HSP `-qcov_hsp_perc` filter. BLASTP has no native percent-identity
 option for protein searches, so `--min-pident` filters its output before import, using the
 exact identical-residue count divided by alignment length. BLASTP applies its target/HSP
-limits first; an identity filter can therefore leave fewer targets than requested, without
-refilling from lower-ranked alignments. DIAMOND continues to use its native identity filter.
+limits before emitting candidates. The wrapper filters these candidates by identity and then
+uses the standard helper to select the lowest E-value. Candidates excluded by BLASTP's own
+limits cannot be recovered during this selection. DIAMOND continues to use its native identity filter.
 
 The engines have different search algorithms, statistical estimates, tie handling, and native
 defaults. Their results are not promised to be identical. Accessions and descriptions follow
@@ -343,8 +348,9 @@ anvi-export-functions --contigs-db %(contigs-db)s --annotation-sources MyHMMs_HM
   sources have a subfolder per cutoff group. Successful runs remove the workspace unless
   `--debug` is requested. Failed runs retain it and print one root path. The persistent
   cutoff reports are preserved independently of workspace cleanup.
-* `--max-target-seqs` defaults to 1. Increasing it preserves all reported targets; increasing
-  `--max-hsps` also preserves alternative alignments for the same target. Some anvi'o views
-  display only the best annotation even when multiple rows are stored.
+* `--max-target-seqs` defaults to 1. Increasing it or `--max-hsps` changes the search candidates,
+  while import retains only one best eligible alignment per gene and FASTA source. This
+  replaces the earlier user-annotation behaviour that imported every reported alignment.
+  Already stored annotations are unchanged until the source is rerun with `--force-overwrite`.
 * Use `--min-e-value` instead of the former `--evalue`. The old option and colon cutoff
   syntax are no longer accepted. Legacy manifest entries with type `diamond` and the former `companion_diamond` key remain readable.
