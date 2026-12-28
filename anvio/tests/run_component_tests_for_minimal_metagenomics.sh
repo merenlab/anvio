@@ -27,11 +27,16 @@ printf 'name\tpath\nMiniHMM\t%s\nMiniFASTA\t%s\n' \
        > "$output_dir/USER-ANNOTATION-TEST/sources.tsv"
 anvi-setup-user-annotation-db --input-tsv "$output_dir/USER-ANNOTATION-TEST/sources.tsv" \
                              --annotation-db-dir "$output_dir/USER-ANNOTATION-TEST/data" \
-                             $thread_controller
+                             --fasta-program both $thread_controller
 
 INFO "Running custom HMM and FASTA annotations"
 anvi-run-user-annotation -c "$output_dir/CONTIGS.db" \
                          --annotation-db-dir "$output_dir/USER-ANNOTATION-TEST/data" \
+                         $thread_controller
+INFO "Running the alternative BLASTP annotation engine"
+anvi-run-user-annotation -c "$output_dir/CONTIGS.db" \
+                         --annotation-db-dir "$output_dir/USER-ANNOTATION-TEST/data" \
+                         --database MiniFASTA --fasta-program blastp \
                          $thread_controller
 python - "$output_dir/CONTIGS.db" <<'PY'
 import sys
@@ -43,14 +48,15 @@ import anvio.utils as utils
 
 database = ContigsDatabase(sys.argv[1])
 try:
-    assert {'MiniHMM_HMM', 'MiniFASTA_DIAMOND'} <= set(database.meta['gene_function_sources'])
+    assert {'MiniHMM_HMM', 'MiniFASTA_DIAMOND', 'MiniFASTA_BLASTP'} <= set(database.meta['gene_function_sources'])
     functions = database.db.get_table_as_dict(t.gene_function_calls_table_name)
-    assert {'MiniHMM_HMM', 'MiniFASTA_DIAMOND'} <= {hit['source'] for hit in functions.values()}
+    assert {'MiniHMM_HMM', 'MiniFASTA_DIAMOND', 'MiniFASTA_BLASTP'} <= {hit['source'] for hit in functions.values()}
     assert database.db.get_row_counts_from_table(t.hmm_hits_table_name) == 0
     reports = list(Path(f'{sys.argv[1]}.cutoffs').glob('run_*'))
-    assert len(reports) == 1, reports
-    for engine, source in (('hmm', 'MiniHMM_HMM'), ('diamond', 'MiniFASTA_DIAMOND')):
-        rows = list(utils.get_TAB_delimited_file_as_dictionary(str(reports[0] / f'{engine}-cutoffs.tsv'), indexing_field=-1).values())
+    assert len(reports) == 2, reports
+    for engine, source in (('hmm', 'MiniHMM_HMM'), ('diamond', 'MiniFASTA_DIAMOND'), ('blastp', 'MiniFASTA_BLASTP')):
+        report = next(Path(f'{sys.argv[1]}.cutoffs').glob(f'run_*/{engine}-cutoffs.tsv'))
+        rows = list(utils.get_TAB_delimited_file_as_dictionary(str(report), indexing_field=-1).values())
         assert rows and all(row['source'] == source and row['status'] == 'completed' for row in rows), rows
 finally:
     database.disconnect()

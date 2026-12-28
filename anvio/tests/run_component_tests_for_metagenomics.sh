@@ -322,7 +322,7 @@ import anvio.utils as utils
 
 root = Path(sys.argv[1])
 manifest = json.loads((root / 'data/manifest.json').read_text())
-assert manifest['Multi']['type'] == manifest['Models']['companion_diamond']['type'] == 'fasta'
+assert manifest['Multi']['type'] == manifest['Models']['companion_fasta']['type'] == 'fasta'
 assert manifest['Models']['cutoff_groups'] == {'--cut_tc': ['ModelTC.hmm'], '--cut_ga': ['ModelGA.hmm'], '--cut_nc': ['ModelNC.hmm'], '-E 1e-08': ['ModelFallback.hmm']}
 hmm = root / 'data' / manifest['Models']['hmm_dir']
 metadata = utils.get_TAB_delimited_file_as_dictionary(str(hmm / 'genes.txt'))
@@ -590,11 +590,12 @@ from pathlib import Path
 
 manifest = json.loads(Path(sys.argv[1]).read_text())
 manifest['Multi']['type'] = 'diamond'
-for entry in list(manifest.values()) + [manifest['Models']['companion_diamond']]:
+for entry in list(manifest.values()) + [manifest['Models']['companion_fasta']]:
     entry.pop('path_format', None)
     for key in ('hmm_dir', 'dmnd_path', 'dmnd_base', 'id_mapping_path'):
         if key in entry:
             entry[key] = str(Path(sys.argv[3]) / entry[key])
+manifest['Models']['companion_diamond'] = manifest['Models'].pop('companion_fasta')
 Path(sys.argv[2]).write_text(json.dumps(manifest))
 UA_LEGACY
     anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --force-overwrite $thread_controller
@@ -876,6 +877,252 @@ assert {path.name: path.read_bytes() for path in previous_run_dir.iterdir()} == 
 assert all(row['status'] == 'skipped_existing' for rows in runner.cutoff_report_rows.values() for row in rows.values())
 UA_WORKSPACE
 done
+
+INFO "Preparing both FASTA engines and testing portable BLASTP databases"
+cat "$ua_dir/sources.tsv" > "$ua_dir/blast-sources.tsv"
+printf 'Multi\t%s/multi.faa\nDomains\t%s/domains.faa\n' "$ua_dir" "$ua_dir" >> "$ua_dir/blast-sources.tsv"
+anvi-setup-user-annotation-db --input-tsv "$ua_dir/blast-sources.tsv" --annotation-db-dir "$ua_dir/both-prepared" --fasta-program both $thread_controller
+mv "$ua_dir/both-prepared" "$ua_dir/both-moved"
+cp "$ua_dir/BASE.db" "$ua_dir/BLAST.db"
+anvi-run-user-annotation -c "$ua_dir/BLAST.db" --annotation-db-dir "$ua_dir/both-moved" --fasta-program blastp \
+                         --max-target-seqs 0 --min-pident 99 --qcov 90 --max-hsps 0 $thread_controller
+# Default DIAMOND annotations coexist with BLASTP annotations under a separate source name.
+anvi-run-user-annotation -c "$ua_dir/BLAST.db" --annotation-db-dir "$ua_dir/both-moved" --database Multi $thread_controller
+python - "$ua_dir" <<'UA_BLAST_IDENTIFIERS'
+import json
+import sys
+from pathlib import Path
+
+import anvio.dbops as dbops
+import anvio.tables as t
+import anvio.terminal as terminal
+import anvio.utils as utils
+
+root = Path(sys.argv[1])
+manifest = json.loads((root / 'both-moved/manifest.json').read_text())
+assert manifest['Models']['companion_fasta']['blast_db_files']
+for entry in list(manifest.values()) + [manifest['Models']['companion_fasta']]:
+    if entry['type'] == 'fasta':
+        assert entry['dmnd_path'] and entry['blast_db_prefix'], entry
+        assert all(not Path(path).is_absolute() for path in entry['blast_db_files']), entry
+        assert all((root / 'both-moved' / path).is_file() for path in entry['blast_db_files']), entry
+database = dbops.ContigsDatabase(str(root / 'BLAST.db'), run=terminal.Run(verbose=False))
+try:
+    hits = list(database.db.get_table_as_dict(t.gene_function_calls_table_name).values())
+    for name, metadata in utils.get_TAB_delimited_file_as_dictionary(str(root / 'identifiers.tsv')).items():
+        rows = [row for row in hits if row['source'] == f'{name}_BLASTP']
+        assert len(rows) == 1 and rows[0]['accession'] == metadata['accession'], rows
+        assert rows[0]['function'] == f'Description of {name}', rows
+    assert len([row for row in hits if row['source'] == 'Multi_BLASTP']) == 7, hits
+    assert len([row for row in hits if row['source'] == 'Multi_DIAMOND']) == 1, hits
+    assert {'Models_HMM', 'Models_BLASTP'} <= set(database.meta['gene_function_sources'])
+    assert database.db.get_row_counts_from_table(t.hmm_hits_table_name) == 0
+finally:
+    database.disconnect()
+reports = list((root / 'BLAST.db.cutoffs').glob('run_*/blastp-cutoffs.tsv'))
+assert len(reports) == 1, reports
+rows = list(utils.get_TAB_delimited_file_as_dictionary(str(reports[0]), indexing_field=-1).values())
+assert len(rows) == 12 and all(row['status'] == 'completed' and row['program'] == 'blastp' for row in rows), rows
+assert all(row['max_target_seqs'] == row['max_hsps'] == '0' and float(row['min_pident']) == 99 and float(row['qcov']) == 90 for row in rows)
+assert not (reports[0].parent / 'diamond-cutoffs.tsv').exists()
+assert (reports[0].parent / 'hmm-cutoffs.tsv').is_file()
+UA_BLAST_IDENTIFIERS
+
+INFO "Checking BLASTP target and HSP limits, identity and query coverage"
+for targets in 1 6 0; do
+    anvi-run-user-annotation -c "$ua_dir/BLAST.db" --annotation-db-dir "$ua_dir/both-moved" --database Multi --fasta-program blastp \
+                             --max-target-seqs "$targets" --force-overwrite $thread_controller
+    anvi-export-functions -c "$ua_dir/BLAST.db" -o "$ua_dir/blast-targets-${targets}.tsv"
+    expected="$targets"
+    if [ "$targets" -eq 0 ]; then expected=7; fi
+    [ "$(grep -c Multi_BLASTP "$ua_dir/blast-targets-${targets}.tsv")" -eq "$expected" ]
+done
+cp "$ua_dir/DOMAINS.db" "$ua_dir/BLAST-DOMAINS.db"
+for hsps in 1 0; do
+    anvi-run-user-annotation -c "$ua_dir/BLAST-DOMAINS.db" --annotation-db-dir "$ua_dir/both-moved" --database Domains \
+                             --fasta-program blastp --max-hsps "$hsps" --force-overwrite $thread_controller
+    anvi-export-functions -c "$ua_dir/BLAST-DOMAINS.db" -o "$ua_dir/blast-hsps-${hsps}.tsv"
+done
+[ "$(grep -c Domains_BLASTP "$ua_dir/blast-hsps-1.tsv")" -eq 1 ]
+[ "$(grep -c Domains_BLASTP "$ua_dir/blast-hsps-0.tsv")" -eq 2 ]
+anvi-run-user-annotation -c "$ua_dir/BLAST-DOMAINS.db" --annotation-db-dir "$ua_dir/both-moved" --database Domains \
+                         --fasta-program blastp --qcov 90 --force-overwrite $thread_controller
+python - "$ua_dir/BLAST-DOMAINS.db" <<'UA_BLAST_NO_HITS'
+import sys
+
+import anvio.dbops as dbops
+import anvio.tables as t
+
+database = dbops.ContigsDatabase(sys.argv[1])
+try:
+    assert 'Domains_BLASTP' in database.meta['gene_function_sources']
+    hits = database.db.get_table_as_dict(t.gene_function_calls_table_name)
+    assert not any(hit['source'] == 'Domains_BLASTP' for hit in hits.values()), hits
+finally:
+    database.disconnect()
+UA_BLAST_NO_HITS
+
+INFO "Rejecting unavailable FASTA engines and meaningless flags before annotation"
+ua_before=$(ua_snapshot "$ua_dir/BLAST.db")
+EXPECT_FAIL "BLASTP with a DIAMOND-only index" anvi-run-user-annotation -c "$ua_dir/BLAST.db" --annotation-db-dir "$ua_dir/moved" --database SwissProt --fasta-program blastp --force-overwrite
+EXPECT_FAIL "DIAMOND sensitivity with BLASTP" anvi-run-user-annotation -c "$ua_dir/BLAST.db" --annotation-db-dir "$ua_dir/both-moved" --fasta-program blastp --diamond-sensitivity sensitive
+EXPECT_FAIL "FASTA engine with an HMM-only selection" anvi-run-user-annotation -c "$ua_dir/BLAST.db" --annotation-db-dir "$ua_dir/both-moved" --database Models --skip-companion --fasta-program blastp
+EXPECT_FAIL "both engines at annotation time" anvi-run-user-annotation -c "$ua_dir/BLAST.db" --annotation-db-dir "$ua_dir/both-moved" --fasta-program both
+EXPECT_FAIL "FASTA setup option during listing" anvi-setup-user-annotation-db --annotation-db-dir "$ua_dir/both-moved" --list --fasta-program both
+EXPECT_FAIL "FASTA engine for HMM-only setup" anvi-setup-user-annotation-db --input-tsv "$ua_dir/precedence.tsv" --annotation-db-dir "$ua_dir/unneeded-blast" --fasta-program blastp
+[ ! -e "$ua_dir/unneeded-blast" ]
+[ "$ua_before" = "$(ua_snapshot "$ua_dir/BLAST.db")" ]
+
+INFO "Preserving BLASTP annotations after index, mapping, search and output failures"
+mv "$ua_dir/both-moved/blast/Multi/database.pin" "$ua_dir/Multi.pin"
+EXPECT_FAIL "a missing BLAST index during overwrite" anvi-run-user-annotation -c "$ua_dir/BLAST.db" --annotation-db-dir "$ua_dir/both-moved" --database Multi --fasta-program blastp --force-overwrite
+mv "$ua_dir/Multi.pin" "$ua_dir/both-moved/blast/Multi/database.pin"
+cp "$ua_dir/both-moved/blast/Multi/id_mapping.json" "$ua_dir/blast-mapping.json"
+for mapping in missing corrupt empty; do
+    case "$mapping" in
+        missing) rm "$ua_dir/both-moved/blast/Multi/id_mapping.json" ;;
+        corrupt) printf 'not JSON\n' > "$ua_dir/both-moved/blast/Multi/id_mapping.json" ;;
+        empty) printf '{}\n' > "$ua_dir/both-moved/blast/Multi/id_mapping.json" ;;
+    esac
+    EXPECT_FAIL "invalid BLASTP ID mapping" anvi-run-user-annotation -c "$ua_dir/BLAST.db" --annotation-db-dir "$ua_dir/both-moved" --database Multi --fasta-program blastp --force-overwrite
+    cp "$ua_dir/blast-mapping.json" "$ua_dir/both-moved/blast/Multi/id_mapping.json"
+done
+mkdir -p "$ua_dir/blast-fixture"
+cat > "$ua_dir/blast-fixture/blastp" <<'UA_BLAST_FIXTURE'
+#!/bin/bash
+if [ "$UA_BLAST_FAILURE" = yes ]; then echo "Intentional BLASTP failure" >&2; exit 9; fi
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = -out ]; then output="$2"; shift; fi
+    shift
+done
+cp "$UA_BLAST_OUTPUT" "$output"
+UA_BLAST_FIXTURE
+chmod +x "$ua_dir/blast-fixture/blastp"
+EXPECT_FAIL "a failed BLASTP search" env PATH="$ua_dir/blast-fixture:$PATH" UA_BLAST_FAILURE=yes \
+    anvi-run-user-annotation -c "$ua_dir/BLAST.db" --annotation-db-dir "$ua_dir/both-moved" --database Multi --fasta-program blastp --force-overwrite \
+    --report-path "$ua_dir/blast-failure-reports" > "$ua_dir/blast-failure.log" 2>&1
+for row in malformed unknown invalid; do
+    case "$row" in
+        malformed) printf 'invalid output\n' > "$ua_dir/blast-output.tsv" ;;
+        unknown) printf '1\tunknown\t100\t60\t0\t0\t1\t60\t1\t60\t1e-20\t100\t60\t60\n' > "$ua_dir/blast-output.tsv" ;;
+        invalid) printf '1\tanvioua_00000000\t100\t60\t0\t0\t1\t60\t1\t60\t1e-20\t100\t60\t61\n' > "$ua_dir/blast-output.tsv" ;;
+    esac
+    EXPECT_FAIL "malformed or unmapped BLASTP output" env PATH="$ua_dir/blast-fixture:$PATH" UA_BLAST_OUTPUT="$ua_dir/blast-output.tsv" \
+        anvi-run-user-annotation -c "$ua_dir/BLAST.db" --annotation-db-dir "$ua_dir/both-moved" --database Multi --fasta-program blastp --force-overwrite
+done
+[ "$ua_before" = "$(ua_snapshot "$ua_dir/BLAST.db")" ]
+# Identity is tested using exact counts rather than rounded percent-identity output.
+printf '1\tanvioua_00000000\t98.333\t60\t1\t0\t1\t60\t1\t60\t1e-20\t100\t60\t59\n' > "$ua_dir/blast-output.tsv"
+cp "$ua_dir/BASE.db" "$ua_dir/BLAST-IDENTITY.db"
+for identity in 98 99; do
+    env PATH="$ua_dir/blast-fixture:$PATH" UA_BLAST_OUTPUT="$ua_dir/blast-output.tsv" \
+        anvi-run-user-annotation -c "$ua_dir/BLAST-IDENTITY.db" --annotation-db-dir "$ua_dir/both-moved" --database Multi \
+        --fasta-program blastp --min-pident "$identity" --force-overwrite $thread_controller
+    anvi-export-functions -c "$ua_dir/BLAST-IDENTITY.db" -o "$ua_dir/blast-identity-${identity}.tsv"
+done
+[ "$(grep -c Multi_BLASTP "$ua_dir/blast-identity-98.tsv")" -eq 1 ]
+[ "$(grep -c Multi_BLASTP "$ua_dir/blast-identity-99.tsv")" -eq 0 ]
+
+INFO "Checking BLASTP-only setup and annotation without calling DIAMOND"
+cat > "$ua_dir/blast-fixture/diamond" <<'UA_NO_DIAMOND'
+#!/bin/bash
+echo 'DIAMOND must not be called for BLASTP-only work' >&2
+exit 99
+UA_NO_DIAMOND
+chmod +x "$ua_dir/blast-fixture/diamond"
+env PATH="$ua_dir/blast-fixture:$PATH" anvi-setup-user-annotation-db --input-tsv "$ua_dir/cli-sources.tsv" \
+    --annotation-db-dir "$ua_dir/blast-only" --fasta-program blastp $thread_controller
+# Use the real BLASTP binary; leave only the failing DIAMOND fixture on PATH.
+mv "$ua_dir/blast-fixture/blastp" "$ua_dir/blast-fixture/blastp.saved"
+cp "$ua_dir/BASE.db" "$ua_dir/BLAST-ONLY.db"
+env PATH="$ua_dir/blast-fixture:$PATH" anvi-run-user-annotation -c "$ua_dir/BLAST-ONLY.db" --annotation-db-dir "$ua_dir/blast-only" \
+    --fasta-program blastp $thread_controller
+[ ! -d "$ua_dir/blast-only/diamond" ]
+EXPECT_FAIL "DIAMOND with BLASTP-only data" anvi-run-user-annotation -c "$ua_dir/BLAST-ONLY.db" --annotation-db-dir "$ua_dir/blast-only" --database Multi
+python - "$ua_dir" <<'UA_BLAST_FAILURE_REPORT'
+import re
+import sys
+from pathlib import Path
+
+import anvio.utils as utils
+
+root = Path(sys.argv[1])
+report = next((root / 'blast-failure-reports').glob('run_*/blastp-cutoffs.tsv'))
+rows = list(utils.get_TAB_delimited_file_as_dictionary(str(report), indexing_field=-1).values())
+assert len(rows) == 1 and rows[0]['status'] == 'failed', rows
+log = (root / 'blast-failure.log').read_text()
+match = re.search(r'Annotation work directory retained[^:]*: ([^\r\n]+)', log)
+assert match, log
+workspace = Path(match.group(1).strip())
+assert (workspace / 'query/proteins.faa').is_file()
+assert 'Intentional BLASTP failure' in (workspace / 'Multi_BLASTP/Multi_blastp_blastp.log').read_text()
+UA_BLAST_FAILURE_REPORT
+
+INFO "Checking one shared query export and cleanup for HMMER/BLASTP"
+for mode in normal debug; do
+    ua_debug_flag=""
+    if [ "$mode" = debug ]; then ua_debug_flag="--debug"; fi
+    python - "$ua_dir" "$mode" $ua_debug_flag <<'UA_BLAST_WORKSPACE'
+import shutil
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+import anvio
+import anvio.dbops as dbops
+import anvio.filesnpaths as filesnpaths
+import anvio.terminal as terminal
+import anvio.utils as utils
+from anvio.user_annotation import UserAnnotationRunner
+
+root, mode = Path(sys.argv[1]), sys.argv[2]
+path = root / f'BLAST-WORKSPACE-{mode}.db'
+shutil.copyfile(root / 'BASE.db', path)
+runner = UserAnnotationRunner(SimpleNamespace(contigs_db=str(path), annotation_db_dir=str(root / 'blast-only'),
+                                             fasta_program='blastp', num_threads=1 if anvio.DEBUG else 2),
+                              run=terminal.Run(verbose=False), progress=terminal.Progress(verbose=False))
+original = dbops.ContigsSuperclass.get_sequences_for_gene_callers_ids
+exports = []
+
+
+def export_sequences(instance, *args, **kwargs):
+    exports.append(kwargs['output_file_path'])
+    return original(instance, *args, **kwargs)
+
+
+with mock.patch.object(dbops.ContigsSuperclass, 'get_sequences_for_gene_callers_ids', new=export_sequences), \
+     mock.patch.object(filesnpaths, 'get_temp_directory_path', wraps=filesnpaths.get_temp_directory_path) as directories, \
+     mock.patch('anvio.user_annotation.shutil.rmtree', wraps=shutil.rmtree) as cleanup:
+    runner.process()
+assert len(exports) == directories.call_count == 1
+assert cleanup.call_count == (0 if anvio.DEBUG else 1)
+workspace = Path(runner.work_dir)
+if anvio.DEBUG:
+    assert {p.name for p in workspace.iterdir()} == {'query', 'Models_HMM', 'Models_BLASTP', 'Multi_BLASTP'}
+    assert (workspace / 'Models_BLASTP/Models_blastp_blastp.log').is_file()
+else:
+    assert not workspace.exists()
+previous_reports = {p.name: p.read_bytes() for p in Path(runner.cutoff_run_dir).iterdir()}
+previous_dir = Path(runner.cutoff_run_dir)
+runner.process()
+assert runner.aa_sequences_path is None
+assert {p.name: p.read_bytes() for p in previous_dir.iterdir()} == previous_reports
+report = next(Path(runner.cutoff_run_dir).glob('blastp-cutoffs.tsv'))
+rows = utils.get_TAB_delimited_file_as_dictionary(str(report), indexing_field=-1).values()
+assert all(row['status'] == 'skipped_existing' and not row['program'] and not row['e_value'] for row in rows)
+UA_BLAST_WORKSPACE
+done
+
+INFO "Removing all BLAST indices and mappings, including HMM companions"
+anvi-setup-user-annotation-db --annotation-db-dir "$ua_dir/both-moved" --remove Models
+[ ! -e "$ua_dir/both-moved/hmm/Models" ]
+[ ! -e "$ua_dir/both-moved/blast/Models" ]
+[ ! -e "$ua_dir/both-moved/diamond/Models.dmnd" ]
+anvi-setup-user-annotation-db --annotation-db-dir "$ua_dir/both-moved" --remove Multi
+[ ! -e "$ua_dir/both-moved/blast/Multi" ]
+[ ! -e "$ua_dir/both-moved/diamond/Multi_id_mapping.json" ]
+[ -e "$ua_dir/both-moved/blast/SwissProt/database.pin" ]
 
 INFO "Custom annotation component tests passed"
 )
