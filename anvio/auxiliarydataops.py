@@ -168,7 +168,7 @@ class AuxiliaryDataForSplitCoverages(object):
     def get_all(self, split_names=None):
         if split_names and not isinstance(split_names, set):
             raise AuxiliaryDataError("Split names for auxiliarydataops::get_all must be of type `set`.`")
-        else:
+        elif split_names is None:
             split_names = self.get_all_known_split_names()
 
         return self.get_coverage_for_multiple_splits(split_names)
