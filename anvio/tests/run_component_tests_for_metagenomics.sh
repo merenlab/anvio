@@ -128,7 +128,10 @@ for kind, model in zip(('TC', 'GA', 'NC', 'Fallback'), models):
     profile = root / f'uniform-{kind}.hmm'
     profile.write_text(model)
     precedence_sources.append(f'Uniform{kind}\t{profile}\n')
+(root / 'tc-only.hmm').write_text(''.join(line for line in models[0].splitlines(keepends=True) if not line.startswith(('GA ', 'NC '))))
 (root / 'precedence.tsv').write_text(''.join(precedence_sources))
+(root / 'precedence-policy.tsv').write_text('database\tmodel\tcutoff\nCommonGA\tModelTC.hmm\ttc\nUniformTC\tModelTC.hmm\ttc\n')
+(root / 'models-policy.tsv').write_text('database\tmodel\tcutoff\nModels\tModelTC.hmm\ttc\n')
 (root / 'duplicate.hmm').write_text(models[0] * 2)
 (root / 'no-name.hmm').write_text(''.join(line for line in models[0].splitlines(keepends=True) if not line.startswith('NAME')))
 (root / 'truncated.hmm').write_text(''.join(models) + 'HMMER3/f\nNAME Unfinished\n')
@@ -141,8 +144,87 @@ for name in utils.get_TAB_delimited_file_as_dictionary(str(root / 'identifiers.t
 (root / 'cutoffs.tsv').write_text('database\tmodel\tseq_tc\tdom_tc\nModels\tModelTC.hmm\t0.004\t15.9123456789\n')
 UA_MODELS
 
-INFO "Testing per-model cutoff priority when every model shares GA or NC, and uniform cutoff sources"
-anvi-setup-user-annotation-db --input-tsv "$ua_dir/precedence.tsv" --annotation-db-dir "$ua_dir/precedence-data" $thread_controller
+INFO "Testing GA by default, explicit cutoff policies, auto and priority model overrides"
+printf 'GADefault\t%s/common-ga.hmm\n' "$ua_dir" > "$ua_dir/ga-default.tsv"
+printf 'Models\t%s/models.hmm.gz\n' "$ua_dir" > "$ua_dir/policy-input.tsv"
+cp "$ua_dir/policy-input.tsv" "$ua_dir/auto-input.tsv"
+printf 'OnlyTC\t%s/tc-only.hmm\n' "$ua_dir" >> "$ua_dir/auto-input.tsv"
+printf 'Single\t%s/uniform-TC.hmm\n' "$ua_dir" > "$ua_dir/single-policy.tsv"
+printf 'database\tmodel\tcutoff\nModels\tModelTC.hmm\ttc\nModels\tModelNC.hmm\tnc\nModels\tModelFallback.hmm\tevalue\n' > "$ua_dir/mixed-policy.tsv"
+anvi-setup-user-annotation-db --input-tsv "$ua_dir/ga-default.tsv" --annotation-db-dir "$ua_dir/ga-default-data" $thread_controller
+anvi-setup-user-annotation-db --input-tsv "$ua_dir/policy-input.tsv" --annotation-db-dir "$ua_dir/ga-missing-data" $thread_controller > "$ua_dir/ga-missing.log" 2>&1
+ASSERT_FILE_CONTAINS "$ua_dir/ga-missing.log" 'lacks the requested GA cutoff'
+[ ! -d "$ua_dir/ga-missing-data/hmm/Models" ]
+anvi-setup-user-annotation-db --input-tsv "$ua_dir/auto-input.tsv" --annotation-db-dir "$ua_dir/auto-policy-data" --hmm-cutoff auto $thread_controller
+anvi-setup-user-annotation-db --input-tsv "$ua_dir/policy-input.tsv" --annotation-db-dir "$ua_dir/mixed-policy-data" \
+                             --hmm-cutoff-overrides "$ua_dir/mixed-policy.tsv" $thread_controller
+for policy in ga tc nc evalue; do
+    anvi-setup-user-annotation-db --input-tsv "$ua_dir/single-policy.tsv" --annotation-db-dir "$ua_dir/single-${policy}-data" \
+                                 --hmm-cutoff "$policy" $thread_controller
+done
+python - "$ua_dir" <<'UA_POLICIES'
+import json
+import sys
+from pathlib import Path
+
+import anvio
+
+root = Path(sys.argv[1])
+fallback = f"-E {anvio.K('min-e-value')['default']}"
+default = json.loads((root / 'ga-default-data/manifest.json').read_text())['GADefault']
+assert default['cutoff_policy'] == 'ga' and default['model_cutoff_overrides'] == {}
+assert default['cutoff_groups'] == {'--cut_ga': ['ModelTC.hmm', 'ModelGA.hmm']}, default
+assert (root / 'ga-default-data' / default['hmm_dir'] / 'noise_cutoff_terms.txt').read_text() == '--cut_ga'
+auto = json.loads((root / 'auto-policy-data/manifest.json').read_text())['Models']
+assert auto['cutoff_policy'] == 'auto'
+assert auto['cutoff_groups'] == {'--cut_ga': ['ModelTC.hmm', 'ModelGA.hmm'], '--cut_nc': ['ModelNC.hmm'], fallback: ['ModelFallback.hmm']}, auto
+mixed = json.loads((root / 'mixed-policy-data/manifest.json').read_text())['Models']
+assert mixed['cutoff_policy'] == 'ga'
+assert mixed['model_cutoff_overrides'] == {'ModelTC.hmm': 'tc', 'ModelNC.hmm': 'nc', 'ModelFallback.hmm': 'evalue'}, mixed
+assert mixed['cutoff_groups'] == {'--cut_tc': ['ModelTC.hmm'], '--cut_ga': ['ModelGA.hmm'], '--cut_nc': ['ModelNC.hmm'], fallback: ['ModelFallback.hmm']}, mixed
+only_tc = json.loads((root / 'auto-policy-data/manifest.json').read_text())['OnlyTC']
+assert only_tc['cutoff_groups'] == {'--cut_tc': ['ModelTC.hmm']}, only_tc
+for policy in ('ga', 'tc', 'nc', 'evalue'):
+    entry = json.loads((root / f'single-{policy}-data/manifest.json').read_text())['Single']
+    flag = fallback if policy == 'evalue' else f'--cut_{policy}'
+    assert entry['cutoff_groups'] == {flag: ['ModelTC.hmm']}, entry
+    assert (root / f'single-{policy}-data' / entry['hmm_dir'] / 'noise_cutoff_terms.txt').read_text() == flag
+UA_POLICIES
+for program in hmmscan hmmsearch; do
+    cp "$ua_dir/BASE.db" "$ua_dir/GA-${program}.db"
+    anvi-run-user-annotation -c "$ua_dir/GA-${program}.db" --annotation-db-dir "$ua_dir/ga-default-data" --hmmer-program "$program" $thread_controller
+    anvi-export-functions -c "$ua_dir/GA-${program}.db" -o "$ua_dir/GA-${program}.tsv"
+    [ "$(grep -c GADefault_HMM "$ua_dir/GA-${program}.tsv")" -eq 2 ]
+    cp "$ua_dir/BASE.db" "$ua_dir/POLICY-${program}.db"
+    anvi-run-user-annotation -c "$ua_dir/POLICY-${program}.db" --annotation-db-dir "$ua_dir/mixed-policy-data" --hmmer-program "$program" $thread_controller
+    anvi-export-functions -c "$ua_dir/POLICY-${program}.db" -o "$ua_dir/POLICY-${program}.tsv"
+    [ "$(grep -c Models_HMM "$ua_dir/POLICY-${program}.tsv")" -eq 4 ]
+done
+INFO "Rejecting invalid or inapplicable HMM policy choices"
+for row in 'Missing\tModelTC.hmm\tga' 'Models\tModelTC.hmm\tinvalid' 'Models\tModelTC.hmm'; do
+    printf '%b\n' "$row" > "$ua_dir/bad-policy.tsv"
+    EXPECT_FAIL "an unknown database or invalid policy row" anvi-setup-user-annotation-db --input-tsv "$ua_dir/policy-input.tsv" \
+        --annotation-db-dir "$ua_dir/invalid-policy-data" --hmm-cutoff-overrides "$ua_dir/bad-policy.tsv"
+done
+printf 'Models\tModelTC.hmm\tga\nModels\tModelTC.hmm\ttc\n' > "$ua_dir/bad-policy.tsv"
+EXPECT_FAIL "duplicate model policies" anvi-setup-user-annotation-db --input-tsv "$ua_dir/policy-input.tsv" \
+    --annotation-db-dir "$ua_dir/invalid-policy-data" --hmm-cutoff-overrides "$ua_dir/bad-policy.tsv"
+printf 'Models\tUnknownModel\tga\n' > "$ua_dir/bad-policy.tsv"
+anvi-setup-user-annotation-db --input-tsv "$ua_dir/policy-input.tsv" --annotation-db-dir "$ua_dir/unknown-policy-model" \
+    --hmm-cutoff-overrides "$ua_dir/bad-policy.tsv" > "$ua_dir/unknown-policy-model.log" 2>&1
+ASSERT_FILE_CONTAINS "$ua_dir/unknown-policy-model.log" 'Unknown models in HMM cutoff overrides'
+[ ! -d "$ua_dir/unknown-policy-model/hmm/Models" ]
+printf 'Protein\t%s/SwissProt.faa\n' "$ua_dir" > "$ua_dir/fasta-policy.tsv"
+EXPECT_FAIL "HMM options for FASTA-only setup" anvi-setup-user-annotation-db --input-tsv "$ua_dir/fasta-policy.tsv" --hmm-cutoff ga --annotation-db-dir "$ua_dir/inapplicable-policy"
+EXPECT_FAIL "HMM options during listing" anvi-setup-user-annotation-db --list --hmm-cutoff auto --annotation-db-dir "$ua_dir/ga-default-data"
+mkdir -p "$ua_dir/policy-reset"
+cp "$ua_dir/mixed-policy.tsv" "$ua_dir/policy-reset/overrides.tsv"
+EXPECT_FAIL "reset deleting its policy TSV" anvi-setup-user-annotation-db --input-tsv "$ua_dir/policy-input.tsv" --reset \
+    --annotation-db-dir "$ua_dir/policy-reset" --hmm-cutoff-overrides "$ua_dir/policy-reset/overrides.tsv"
+cmp "$ua_dir/mixed-policy.tsv" "$ua_dir/policy-reset/overrides.tsv"
+
+INFO "Testing explicit model overrides and uniform cutoff sources"
+anvi-setup-user-annotation-db --input-tsv "$ua_dir/precedence.tsv" --hmm-cutoff auto --hmm-cutoff-overrides "$ua_dir/precedence-policy.tsv" --annotation-db-dir "$ua_dir/precedence-data" $thread_controller
 python - "$ua_dir" <<'UA_CUTOFF_GROUPS'
 import json
 import sys
@@ -210,7 +292,7 @@ done
 INFO "Setting up custom annotations with relative paths and moving the prepared directory"
 (
     cd "$ua_dir"
-    anvi-setup-user-annotation-db --input-tsv sources.tsv --annotation-db-dir prepared $thread_controller
+    anvi-setup-user-annotation-db --input-tsv sources.tsv --hmm-cutoff auto --hmm-cutoff-overrides models-policy.tsv --annotation-db-dir prepared $thread_controller
 )
 mv "$ua_dir/prepared" "$ua_dir/moved"
 for program in hmmscan hmmsearch; do
@@ -307,10 +389,10 @@ anvi-export-functions -c "$ua_dir/SKIP.db" -o "$ua_dir/resumed-functions.tsv"
 ASSERT_FILE_CONTAINS "$ua_dir/resumed-functions.tsv" Models_DIAMOND
 
 INFO "Testing the shared directory flag, standard E-value, FASTA types and prepared HMM metadata"
-anvi-setup-user-annotation-db --input-tsv "$ua_dir/cli-sources.tsv" --annotation-db-dir "$ua_dir/data" \
+anvi-setup-user-annotation-db --input-tsv "$ua_dir/cli-sources.tsv" --hmm-cutoff auto --hmm-cutoff-overrides "$ua_dir/models-policy.tsv" --annotation-db-dir "$ua_dir/data" \
                              --min-e-value 1e-8 $thread_controller
 printf 'Plain\t%s\n' "$ua_dir/plain_profiles" > "$ua_dir/plain.tsv"
-anvi-setup-user-annotation-db --input-tsv "$ua_dir/plain.tsv" --annotation-db-dir "$ua_dir/plain-data" $thread_controller
+anvi-setup-user-annotation-db --input-tsv "$ua_dir/plain.tsv" --hmm-cutoff auto --annotation-db-dir "$ua_dir/plain-data" $thread_controller
 python - "$ua_dir" <<'UA_METADATA'
 import gzip
 import json
@@ -339,7 +421,7 @@ assert f"-E {anvio.K('min-e-value')['default']}" in plain['Plain']['cutoff_group
 assert not list((root / 'data').rglob('*.log'))
 UA_METADATA
 
-INFO "Testing annotation options, multiple targets, one citation per engine and successful log cleanup"
+INFO "Testing best-hit import with multiple search candidates, citations and log cleanup"
 cp "$ua_dir/BASE.db" "$ua_dir/CLI.db"
 anvi-run-user-annotation --report-path "$ua_dir/cli-reports" -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" \
                          --min-e-value 1e-12 --max-target-seqs 2 --cut-tc "$ua_dir/cutoffs.tsv" \
@@ -349,7 +431,7 @@ anvi-run-user-annotation --report-path "$ua_dir/cli-reports" -c "$ua_dir/CLI.db"
 [ -z "$(find "$ua_tmp" -name '*diamond_blastp.log' -print)" ]
 [ ! -d "$ua_dir/data/logs" ]
 anvi-export-functions -c "$ua_dir/CLI.db" -o "$ua_dir/functions.tsv"
-[ "$(grep -c Multi_DIAMOND "$ua_dir/functions.tsv")" -eq 2 ]
+[ "$(grep -c Multi_DIAMOND "$ua_dir/functions.tsv")" -eq 1 ]
 ASSERT_FILE_CONTAINS "$ua_dir/functions.tsv" TF00001.2
 cp "$ua_dir/BASE.db" "$ua_dir/SINGLE.db"
 anvi-run-user-annotation -c "$ua_dir/SINGLE.db" --annotation-db-dir "$ua_dir/data" --database Multi $thread_controller
@@ -359,13 +441,13 @@ for targets in 8 0; do
     anvi-run-user-annotation -c "$ua_dir/SINGLE.db" --annotation-db-dir "$ua_dir/data" --database Multi \
                              --force-overwrite --max-target-seqs "$targets" --max-hsps 0 $thread_controller
     anvi-export-functions -c "$ua_dir/SINGLE.db" -o "$ua_dir/targets-${targets}.tsv"
-    [ "$(grep -c Multi_DIAMOND "$ua_dir/targets-${targets}.tsv")" -eq 7 ]
+    [ "$(grep -c Multi_DIAMOND "$ua_dir/targets-${targets}.tsv")" -eq 1 ]
 done
 anvi-run-user-annotation -c "$ua_dir/SINGLE.db" --annotation-db-dir "$ua_dir/data" --database Multi \
                          --force-overwrite --debug $thread_controller > "$ua_dir/debug.log" 2>&1
 [ -n "$(find "$ua_tmp" -name '*diamond_blastp.log' -print)" ]
 
-INFO "Testing multiple real DIAMOND HSPs for one query and target"
+INFO "Testing best-hit selection from multiple real DIAMOND HSPs"
 printf 'Domains\t%s\n' "$ua_dir/domains.faa" > "$ua_dir/domains.tsv"
 anvi-setup-user-annotation-db --input-tsv "$ua_dir/domains.tsv" --annotation-db-dir "$ua_dir/domains-data" $thread_controller
 anvi-run-user-annotation -c "$ua_dir/DOMAINS.db" --annotation-db-dir "$ua_dir/domains-data" $thread_controller
@@ -374,7 +456,7 @@ anvi-export-functions -c "$ua_dir/DOMAINS.db" -o "$ua_dir/one-hsp.tsv"
 anvi-run-user-annotation -c "$ua_dir/DOMAINS.db" --annotation-db-dir "$ua_dir/domains-data" \
                          --force-overwrite --max-hsps 0 $thread_controller
 anvi-export-functions -c "$ua_dir/DOMAINS.db" -o "$ua_dir/all-hsps.tsv"
-[ "$(grep -c Domains_DIAMOND "$ua_dir/all-hsps.tsv")" -eq 2 ]
+[ "$(grep -c Domains_DIAMOND "$ua_dir/all-hsps.tsv")" -eq 1 ]
 
 INFO "Rejecting malformed source TSVs and database names"
 printf '# no sources\n' > "$ua_dir/bad-sources.tsv"
@@ -403,7 +485,7 @@ rows += [f'BadCompanion\t{root / "models.hmm.gz"}\t{root / "nucleotide.faa"}\n',
 (root / 'bad-sources.tsv').write_text(''.join(rows))
 (root / 'header-names.tsv').write_bytes((f'# comments\r\nname\t{root / "SwissProt.faa"}\r\ndb_name\t{root / "SwissProt.faa"}\r\ndatabase\t{root / "SwissProt.faa"}\r\n').encode())
 UA_BAD_SOURCES
-anvi-setup-user-annotation-db --input-tsv "$ua_dir/bad-sources.tsv" --annotation-db-dir "$ua_dir/invalid-data" \
+anvi-setup-user-annotation-db --input-tsv "$ua_dir/bad-sources.tsv" --hmm-cutoff auto --annotation-db-dir "$ua_dir/invalid-data" \
                              $thread_controller > "$ua_dir/partial-setup.log" 2>&1
 ASSERT_FILE_CONTAINS "$ua_dir/partial-setup.log" '14 database(s) failed'
 anvi-setup-user-annotation-db --input-tsv "$ua_dir/header-names.tsv" --annotation-db-dir "$ua_dir/invalid-data" $thread_controller
@@ -423,8 +505,8 @@ done
 for flag in --num-threads --max-target-seqs --max-hsps --qcov; do
     EXPECT_FAIL "an invalid numeric option" anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" "$flag" -1
 done
-EXPECT_FAIL "a zero thread count" anvi-setup-user-annotation-db --input-tsv "$ua_dir/cli-sources.tsv" --annotation-db-dir "$ua_dir/data" --num-threads 0
-EXPECT_FAIL "a nonfinite setup threshold" anvi-setup-user-annotation-db --input-tsv "$ua_dir/cli-sources.tsv" --annotation-db-dir "$ua_dir/data" --min-e-value nan
+EXPECT_FAIL "a zero thread count" anvi-setup-user-annotation-db --input-tsv "$ua_dir/cli-sources.tsv" --hmm-cutoff auto --hmm-cutoff-overrides "$ua_dir/models-policy.tsv" --annotation-db-dir "$ua_dir/data" --num-threads 0
+EXPECT_FAIL "a nonfinite setup threshold" anvi-setup-user-annotation-db --input-tsv "$ua_dir/cli-sources.tsv" --hmm-cutoff auto --hmm-cutoff-overrides "$ua_dir/models-policy.tsv" --annotation-db-dir "$ua_dir/data" --min-e-value nan
 EXPECT_FAIL "identity above 100 percent" anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --min-pident 101
 for selection in Missing ' , '; do
     EXPECT_FAIL "an invalid database selection" anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --database "$selection"
@@ -433,7 +515,7 @@ EXPECT_FAIL "a companion flag without companions" anvi-run-user-annotation -c "$
 EXPECT_FAIL "HMMER options for a protein database" anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --database Multi --hmmer-program hmmsearch
 EXPECT_FAIL "DIAMOND options with HMM-only selection" anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --database Models --skip-companion --max-target-seqs 2
 EXPECT_FAIL "an unsupported HMMER program" anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --hmmer-program invalid
-EXPECT_FAIL "obsolete output directory syntax" anvi-setup-user-annotation-db --input-tsv "$ua_dir/cli-sources.tsv" --output-dir "$ua_dir/obsolete"
+EXPECT_FAIL "obsolete output directory syntax" anvi-setup-user-annotation-db --input-tsv "$ua_dir/cli-sources.tsv" --hmm-cutoff auto --hmm-cutoff-overrides "$ua_dir/models-policy.tsv" --output-dir "$ua_dir/obsolete"
 EXPECT_FAIL "obsolete E-value syntax" anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" --evalue 1e-10
 EXPECT_FAIL "a missing contigs database" anvi-run-user-annotation -c "$ua_dir/missing.db" --annotation-db-dir "$ua_dir/data"
 EXPECT_FAIL "a missing annotation directory" anvi-run-user-annotation -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/missing"
@@ -607,7 +689,7 @@ cp "$ua_dir/manifest.json" "$ua_dir/data/manifest.json"
 INFO "Listing databases, skipping registered entries and rejecting conflicting management flags"
 anvi-setup-user-annotation-db --annotation-db-dir "$ua_dir/data" --list > "$ua_dir/list.log" 2>&1
 for name in Models Multi; do ASSERT_FILE_CONTAINS "$ua_dir/list.log" "$name"; done
-anvi-setup-user-annotation-db --annotation-db-dir "$ua_dir/data" --input-tsv "$ua_dir/cli-sources.tsv" $thread_controller
+anvi-setup-user-annotation-db --annotation-db-dir "$ua_dir/data" --input-tsv "$ua_dir/cli-sources.tsv" --hmm-cutoff auto --hmm-cutoff-overrides "$ua_dir/models-policy.tsv" $thread_controller
 cmp "$ua_dir/manifest.json" "$ua_dir/data/manifest.json"
 ua_snapshot "$ua_dir/CLI.db" > "$ua_dir/before.json"
 anvi-run-user-annotation --report-path "$ua_dir/skipped-reports" -c "$ua_dir/CLI.db" --annotation-db-dir "$ua_dir/data" $thread_controller
@@ -616,7 +698,7 @@ cmp "$ua_dir/before.json" "$ua_dir/after.json"
 EXPECT_FAIL "list combined with remove" anvi-setup-user-annotation-db --annotation-db-dir "$ua_dir/data" --list --remove Models
 EXPECT_FAIL "an empty removal name" anvi-setup-user-annotation-db --annotation-db-dir "$ua_dir/data" --remove ''
 EXPECT_FAIL "an unknown removal name" anvi-setup-user-annotation-db --annotation-db-dir "$ua_dir/data" --remove Missing
-EXPECT_FAIL "list combined with setup" anvi-setup-user-annotation-db --annotation-db-dir "$ua_dir/data" --list --input-tsv "$ua_dir/cli-sources.tsv"
+EXPECT_FAIL "list combined with setup" anvi-setup-user-annotation-db --annotation-db-dir "$ua_dir/data" --list --input-tsv "$ua_dir/cli-sources.tsv" --hmm-cutoff auto --hmm-cutoff-overrides "$ua_dir/models-policy.tsv"
 EXPECT_FAIL "remove combined with reset" anvi-setup-user-annotation-db --annotation-db-dir "$ua_dir/data" --remove Models --reset
 cmp "$ua_dir/manifest.json" "$ua_dir/data/manifest.json"
 
@@ -669,7 +751,7 @@ UA_EXTERNAL
     cmp "$ua_dir/unsafe-manifest.json" "$ua_dir/guarded/manifest.json"
     ASSERT_FILE_CONTAINS "$ua_dir/outside.dmnd" 'preserve this file'
 done
-anvi-setup-user-annotation-db --annotation-db-dir "$ua_dir/guarded" --input-tsv "$ua_dir/cli-sources.tsv" --reset $thread_controller
+anvi-setup-user-annotation-db --annotation-db-dir "$ua_dir/guarded" --input-tsv "$ua_dir/cli-sources.tsv" --hmm-cutoff auto --hmm-cutoff-overrides "$ua_dir/models-policy.tsv" --reset $thread_controller
 [ ! -f "$ua_dir/guarded/input.hmm.gz" ]
 [ ! -f "$ua_dir/guarded/input.faa" ]
 [ ! -f "$ua_dir/guarded/sources.tsv" ]
@@ -881,7 +963,7 @@ done
 INFO "Preparing both FASTA engines and testing portable BLASTP databases"
 cat "$ua_dir/sources.tsv" > "$ua_dir/blast-sources.tsv"
 printf 'Multi\t%s/multi.faa\nDomains\t%s/domains.faa\n' "$ua_dir" "$ua_dir" >> "$ua_dir/blast-sources.tsv"
-anvi-setup-user-annotation-db --input-tsv "$ua_dir/blast-sources.tsv" --annotation-db-dir "$ua_dir/both-prepared" --fasta-program both $thread_controller
+anvi-setup-user-annotation-db --input-tsv "$ua_dir/blast-sources.tsv" --hmm-cutoff auto --hmm-cutoff-overrides "$ua_dir/models-policy.tsv" --annotation-db-dir "$ua_dir/both-prepared" --fasta-program both $thread_controller
 mv "$ua_dir/both-prepared" "$ua_dir/both-moved"
 cp "$ua_dir/BASE.db" "$ua_dir/BLAST.db"
 anvi-run-user-annotation -c "$ua_dir/BLAST.db" --annotation-db-dir "$ua_dir/both-moved" --fasta-program blastp \
@@ -913,7 +995,7 @@ try:
         rows = [row for row in hits if row['source'] == f'{name}_BLASTP']
         assert len(rows) == 1 and rows[0]['accession'] == metadata['accession'], rows
         assert rows[0]['function'] == f'Description of {name}', rows
-    assert len([row for row in hits if row['source'] == 'Multi_BLASTP']) == 7, hits
+    assert len([row for row in hits if row['source'] == 'Multi_BLASTP']) == 1, hits
     assert len([row for row in hits if row['source'] == 'Multi_DIAMOND']) == 1, hits
     assert {'Models_HMM', 'Models_BLASTP'} <= set(database.meta['gene_function_sources'])
     assert database.db.get_row_counts_from_table(t.hmm_hits_table_name) == 0
@@ -933,8 +1015,7 @@ for targets in 1 6 0; do
     anvi-run-user-annotation -c "$ua_dir/BLAST.db" --annotation-db-dir "$ua_dir/both-moved" --database Multi --fasta-program blastp \
                              --max-target-seqs "$targets" --force-overwrite $thread_controller
     anvi-export-functions -c "$ua_dir/BLAST.db" -o "$ua_dir/blast-targets-${targets}.tsv"
-    expected="$targets"
-    if [ "$targets" -eq 0 ]; then expected=7; fi
+    expected=1
     [ "$(grep -c Multi_BLASTP "$ua_dir/blast-targets-${targets}.tsv")" -eq "$expected" ]
 done
 cp "$ua_dir/DOMAINS.db" "$ua_dir/BLAST-DOMAINS.db"
@@ -944,7 +1025,7 @@ for hsps in 1 0; do
     anvi-export-functions -c "$ua_dir/BLAST-DOMAINS.db" -o "$ua_dir/blast-hsps-${hsps}.tsv"
 done
 [ "$(grep -c Domains_BLASTP "$ua_dir/blast-hsps-1.tsv")" -eq 1 ]
-[ "$(grep -c Domains_BLASTP "$ua_dir/blast-hsps-0.tsv")" -eq 2 ]
+[ "$(grep -c Domains_BLASTP "$ua_dir/blast-hsps-0.tsv")" -eq 1 ]
 anvi-run-user-annotation -c "$ua_dir/BLAST-DOMAINS.db" --annotation-db-dir "$ua_dir/both-moved" --database Domains \
                          --fasta-program blastp --qcov 90 --force-overwrite $thread_controller
 python - "$ua_dir/BLAST-DOMAINS.db" <<'UA_BLAST_NO_HITS'
@@ -1030,7 +1111,7 @@ echo 'DIAMOND must not be called for BLASTP-only work' >&2
 exit 99
 UA_NO_DIAMOND
 chmod +x "$ua_dir/blast-fixture/diamond"
-env PATH="$ua_dir/blast-fixture:$PATH" anvi-setup-user-annotation-db --input-tsv "$ua_dir/cli-sources.tsv" \
+env PATH="$ua_dir/blast-fixture:$PATH" anvi-setup-user-annotation-db --input-tsv "$ua_dir/cli-sources.tsv" --hmm-cutoff auto --hmm-cutoff-overrides "$ua_dir/models-policy.tsv" \
     --annotation-db-dir "$ua_dir/blast-only" --fasta-program blastp $thread_controller
 # Use the real BLASTP binary; leave only the failing DIAMOND fixture on PATH.
 mv "$ua_dir/blast-fixture/blastp" "$ua_dir/blast-fixture/blastp.saved"
@@ -1123,6 +1204,67 @@ anvi-setup-user-annotation-db --annotation-db-dir "$ua_dir/both-moved" --remove 
 [ ! -e "$ua_dir/both-moved/blast/Multi" ]
 [ ! -e "$ua_dir/both-moved/diamond/Multi_id_mapping.json" ]
 [ -e "$ua_dir/both-moved/blast/SwissProt/database.pin" ]
+
+INFO "Checking native best-hit helper compatibility, optional fields and filters"
+python - "$ua_dir" <<'UA_NATIVE_HELPER'
+import sys
+from pathlib import Path
+
+import anvio.utils as utils
+
+root = Path(sys.argv[1])
+path = root / 'helper.tsv'
+# The last equal-E-value row wins, preserving the existing helper's tie behaviour.
+rows = [('1', 'sp|FIRST.1|REF', '100', '1e-10'), ('1', 'sp|BEST.2|REF', '100', '1e-30'),
+        ('1', 'sp|LAST.3|REF', '80', '1e-30'), ('2', 'sp|SECOND.1|REF', '100', '1e-20')]
+path.write_text(''.join(f'{query}\t{target}\t{identity}\t60\t0\t0\t1\t60\t1\t60\t{evalue}\t100\n' for query, target, identity, evalue in rows))
+assert utils.get_BLAST_tabular_output_as_dict(str(path)) == {'1': {'hit': 'sp|LAST.3|REF', 'evalue': 1e-30}, '2': {'hit': 'sp|SECOND.1|REF', 'evalue': 1e-20}}
+assert utils.get_BLAST_tabular_output_as_dict(str(path), target_id_parser_func=lambda identifier: identifier.split('|')[1], query_id_parser_func=int) == {1: {'hit': 'LAST.3', 'evalue': 1e-30}, 2: {'hit': 'SECOND.1', 'evalue': 1e-20}}
+hits = utils.get_BLAST_tabular_output_as_dict(str(path), additional_fields={'pident': (2, float)}, hit_filter_func=lambda query, hit: hit['pident'] >= 90)
+assert hits['1'] == {'hit': 'sp|BEST.2|REF', 'evalue': 1e-30, 'pident': 100}, hits
+# Selecting more search candidates still produces at most one annotation per gene/source.
+assert len(hits) == 2
+UA_NATIVE_HELPER
+
+INFO "Preserving saved legacy HMM groups when new setups default to GA"
+cp -R "$ua_dir/data" "$ua_dir/legacy-policy-data"
+python - "$ua_dir/legacy-policy-data/manifest.json" <<'UA_LEGACY_POLICY'
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+manifest = json.loads(path.read_text())
+manifest['Models'].pop('cutoff_policy')
+manifest['Models'].pop('model_cutoff_overrides')
+path.write_text(json.dumps(manifest))
+UA_LEGACY_POLICY
+cp "$ua_dir/legacy-policy-data/manifest.json" "$ua_dir/legacy-policy-manifest.json"
+cp "$ua_dir/BASE.db" "$ua_dir/LEGACY-POLICY.db"
+anvi-run-user-annotation -c "$ua_dir/LEGACY-POLICY.db" --annotation-db-dir "$ua_dir/legacy-policy-data" --database Models --skip-companion $thread_controller
+cmp "$ua_dir/legacy-policy-data/manifest.json" "$ua_dir/legacy-policy-manifest.json"
+python - "$ua_dir/LEGACY-POLICY.db.cutoffs" <<'UA_LEGACY_REPORT'
+import sys
+from pathlib import Path
+
+import anvio.utils as utils
+
+rows = utils.get_TAB_delimited_file_as_dictionary(str(next(Path(sys.argv[1]).glob('run_*/hmm-cutoffs.tsv'))), indexing_field=-1).values()
+assert next(row for row in rows if row['model'] == 'ModelTC.hmm')['cutoff'] == '--cut_tc'
+UA_LEGACY_REPORT
+
+INFO "Filtering BLASTP candidates before the native helper selects the best hit"
+mv "$ua_dir/blast-fixture/blastp.saved" "$ua_dir/blast-fixture/blastp"
+# The strongest alignment fails identity; the next eligible alignment must be retained.
+printf '1\tanvioua_00000000\t80\t60\t12\t0\t1\t60\t1\t60\t1e-40\t200\t60\t48\n1\tanvioua_00000001\t100\t60\t0\t0\t1\t60\t1\t60\t1e-20\t100\t60\t60\n' > "$ua_dir/blast-output.tsv"
+cp "$ua_dir/BASE.db" "$ua_dir/ELIGIBLE.db"
+env PATH="$ua_dir/blast-fixture:$PATH" UA_BLAST_OUTPUT="$ua_dir/blast-output.tsv" anvi-run-user-annotation \
+    -c "$ua_dir/ELIGIBLE.db" --annotation-db-dir "$ua_dir/blast-only" --database Multi --fasta-program blastp \
+    --max-target-seqs 2 --min-pident 90 $thread_controller
+anvi-export-functions -c "$ua_dir/ELIGIBLE.db" -o "$ua_dir/eligible.tsv"
+[ "$(grep -c Multi_BLASTP "$ua_dir/eligible.tsv")" -eq 1 ]
+ASSERT_FILE_CONTAINS "$ua_dir/eligible.tsv" P00002
+mv "$ua_dir/blast-fixture/blastp" "$ua_dir/blast-fixture/blastp.saved"
 
 INFO "Custom annotation component tests passed"
 )

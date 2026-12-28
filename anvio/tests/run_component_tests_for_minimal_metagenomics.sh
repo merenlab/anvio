@@ -27,7 +27,7 @@ printf 'name\tpath\nMiniHMM\t%s\nMiniFASTA\t%s\n' \
        > "$output_dir/USER-ANNOTATION-TEST/sources.tsv"
 anvi-setup-user-annotation-db --input-tsv "$output_dir/USER-ANNOTATION-TEST/sources.tsv" \
                              --annotation-db-dir "$output_dir/USER-ANNOTATION-TEST/data" \
-                             --fasta-program both $thread_controller
+                             --fasta-program both --hmm-cutoff auto $thread_controller
 
 INFO "Running custom HMM and FASTA annotations"
 anvi-run-user-annotation -c "$output_dir/CONTIGS.db" \
