@@ -1,6 +1,6 @@
 # pylint: disable=line-too-long
 """
-Setup and run custom functional annotation databases (HMM or DIAMOND-based).
+Setup and run custom functional annotation databases (HMM or protein FASTA-based).
 
 This module provides two classes:
 
@@ -13,9 +13,9 @@ This module provides two classes:
                                * HMM sources  → hmmscan/hmmsearch, results stored
                                  in the gene_functions table with source suffix
                                  '_HMM' (e.g. 'MyModels_HMM')
-                               * FASTA sources → diamond blastp, results stored
+                               * FASTA sources → DIAMOND or NCBI BLASTP, results stored
                                  in the gene_functions table with source suffix
-                                 '_DIAMOND' (e.g. 'MyProteins_DIAMOND')
+                                 '_DIAMOND' or '_BLASTP'
                              The source-name suffix lets users instantly identify
                              the search method used for any annotation.
 """
@@ -39,6 +39,7 @@ import anvio.fastalib as fastalib
 
 from anvio.errors import ConfigError, FilesNPathsError
 from anvio.drivers.diamond import Diamond
+from anvio.drivers.blast import BLAST
 from anvio.tables.genefunctions import TableForGeneFunctions
 from anvio.tables.hmmhits import TablesForHMMHits
 from anvio import constants
@@ -59,15 +60,19 @@ P = terminal.pluralize
 MANIFEST_FILENAME = 'manifest.json'
 HMM_SUBDIR = 'hmm'
 DIAMOND_SUBDIR = 'diamond'
+BLAST_SUBDIR = 'blast'
 
 HMM_SOURCE_SUFFIX = '_HMM'
 DIAMOND_SOURCE_SUFFIX = '_DIAMOND'
+BLASTP_SOURCE_SUFFIX = '_BLASTP'
 
 CUTOFF_REPORT_FIELDS = {
     'hmm': ['database', 'source', 'model', 'accession', 'program', 'cutoff',
             'sequence_bitscore', 'domain_bitscore', 'e_value', 'origin', 'status'],
     'diamond': ['database', 'source', 'program', 'e_value', 'e_value_origin', 'min_pident',
                 'qcov', 'max_target_seqs', 'max_hsps', 'sensitivity', 'status'],
+    'blastp': ['database', 'source', 'program', 'e_value', 'e_value_origin', 'min_pident',
+               'qcov', 'max_target_seqs', 'max_hsps', 'status'],
 }
 
 
@@ -105,17 +110,35 @@ def _read_manifest(directory):
             raise ConfigError(f"Invalid manifest entry for '{name}': expected type 'hmm' or 'fasta'.")
         if entry['type'] == 'diamond':
             entry['type'] = 'fasta'
-        entries = [entry]
         if 'companion_diamond' in entry:
-            companion = entry['companion_diamond']
+            if 'companion_fasta' in entry:
+                raise ConfigError(f"Manifest entry '{name}' contains both legacy and current companion entries. Keep only one.")
+            entry['companion_fasta'] = entry.pop('companion_diamond')
+        entries = [entry]
+        if 'companion_fasta' in entry:
+            companion = entry['companion_fasta']
             if entry['type'] != 'hmm' or not isinstance(companion, dict) or companion.get('type') not in ('fasta', 'diamond'):
-                raise ConfigError(f"Invalid companion DIAMOND entry for '{name}'.")
+                raise ConfigError(f"Invalid companion FASTA entry for '{name}'.")
             companion['type'] = 'fasta'
             entries.append(companion)
         for source in entries:
-            key = 'hmm_dir' if source['type'] == 'hmm' else 'dmnd_path'
-            if not isinstance(source.get(key), str) or not source[key].strip():
-                raise ConfigError(f"Manifest entry '{name}' requires a nonempty '{key}' path.")
+            keys = ['hmm_dir'] if source['type'] == 'hmm' else []
+            if source['type'] == 'fasta':
+                if not source.get('dmnd_path') and not source.get('blast_db_prefix'):
+                    raise ConfigError(f"Manifest entry '{name}' has no prepared FASTA search index.")
+                if 'dmnd_path' in source:
+                    keys.append('dmnd_path')
+                if 'blast_db_prefix' in source:
+                    keys.extend(['blast_dir', 'blast_db_prefix', 'blast_id_mapping_path'])
+                    paths = source.get('blast_db_files')
+                    if not isinstance(paths, list) or not paths or any(not isinstance(path, str) or not path.strip() for path in paths):
+                        raise ConfigError(f"Manifest entry '{name}' requires a nonempty 'blast_db_files' list.")
+                    count = source.get('num_sequences')
+                    if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+                        raise ConfigError(f"Manifest entry '{name}' requires a positive BLAST sequence count.")
+            for key in keys:
+                if not isinstance(source.get(key), str) or not source[key].strip():
+                    raise ConfigError(f"Manifest entry '{name}' requires a nonempty '{key}' path.")
     return manifest
 
 
@@ -226,7 +249,7 @@ def _normalize_hmm_acc(acc):
 def _resolve_manifest_entry(entry, annotation_dir):
     """Resolve prepared paths against the annotation directory, including legacy manifests."""
     resolved = dict(entry)
-    for key in ('hmm_dir', 'dmnd_path', 'dmnd_base', 'id_mapping_path'):
+    for key in ('hmm_dir', 'dmnd_path', 'dmnd_base', 'id_mapping_path', 'blast_dir', 'blast_db_prefix', 'blast_id_mapping_path'):
         path = entry.get(key)
         if not path:
             continue
@@ -237,9 +260,11 @@ def _resolve_manifest_entry(entry, annotation_dir):
             if subdir in parts[:-1]:
                 path = os.path.join(subdir, os.path.basename(path))
         resolved[key] = os.path.abspath(os.path.join(annotation_dir, path))
+    if entry.get('blast_db_files'):
+        resolved['blast_db_files'] = [os.path.abspath(os.path.join(annotation_dir, path)) for path in entry['blast_db_files']]
     resolved['path_format'] = 'absolute'
-    if entry.get('companion_diamond'):
-        resolved['companion_diamond'] = _resolve_manifest_entry(entry['companion_diamond'], annotation_dir)
+    if entry.get('companion_fasta'):
+        resolved['companion_fasta'] = _resolve_manifest_entry(entry['companion_fasta'], annotation_dir)
     return resolved
 
 
@@ -284,6 +309,7 @@ class UserAnnotationDBSetup:
 
         A = lambda x: args.__dict__[x] if x in args.__dict__ else None
 
+        self.fasta_program = A('fasta_program') or 'diamond'
         self.input_tsv = A('input_tsv')
         self.output_dir = A('annotation_db_dir') or constants.default_user_annotation_data_dir
         self.min_e_value = A('min_e_value') if A('min_e_value') is not None else anvio.K('min-e-value')['default']
@@ -297,6 +323,10 @@ class UserAnnotationDBSetup:
 
     def sanity_check(self):
         _check_evalue(self.min_e_value)
+        if self.fasta_program not in ('diamond', 'blastp', 'both'):
+            raise ConfigError("--fasta-program must be diamond, blastp, or both during setup.")
+        if (self.list_databases_only or self.remove_database is not None) and getattr(self.args, 'fasta_program', None) is not None:
+            raise ConfigError('--fasta-program cannot be combined with --list or --remove.')
         if not self.list_databases_only:
             parent = os.path.abspath(self.output_dir)
             while not os.path.exists(parent):
@@ -362,13 +392,18 @@ class UserAnnotationDBSetup:
                 detail = (f"{entry.get('num_models', '?')} models | "
                           f"cutoff: {cutoff_str} | "
                           f"source: {name}{HMM_SOURCE_SUFFIX}")
-                if entry.get('companion_diamond'):
-                    detail += f" + {name}{DIAMOND_SOURCE_SUFFIX} (companion)"
+                if entry.get('companion_fasta'):
+                    detail += f" + {self._fasta_source_names(name, entry['companion_fasta'])} (companion)"
             else:
                 detail = (f"{entry.get('num_sequences', '?')} sequences | "
-                          f"source: {name}{DIAMOND_SOURCE_SUFFIX}")
+                          f"sources: {self._fasta_source_names(name, entry)}")
 
             self.run.info(f"[{db_type}] {name}", f"{detail} (added {added})")
+
+
+    def _fasta_source_names(self, name, entry):
+        """List the search engines prepared for a FASTA source."""
+        return ', '.join(f'{name}{suffix}' for key, suffix in (('dmnd_path', DIAMOND_SOURCE_SUFFIX), ('blast_db_prefix', BLASTP_SOURCE_SUFFIX)) if entry.get(key))
 
 
     def remove_database_entry(self, name):
@@ -385,9 +420,9 @@ class UserAnnotationDBSetup:
         db_type = entry.get('type')
 
         root = os.path.realpath(self.output_dir)
-        for source in (entry, entry.get('companion_diamond', {})):
-            for key in ('hmm_dir', 'dmnd_path', 'id_mapping_path'):
-                path = source.get(key)
+        for source in (entry, entry.get('companion_fasta', {})):
+            paths = [source.get(key) for key in ('hmm_dir', 'dmnd_path', 'id_mapping_path', 'blast_dir', 'blast_db_prefix', 'blast_id_mapping_path')] + source.get('blast_db_files', [])
+            for path in paths:
                 if path and (os.path.realpath(path) == root or os.path.commonpath([root, os.path.realpath(path)]) != root):
                     raise ConfigError(f"Cannot remove '{name}': manifest path '{path}' is not inside the annotation directory.")
 
@@ -398,7 +433,7 @@ class UserAnnotationDBSetup:
             if os.path.isdir(hmm_dir):
                 shutil.rmtree(hmm_dir)
                 deleted.append(hmm_dir)
-            diamond_entry = entry.get('companion_diamond', {})
+            diamond_entry = entry.get('companion_fasta', {})
         else:
             diamond_entry = entry
 
@@ -407,6 +442,11 @@ class UserAnnotationDBSetup:
             if path and os.path.isfile(path):
                 os.remove(path)
                 deleted.append(path)
+
+        blast_dir = diamond_entry.get('blast_dir')
+        if blast_dir and os.path.isdir(blast_dir):
+            shutil.rmtree(blast_dir)
+            deleted.append(blast_dir)
 
         with open(manifest_path, 'w') as f:
             json.dump(manifest, f, indent=2)
@@ -428,6 +468,8 @@ class UserAnnotationDBSetup:
             return
 
         entries = self._load_sources()
+        if getattr(self.args, 'fasta_program', None) is not None and not self._has_fasta_inputs(entries):
+            raise ConfigError('--fasta-program was supplied, but no FASTA source or HMM companion is present.')
         if self.reset:
             root = os.path.realpath(self.output_dir)
             inputs = [self.input_tsv] + [path for entry in entries.values() for path in (entry['path'], entry['companion_fasta']) if path]
@@ -441,6 +483,17 @@ class UserAnnotationDBSetup:
             self._process_entry(name, info, manifest, manifest_path, failures, skipped)
 
         self._report_results(entries, failures, skipped, manifest_path)
+
+
+    def _has_fasta_inputs(self, entries):
+        """Detect meaningful FASTA options without changing per-source validation failures."""
+        for info in entries.values():
+            try:
+                if info['companion_fasta'] or self._sniff_file_type(info['path']) != 'hmm':
+                    return True
+            except (OSError, EOFError):
+                return True
+        return False
 
 
     def _load_manifest(self):
@@ -491,7 +544,7 @@ class UserAnnotationDBSetup:
 
 
     def _setup_entry(self, name, path, db_type, companion_fasta):
-        """Build and return manifest entry dict for one database (HMM or DIAMOND)."""
+        """Build and return manifest entry dict for one database (HMM or FASTA)."""
         if db_type == 'hmm':
             entry = self.setup_hmm_source(name, path)
             if companion_fasta:
@@ -501,16 +554,16 @@ class UserAnnotationDBSetup:
                                       f"a protein FASTA file (it starts with content expected from an "
                                       f"HMM profile or has unrecognised format). The companion file "
                                       f"must be a protein FASTA.")
-                self.run.warning(None, header=f"SETTING UP COMPANION DIAMOND: {name}", lc="cyan")
+                self.run.warning(None, header=f"SETTING UP COMPANION FASTA: {name}", lc="cyan")
                 self.run.info('Companion FASTA', companion_fasta)
-                entry['companion_diamond'] = self.setup_diamond_source(name, companion_fasta)
+                entry['companion_fasta'] = self.setup_fasta_source(name, companion_fasta)
         else:
             if companion_fasta:
                 raise ConfigError(f"A companion FASTA was provided for '{name}', but this entry is a "
-                                  f"FASTA/DIAMOND database (not an HMM profile). The companion FASTA "
+                                  f"FASTA database (not an HMM profile). The companion FASTA "
                                   f"column is only meaningful for HMM databases. Please remove the "
                                   f"companion FASTA path from the TSV row for '{name}' and try again.")
-            entry = self.setup_diamond_source(name, path)
+            entry = self.setup_fasta_source(name, path)
 
         return entry
 
@@ -892,6 +945,72 @@ class UserAnnotationDBSetup:
         return mapping
 
 
+    def setup_fasta_source(self, db_name, fasta_path):
+        """Prepare only the explicitly selected indices; annotation never builds an index."""
+        entry = {}
+        if self.fasta_program in ('diamond', 'both'):
+            entry.update(self.setup_diamond_source(db_name, fasta_path))
+        if self.fasta_program in ('blastp', 'both'):
+            entry.update(self.setup_blastp_source(db_name, fasta_path))
+        return entry
+
+
+    def setup_blastp_source(self, db_name, fasta_path):
+        """Prepare BLAST's native protein index with reversible, safe target identifiers."""
+        utils.is_this_name_OK_for_database('annotation database name', db_name)
+        self.validate_and_detect_db_type(fasta_path)
+        mapping = self._build_sequence_id_mapping(fasta_path)
+        blast_dir = os.path.join(self.output_dir, BLAST_SUBDIR, db_name)
+        if os.path.commonpath([os.path.realpath(blast_dir), os.path.realpath(fasta_path)]) == os.path.realpath(blast_dir):
+            raise ConfigError(f"Input FASTA '{fasta_path}' is inside its prepared BLAST directory. Move it elsewhere first.")
+        if os.path.exists(blast_dir):
+            raise ConfigError(f"The BLAST output directory '{blast_dir}' already exists. Move it aside before retrying setup.")
+        utils.is_program_exists('makeblastdb')
+        utils.is_program_exists('blastp')
+        filesnpaths.gen_output_directory(blast_dir, run=self.run)
+        temp_dir = filesnpaths.get_temp_directory_path()
+        success = False
+        try:
+            safe_fasta = os.path.join(temp_dir, 'proteins.faa')
+            sequences = fastalib.SequenceSource(fasta_path)
+            output = fastalib.FastaOutput(safe_fasta)
+            safe_mapping = {}
+            try:
+                while next(sequences):
+                    identifier = sequences.id.split(maxsplit=1)[0]
+                    safe_id = f'anvioua_{len(safe_mapping):08d}'
+                    safe_mapping[safe_id] = dict(mapping[identifier], original_id=identifier)
+                    output.write_id(safe_id)
+                    output.write_seq(sequences.seq)
+            finally:
+                sequences.close()
+                output.close()
+            prefix = os.path.join(blast_dir, 'database')
+            blast = BLAST(query_fasta=safe_fasta, run=self.run, progress=self.progress, num_threads=self.num_threads)
+            blast.log_file_path = os.path.join(temp_dir, f'{db_name}_makeblastdb.log')
+            blast.makedb(output_db_path=prefix, dbtype='prot')
+            index_files = sorted(os.path.join(blast_dir, filename) for filename in os.listdir(blast_dir) if filename.startswith('database.') and os.path.isfile(os.path.join(blast_dir, filename)))
+            mapping_path = os.path.join(blast_dir, 'id_mapping.json')
+            with open(mapping_path, 'w') as f:
+                json.dump(safe_mapping, f)
+            success = True
+        finally:
+            self.progress.end()
+            if success and not anvio.DEBUG:
+                shutil.rmtree(temp_dir)
+            else:
+                self.run.info('BLASTP setup output retained', temp_dir)
+        self.run.info('BLAST protein database', prefix)
+        return {
+            'type': 'fasta', 'source_path': fasta_path, 'path_format': 'relative',
+            'blast_dir': os.path.relpath(blast_dir, self.output_dir),
+            'blast_db_prefix': os.path.relpath(prefix, self.output_dir),
+            'blast_db_files': [os.path.relpath(path, self.output_dir) for path in index_files],
+            'blast_id_mapping_path': os.path.relpath(mapping_path, self.output_dir),
+            'num_sequences': len(safe_mapping), 'added_on': str(datetime.date.today()),
+        }
+
+
     def setup_diamond_source(self, db_name, fasta_path):
         """Build a DIAMOND database from a protein FASTA file."""
         utils.is_this_name_OK_for_database('annotation database name', db_name)
@@ -951,14 +1070,14 @@ class UserAnnotationRunner:
     Results for all database types are stored in the gene_functions table.
     The annotation source name encodes the search method used:
       - HMM profile databases  → source = '{db_name}_HMM'
-      - Protein FASTA databases → source = '{db_name}_DIAMOND'
+      - Protein FASTA databases → source = '{db_name}_DIAMOND' or '{db_name}_BLASTP'
 
     For HMM sources the gene_functions fields are:
       accession  — HMM model accession (ACC field) or the model name if ACC is absent
       function   — HMM model name (NAME field)
       e_value    — full-sequence E-value from HMMER
 
-    For DIAMOND sources:
+    For FASTA sources:
       accession  — target sequence ID for each reported BLASTP alignment
       function   — protein description or normalized sequence ID
       e_value    — BLASTP E-value
@@ -978,6 +1097,7 @@ class UserAnnotationRunner:
 
         A = lambda x: args.__dict__[x] if x in args.__dict__ else None
 
+        self.fasta_program = A('fasta_program') or 'diamond'
         self.contigs_db_path = A('contigs_db')
         self.annotation_db_dir = A('annotation_db_dir') or constants.default_user_annotation_data_dir
         self.database = A('database')
@@ -986,7 +1106,7 @@ class UserAnnotationRunner:
         self.force_overwrite = A('force_overwrite') or False
         self.report_path = A('report_path')
         self.cutoff_run_dir = None
-        self.cutoff_report_rows = {'hmm': {}, 'diamond': {}}
+        self.cutoff_report_rows = {engine: {} for engine in CUTOFF_REPORT_FIELDS}
         self.cutoff_report_files = {}
         self.work_dir = None
         self.aa_sequences_path = None
@@ -1005,6 +1125,10 @@ class UserAnnotationRunner:
 
     def sanity_check(self):
         _check_num_threads(self.num_threads)
+        if self.fasta_program not in ('diamond', 'blastp'):
+            raise ConfigError('--fasta-program must be diamond or blastp during annotation.')
+        if self.fasta_program == 'blastp' and self.diamond_sensitivity is not None:
+            raise ConfigError('--diamond-sensitivity applies only to --fasta-program diamond.')
         if self.report_path is not None and not str(self.report_path).strip():
             raise ConfigError('--report-path must name a nonempty directory.')
         if self.hmmer_program not in ('hmmscan', 'hmmsearch'):
@@ -1063,18 +1187,25 @@ class UserAnnotationRunner:
         else:
             selected = manifest
 
-        if self.skip_companion and not any(entry.get('type') == 'hmm' and entry.get('companion_diamond') for entry in selected.values()):
+        if self.skip_companion and not any(entry.get('type') == 'hmm' and entry.get('companion_fasta') for entry in selected.values()):
             raise ConfigError("--skip-companion was requested, but none of the selected HMM databases has a companion. "
                               "Remove --skip-companion or select a database that has a companion.")
 
-        has_diamond = any(entry['type'] == 'fasta' or (entry.get('companion_diamond') and not self.skip_companion) for entry in selected.values())
-        if not has_diamond:
-            ignored = [f"--{name.replace('_', '-')}" for name in ('min_pident', 'qcov', 'max_hsps', 'max_target_seqs', 'diamond_sensitivity')
+        has_fasta = any(entry['type'] == 'fasta' or (entry.get('companion_fasta') and not self.skip_companion) for entry in selected.values())
+        if not has_fasta:
+            ignored = [f"--{name.replace('_', '-')}" for name in ('fasta_program', 'min_pident', 'qcov', 'max_hsps', 'max_target_seqs', 'diamond_sensitivity')
                        if getattr(self.args, name, None) is not None]
             if ignored:
-                raise ConfigError(f"{', '.join(ignored)} apply to DIAMOND searches, but none is selected.")
+                raise ConfigError(f"{', '.join(ignored)} apply to FASTA searches, but none is selected.")
         if not any(entry['type'] == 'hmm' for entry in selected.values()) and getattr(self.args, 'hmmer_program', None) is not None:
             raise ConfigError('--hmmer-program was supplied, but no HMM database is selected.')
+
+        for name, entry in selected.items():
+            fasta = entry if entry['type'] == 'fasta' else entry.get('companion_fasta') if not self.skip_companion else None
+            if fasta is not None:
+                key = 'dmnd_path' if self.fasta_program == 'diamond' else 'blast_db_prefix'
+                if not fasta.get(key):
+                    raise ConfigError(f"Database '{name}' has no {self.fasta_program.upper()} index. Rebuild it with --fasta-program {self.fasta_program} or both during setup.")
 
         has_hmm = any(entry['type'] == 'hmm' for entry in selected.values())
         self.report_path = filesnpaths.check_output_directory(self.report_path or f'{self.contigs_db_path}.cutoffs', ok_if_exists=True)
@@ -1089,19 +1220,23 @@ class UserAnnotationRunner:
             self.run.warning("Anvi'o will use 'HMMER' by Eddy (doi:10.1371/journal.pcbi.1002195) to search your "
                              "contigs database against the HMM profiles in this database. When you publish your "
                              "findings, please do not forget to properly credit their work.", lc='green', header="CITATION")
-        if has_diamond:
+        if has_fasta and self.fasta_program == 'diamond':
             self.run.warning("Anvi'o will use 'DIAMOND' by Buchfink et al. (doi:10.1038/nmeth.3176) to search your "
                              "contigs database against this protein database. When you publish your findings, "
                              "please do not forget to properly credit their work.", lc='green', header="CITATION")
 
+        if has_fasta and self.fasta_program == 'blastp':
+            self.run.warning("Anvi'o will use NCBI BLAST+ by Camacho et al. (doi:10.1186/1471-2105-10-421). "
+                             "Please cite their work when publishing your findings.", lc='green', header='CITATION')
+
         self.aa_sequences_path = None
-        self.cutoff_report_rows = {'hmm': {}, 'diamond': {}}
+        self.cutoff_report_rows = {engine: {} for engine in CUTOFF_REPORT_FIELDS}
         self.cutoff_report_files = {}
         self.work_dir = filesnpaths.get_temp_directory_path()
         self.run.info('Annotation work directory', self.work_dir)
         success = False
         try:
-            self._prepare_cutoff_reports(has_hmm, has_diamond)
+            self._prepare_cutoff_reports(has_hmm, has_fasta)
             try:
                 for name, entry in selected.items():
                     self.run.warning(None, header=f"ANNOTATING WITH: {name}", lc="green")
@@ -1110,7 +1245,7 @@ class UserAnnotationRunner:
                     if db_type == 'hmm':
                         self.run_hmm_annotation(name, entry)
                     elif db_type == 'fasta':
-                        self.run_diamond_annotation(name, entry)
+                        self.run_fasta_annotation(name, entry)
                     else:
                         raise ConfigError(f"Unknown database type '{db_type}' for '{name}'. "
                                           f"Expected 'hmm' or 'fasta'. Was this manifest created by "
@@ -1135,13 +1270,13 @@ class UserAnnotationRunner:
                 self.run.info('Annotation work directory retained', self.work_dir)
 
 
-    def _prepare_cutoff_reports(self, has_hmm, has_diamond):
+    def _prepare_cutoff_reports(self, has_hmm, has_fasta):
         """Keep one persistent report directory per invocation without replacing earlier reports."""
         try:
             os.makedirs(self.report_path, exist_ok=True)
             prefix = datetime.datetime.now(datetime.timezone.utc).strftime('run_%Y%m%dT%H%M%SZ_')
             self.cutoff_run_dir = tempfile.mkdtemp(prefix=prefix, dir=self.report_path)
-            for engine, selected in (('hmm', has_hmm), ('diamond', has_diamond)):
+            for engine, selected in (('hmm', has_hmm), (self.fasta_program, has_fasta)):
                 if selected:
                     path = os.path.join(self.cutoff_run_dir, f'{engine}-cutoffs.tsv')
                     self.cutoff_report_files[engine] = open(path, 'x')
@@ -1520,16 +1655,16 @@ class UserAnnotationRunner:
 
 
     def _run_companion(self, db_name, entry):
-        companion = entry.get('companion_diamond')
+        companion = entry.get('companion_fasta')
         if companion and not self.skip_companion:
-            self.run.warning(None, header=f"COMPANION DIAMOND VALIDATION: {db_name}", lc="cyan")
-            self.run_diamond_annotation(db_name, companion)
+            self.run.warning(None, header=f"COMPANION FASTA VALIDATION: {db_name}", lc="cyan")
+            self.run_fasta_annotation(db_name, companion)
 
 
-    def run_diamond_annotation(self, db_name, entry):
-        """Search a DIAMOND database and store reported alignments in the gene_functions table.
+    def run_fasta_annotation(self, db_name, entry):
+        """Search a prepared FASTA database and store reported alignments in the gene_functions table.
 
-        Results are written with source name '{db_name}_DIAMOND'. Existing sources are
+        Results are written with source name '{db_name}_DIAMOND' or '{db_name}_BLASTP'. Existing sources are
         skipped unless replacement is requested, and are replaced only after a successful search.
 
         Parameters
@@ -1540,49 +1675,77 @@ class UserAnnotationRunner:
             Manifest entry for this database.
         """
         entry = _resolve_manifest_entry(entry, self.annotation_db_dir)
-        dmnd_path = entry.get('dmnd_path', '')
-        dmnd_base = entry.get('dmnd_base', dmnd_path.removesuffix('.dmnd'))
-
-        if not os.path.exists(dmnd_path):
-            raise ConfigError(f"The DIAMOND database for '{db_name}' no longer exists at '{dmnd_path}'. "
-                              f"Please run `anvi-setup-user-annotation-db` again.")
-
-        source_name = f'{db_name}{DIAMOND_SOURCE_SUFFIX}'
+        engine = self.fasta_program
+        source_name = f'{db_name}{DIAMOND_SOURCE_SUFFIX if engine == "diamond" else BLASTP_SOURCE_SUFFIX}'
+        required_files = [entry.get('dmnd_path', '')] if engine == 'diamond' else entry['blast_db_files'] + [entry['blast_id_mapping_path']]
+        for path in required_files:
+            if not os.path.isfile(path):
+                raise ConfigError(f"The {engine.upper()} database for '{db_name}' is incomplete: missing '{path}'. "
+                                  f"Please run `anvi-setup-user-annotation-db` again.")
         if not self._handle_existing_source(source_name):
-            self._record_skipped_source('diamond', db_name, source_name)
+            self._record_skipped_source(engine, db_name, source_name)
             return
 
         report_row = {
-            'database': db_name, 'source': source_name, 'program': 'diamond blastp',
+            'database': db_name, 'source': source_name, 'program': 'diamond blastp' if engine == 'diamond' else 'blastp',
             'e_value': self.evalue,
             'e_value_origin': 'runtime' if self.hmm_evalue_override is not None else 'shared_default',
             'min_pident': self.min_pident, 'qcov': self.qcov, 'max_target_seqs': self.max_target_seqs,
             'max_hsps': self.max_hsps, 'sensitivity': self.diamond_sensitivity, 'status': 'failed',
         }
-        self.cutoff_report_rows['diamond'][len(self.cutoff_report_rows['diamond'])] = report_row
+        if engine == 'blastp':
+            report_row.pop('sensitivity')
+        self.cutoff_report_rows[engine][len(self.cutoff_report_rows[engine])] = report_row
 
         temp_dir = self._get_source_work_dir(source_name)
         aa_sequences_path = self._get_aa_sequences_path()
 
-        tabular_output_path = os.path.join(temp_dir, f'{db_name}_diamond_results.txt')
+        # Load ID-normalization mapping if available
+        id_mapping = {}
+        mapping_path = entry.get('id_mapping_path' if engine == 'diamond' else 'blast_id_mapping_path')
+        if mapping_path and os.path.exists(mapping_path):
+            try:
+                with open(mapping_path) as f:
+                    id_mapping = json.load(f)
+            except (OSError, ValueError) as e:
+                raise ConfigError(f"Could not read ID mapping '{mapping_path}': {e}.") from e
+            if not isinstance(id_mapping, dict) or any(not isinstance(meta, dict) or not isinstance(meta.get('description', ''), str) or not isinstance(meta.get('clean_id', identifier), str) for identifier, meta in id_mapping.items()):
+                raise ConfigError(f"Invalid ID mapping '{mapping_path}': expected identifiers mapped to accession/description objects.")
 
-        diamond_log_path = os.path.join(temp_dir, f'{db_name}_diamond_blastp.log')
-        with _diamond_log(self.run, self.progress, diamond_log_path):
-            diamond = Diamond(query_fasta=aa_sequences_path,
-                              run=self.run,
-                              progress=self.progress,
-                              num_threads=self.num_threads,
+        if engine == 'blastp' and (len(id_mapping) != entry['num_sequences'] or any(not meta.get('clean_id') or not isinstance(meta.get('original_id'), str) or not meta['original_id'] for meta in id_mapping.values())):
+            raise ConfigError(f"Invalid BLASTP ID mapping '{mapping_path}'. Restore the matching setup directory before annotating.")
+
+        tabular_output_path = os.path.join(temp_dir, f'{db_name}_{engine}_results.txt')
+        log_path = os.path.join(temp_dir, f'{db_name}_{engine}_blastp.log')
+        if engine == 'diamond':
+            self._search_diamond(entry, aa_sequences_path, tabular_output_path, log_path, temp_dir)
+        else:
+            self._search_blastp(entry, aa_sequences_path, tabular_output_path, log_path)
+        if not os.path.isfile(tabular_output_path):
+            raise ConfigError(f"{engine.upper()} produced no output for '{db_name}'. Check '{log_path}'.")
+
+        functions_dict = self.parse_fasta_tabular_output(tabular_output_path, db_name, id_mapping)
+
+        if not functions_dict:
+            self.run.warning(f"No {engine.upper()} hits found for '{db_name}'. Registering an empty functional source.")
+        self._store_functions(source_name, functions_dict)
+        report_row['status'] = 'completed'
+
+        self.run.info('Results stored in', f"gene_functions table (source: '{source_name}')")
+
+
+    def _search_diamond(self, entry, query_path, output_path, log_path, temp_dir):
+        """Run the existing DIAMOND search with its native defaults."""
+        with _diamond_log(self.run, self.progress, log_path):
+            diamond = Diamond(query_fasta=query_path, run=self.run, progress=self.progress, num_threads=self.num_threads,
                               outfmt='6 qseqid sseqid pident length mismatch gapopen qstart qend sstart send evalue bitscore qlen')
             diamond.tmp_dir = temp_dir
-            diamond.target_fasta = dmnd_base
-            diamond.tabular_output_path = tabular_output_path
+            diamond.target_fasta = entry.get('dmnd_base', entry['dmnd_path'].removesuffix('.dmnd'))
+            diamond.tabular_output_path = output_path
             diamond.max_target_seqs = self.max_target_seqs
-
             diamond.evalue = self.evalue
-
             if self.min_pident is not None:
                 diamond.min_pct_id = self.min_pident
-
             extra_params = []
             if self.max_target_seqs == 0:
                 extra_params.append('--max-target-seqs 0')
@@ -1594,37 +1757,28 @@ class UserAnnotationRunner:
                 extra_params.append(f'--max-hsps {self.max_hsps}')
             if extra_params:
                 diamond.additional_params_for_blastp = ' '.join(extra_params)
-
             diamond.blastp()
 
-        if not os.path.exists(tabular_output_path):
-            raise ConfigError(f"DIAMOND blastp produced no output for '{db_name}'. "
-                              f"Check the log file at '{diamond_log_path}' for details.")
 
-        # Load ID-normalization mapping if available
-        id_mapping = {}
-        mapping_path = entry.get('id_mapping_path')
-        if mapping_path and os.path.exists(mapping_path):
-            try:
-                with open(mapping_path) as f:
-                    id_mapping = json.load(f)
-            except (OSError, ValueError) as e:
-                raise ConfigError(f"Could not read ID mapping '{mapping_path}': {e}.") from e
-            if not isinstance(id_mapping, dict) or any(not isinstance(meta, dict) or not isinstance(meta.get('description', ''), str) or not isinstance(meta.get('clean_id', identifier), str) for identifier, meta in id_mapping.items()):
-                raise ConfigError(f"Invalid ID mapping '{mapping_path}': expected identifiers mapped to accession/description objects.")
-
-        functions_dict = self.parse_diamond_tabular_output(tabular_output_path, db_name, id_mapping)
-
-        if not functions_dict:
-            self.run.warning(f"No DIAMOND hits found for '{db_name}'. Registering an empty functional source.")
-        self._store_functions(source_name, functions_dict)
-        report_row['status'] = 'completed'
-
-        self.run.info('Results stored in', f"gene_functions table (source: '{source_name}')")
+    def _search_blastp(self, entry, query_path, output_path, log_path):
+        """Use the native BLAST driver without changing any shared driver defaults."""
+        blast = BLAST(query_fasta=query_path, target_fasta=entry['blast_db_prefix'], search_program='blastp',
+                      run=self.run, progress=self.progress, num_threads=self.num_threads)
+        blast.log_file_path = log_path
+        blast.search_output_path = output_path
+        blast.evalue = self.evalue
+        blast.max_target_seqs = self.max_target_seqs or entry['num_sequences']
+        extra_params = ['-task blastp']
+        if self.qcov is not None:
+            extra_params.append(f'-qcov_hsp_perc {self.qcov}')
+        if self.max_hsps:
+            extra_params.append(f'-max_hsps {self.max_hsps}')
+        blast.additional_params_for_blast = ' '.join(extra_params)
+        blast.blast(outputfmt='6 qseqid sseqid pident length mismatch gapopen qstart qend sstart send evalue bitscore qlen nident')
 
 
-    def parse_diamond_tabular_output(self, tabular_output_path, db_name, id_mapping=None):
-        """Parse DIAMOND blastp outfmt 6 output and return a gene_functions dict.
+    def parse_fasta_tabular_output(self, tabular_output_path, db_name, id_mapping=None):
+        """Parse protein search outfmt 6 output and return a gene_functions dict.
 
         Uses id_mapping (built at setup time from FASTA headers) to:
           - normalize the accession (clean_id from auto-detected format)
@@ -1634,9 +1788,9 @@ class UserAnnotationRunner:
           accession = database accession with version and isoform suffixes preserved
           function  = FASTA description, or the accession when no description is available
 
-        Preserve every alignment reported by DIAMOND, including multiple targets or HSPs.
+        Preserve every reported alignment passing the requested identity filter, including multiple targets or HSPs.
         """
-        source_name = f'{db_name}{DIAMOND_SOURCE_SUFFIX}'
+        source_name = f'{db_name}{DIAMOND_SOURCE_SUFFIX if self.fasta_program == "diamond" else BLASTP_SOURCE_SUFFIX}'
         if id_mapping is None:
             id_mapping = {}
 
@@ -1651,20 +1805,30 @@ class UserAnnotationRunner:
                     continue
                 fields = line.rstrip('\r\n').split('\t')
                 try:
-                    if len(fields) not in (12, 13) or not fields[1]:
-                        raise ValueError('expected 12 or 13 columns and a target identifier')
+                    expected = (12, 13) if self.fasta_program == 'diamond' else (14,)
+                    if len(fields) not in expected or not fields[1]:
+                        raise ValueError(f'expected {expected} columns and a target identifier')
                     qseqid = str(int(fields[0]))
                     sseqid = fields[1]
                     pident = float(fields[2])
                     aln_len = int(fields[3])
                     evalue = float(fields[10])
                     bitscore = float(fields[11])
-                    qlen = int(fields[12]) if len(fields) == 13 else None
+                    qlen = int(fields[12]) if len(fields) >= 13 else None
+                    nident = int(fields[13]) if self.fasta_program == 'blastp' else None
+                    if nident is not None and not 0 <= nident <= aln_len:
+                        raise ValueError('invalid identical-residue count')
                     if int(qseqid) < 0 or aln_len < 1 or (qlen is not None and qlen < 1) or not all(math.isfinite(v) for v in (pident, evalue, bitscore)) or not 0 <= pident <= 100 or evalue < 0:
                         raise ValueError('invalid identifier, alignment length, or numeric score')
                 except (ValueError, OverflowError) as e:
-                    raise ConfigError(f"Invalid DIAMOND output at row {line_num} of '{tabular_output_path}': {e}.") from e
+                    raise ConfigError(f"Invalid {self.fasta_program.upper()} output at row {line_num} of '{tabular_output_path}': {e}.") from e
 
+                if self.fasta_program == 'blastp':
+                    sseqid = sseqid.removeprefix('lcl|')
+                    if sseqid not in id_mapping:
+                        raise ConfigError(f"Unknown BLASTP target '{sseqid}' at row {line_num}. Restore the matching ID mapping.")
+                    if self.min_pident is not None and 100 * nident / aln_len < self.min_pident:
+                        continue
                 meta = id_mapping.get(sseqid, {})
                 clean_id = meta.get('clean_id', _auto_normalize_id(sseqid))
                 # Legacy mappings may contain entry-name fragments or stripped versions.

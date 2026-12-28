@@ -660,6 +660,12 @@ ANVIO_ARTIFACTS ={
         "provided_by_anvio": True,
         "provided_by_user": False
     },
+    "user-annotation-blastp-cutoffs-txt": {
+        "name": "USER ANNOTATION BLASTP CUTOFFS",
+        "type": "TXT",
+        "provided_by_anvio": True,
+        "provided_by_user": False
+    },
     "user-annotation-sources-txt": {
         "name": "USER ANNOTATION SOURCES",
         "type": "TXT",

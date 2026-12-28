@@ -17,10 +17,10 @@ __version__ = anvio.__version__
 __authors__ = ['l-gallucci', 'iwilkie']
 __requires__ = ['contigs-db', 'user-annotation-db']
 __provides__ = ['functions']
-__can_provide__ = ['user-annotation-hmm-cutoffs-txt', 'user-annotation-diamond-cutoffs-txt']
+__can_provide__ = ['user-annotation-hmm-cutoffs-txt', 'user-annotation-diamond-cutoffs-txt', 'user-annotation-blastp-cutoffs-txt']
 __description__ = ("Run custom functional annotation using databases prepared by "
                    "`anvi-setup-user-annotation-db`. HMM sources are searched with "
-                   "hmmscan/hmmsearch and DIAMOND sources with diamond blastp. All "
+                   "hmmscan/hmmsearch and FASTA sources with DIAMOND or NCBI BLASTP. All "
                    "results are stored in the gene_functions table.")
 
 
@@ -51,8 +51,8 @@ def get_args():
         'help': "Directory prepared by anvi-setup-user-annotation-db. Default: %(default)s"}))
     groupA.add_argument(*anvio.A('min-e-value'), **anvio.K('min-e-value', {
         'default': SUPPRESS,
-        'help': f"E-value for DIAMOND and HMM fallback searches. Embedded TC/GA/NC cutoffs are preserved. "
-                f"When omitted, DIAMOND uses {anvio.K('min-e-value')['default']:g} and HMM sources retain their setup fallback."}))
+        'help': f"E-value for FASTA and HMM fallback searches. Embedded TC/GA/NC cutoffs are preserved. "
+                f"When omitted, FASTA searches use {anvio.K('min-e-value')['default']:g} and HMM sources retain their setup fallback."}))
 
 
     groupB = parser.add_argument_group("DATABASE SELECTION",
@@ -64,13 +64,13 @@ def get_args():
                              "databases in the annotation directory are used. Use 'all' to run "
                              "every database explicitly.")
     groupB.add_argument('--skip-companion', default=False, action='store_true',
-                        help="Skip companion DIAMOND searches for the selected HMM databases. "
-                             "Standalone DIAMOND databases are still searched. Requires at least "
+                        help="Skip companion FASTA searches for the selected HMM databases. "
+                             "Standalone FASTA databases are still searched. Requires at least "
                              "one selected HMM database with a companion.")
 
     groupR = parser.add_argument_group("CUTOFF REPORTS", "Reports are always generated in a new subdirectory for each invocation.")
     groupR.add_argument('--report-path', default=None, metavar='DIR',
-                        help="Parent folder for persistent HMM and DIAMOND cutoff reports. "
+                        help="Parent folder for persistent HMM, DIAMOND, and BLASTP cutoff reports. "
                              "Default: <contigs-db>.cutoffs beside the contigs database. "
                              "Each invocation creates a new run directory; previous reports are preserved.")
 
@@ -86,20 +86,21 @@ def get_args():
                                 "produce warnings. Other models keep their embedded cutoffs or evalue fallback.")
 
 
-    groupD = parser.add_argument_group("DIAMOND OPTIONS", "Applies only to DIAMOND-based databases.")
+    groupD = parser.add_argument_group("FASTA OPTIONS", "Applies to standalone protein FASTA databases and enabled HMM companions.")
+    groupD.add_argument('--fasta-program', default=SUPPRESS, choices=['diamond', 'blastp'],
+                        help="Protein search engine: diamond (default) or NCBI blastp. Requires the matching prepared index. "
+                             "Sources are stored separately as NAME_DIAMOND or NAME_BLASTP.")
     groupD.add_argument('--max-target-seqs', default=SUPPRESS, type=int, metavar='INT',
-                        help="Maximum number of target sequences DIAMOND reports per query gene. Default: 1. Use 0 for all targets.")
+                        help="Maximum target sequences per query gene. Default: 1. Use 0 for all reference targets.")
     groupD.add_argument('--min-pident', default=None, type=float, metavar='FLOAT',
-                        help="Minimum percent identity for DIAMOND hits (0–100). Hits below this "
-                             "threshold are discarded before being stored in the gene_functions "
-                             "table. Applies only to DIAMOND searches.")
+                        help="Minimum identity percentage (0–100). DIAMOND filters during search; BLASTP alignments "
+                             "are filtered before import, after BLAST's target/HSP limits have been applied.")
     groupD.add_argument('--qcov', default=None, type=float, metavar='FLOAT',
-                        help="Minimum query coverage for DIAMOND blastp hits (0–100 percent). "
-                             "Hits where the aligned region covers less than this fraction of the "
-                             "query sequence are discarded. Applies only to DIAMOND searches.")
+                        help="Minimum query coverage percentage (0–100). BLASTP uses per-HSP query coverage.")
     groupD.add_argument('--max-hsps', default=None, type=int, metavar='INT',
-                        help="Maximum number of HSPs per target sequence per query for DIAMOND blastp. "
-                             "Applies only to DIAMOND searches. Default: DIAMOND's built-in default.")
+                        help="Maximum HSPs per target/query pair. Use 0 for all HSPs. Omit to use the chosen engine's "
+                             "native default; BLASTP has no HSP limit by default.")
+    groupD = parser.add_argument_group("DIAMOND OPTIONS", "Applies only with --fasta-program diamond.")
     groupD.add_argument('--diamond-sensitivity', default=None, metavar='MODE',
                         choices=['fast', 'mid-sensitive', 'sensitive', 'very-sensitive', 'ultra-sensitive'],
                         help="DIAMOND sensitivity mode. Options (slowest = most sensitive): "

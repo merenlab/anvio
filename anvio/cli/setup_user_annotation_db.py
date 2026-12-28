@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 
 import sys
+from argparse import SUPPRESS
 
 import anvio
 
@@ -48,7 +49,7 @@ def get_args():
                              "optionally 'companion_fasta'. Each row describes one database. 'name' is a "
                              "unique identifier, 'path' is the HMM profile or protein FASTA file, and the "
                              "optional 'companion_fasta' is a protein FASTA of the sequences that built "
-                             "the HMM profiles (enables cross-validation with DIAMOND when running). "
+                             "the HMM profiles (enables searching with DIAMOND or BLASTP when running). "
                              "HMM profiles (.hmm or .hmm.gz) and protein FASTA files (.faa, .fasta, .fa, "
                              ".fas) are both accepted. Lines starting with '#' are treated as comments.")
 
@@ -61,6 +62,9 @@ def get_args():
     }))
 
     groupC = parser.add_argument_group("OPTIONS")
+    groupC.add_argument('--fasta-program', default=SUPPRESS, choices=['diamond', 'blastp', 'both'],
+                        help="Prepare protein FASTA indices for DIAMOND (default), NCBI BLASTP, or both. "
+                             "Applies to standalone FASTA sources and HMM companions. Both prepares separate indices.")
     groupC.add_argument(*anvio.A('num-threads'), **anvio.K('num-threads'))
     groupC.add_argument(*anvio.A('min-e-value'), **anvio.K('min-e-value', {
         'help': "Fallback E-value for HMM models without TC/GA/NC cutoffs. Default: %(default)g."}))
