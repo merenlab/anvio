@@ -42,8 +42,8 @@ did not search that source, and its previous thresholds are unknown. This includ
 empty sources. Use `--force-overwrite` to run the source again; a new report directory is created automatically.
 
 On an error, the report includes sources reached so far. A completed HMM source stays completed
-if a later source or its DIAMOND companion fails. Sources not reached are absent. An error
-before model metadata can be read may produce no rows for that source. DIAMOND searches do
+if a later source or its FASTA companion fails. Sources not reached are absent. An error
+before model metadata can be read may produce no rows for that source. FASTA searches do
 not produce HMM model rows.
 
 ## Keeping the report
@@ -59,8 +59,9 @@ anvi-run-user-annotation --contigs-db %(contigs-db)s \
                          --report-path CUTOFF_REPORTS
 {{ codestop }}
 
-DIAMOND sources, including HMM companions, have a separate
-%(user-annotation-diamond-cutoffs-txt)s in the same run directory. Reports survive temporary
+FASTA sources, including HMM companions, have a separate
+%(user-annotation-diamond-cutoffs-txt)s or %(user-annotation-blastp-cutoffs-txt)s in the same
+run directory, according to the selected engine. Reports survive temporary
 workspace cleanup. Keep them alongside your invocation and results for recording your Methods.
 
 Searches share a single exported protein FASTA within one managed workspace. Successful runs

@@ -19,9 +19,10 @@ The program reads a %(user-annotation-sources-txt)s that maps a unique name to a
   the accession so downstream steps are never blocked. Clean accessions are written into both
   `genes.txt` and the copied HMM headers. Numeric version suffixes such as `PF00001.23` are preserved.
 
-* **Protein FASTA files** — calls `diamond makedb` to build a binary DIAMOND search database.
+* **Protein FASTA files** — builds a DIAMOND index by default. `--fasta-program blastp` uses
+  NCBI `makeblastdb`; `--fasta-program both` prepares separate indices for both engines.
   FASTA headers are parsed at setup time to build a per-sequence ID-normalization mapping stored
-  alongside the `.dmnd` file. Common database formats are auto-detected and normalized without any
+  alongside the selected search index. Common database formats are auto-detected and normalized without any
   user input (see *ID normalization* below).
 
 All prepared databases and their metadata are recorded in a `manifest.json` file inside the
@@ -43,7 +44,7 @@ The %(user-annotation-sources-txt)s input is a plain tab-delimited text file wit
 |--------|----------|-------------|
 | `name` | yes | A unique identifier for this database. Used as the base of the annotation source name inside the contigs database (see *Source naming* below). |
 | `path` | yes | Absolute or relative path to the HMM profile file or protein FASTA file. |
-| `companion_fasta` | no | Path to a protein FASTA file containing the sequences that were used to build the HMM profiles. When provided, setup also builds a DIAMOND database from this FASTA so that %(anvi-run-user-annotation)s runs both an HMM search and a DIAMOND search in a single call. Useful for cross-validating HMM hits against their source sequences. Only valid for HMM entries; supplying it for a FASTA-only entry raises an error. |
+| `companion_fasta` | no | Path to a protein FASTA file containing the sequences that were used to build the HMM profiles. When provided, setup also prepares this FASTA for the selected engine so that %(anvi-run-user-annotation)s runs both an HMM search and a DIAMOND or BLASTP search in a single call. Useful for cross-validating HMM hits against their source sequences. Only valid for HMM entries; supplying it for a FASTA-only entry raises an error. |
 
 Database names are validated with anvi'o's standard database-name validator: use ASCII
 letters, digits, and underscores, and do not start with a digit. Commas and spaces are invalid.
@@ -75,7 +76,7 @@ HMM; `>` prefix for FASTA). If the extension and content disagree, an error is r
 The first ten FASTA sequences are checked for invalid protein characters and nucleotide-only
 content (A, C, G, T, U, N). `.fna` and `.fna.gz` files are rejected. This is a sanity check,
 not a proof of sequence type: very short proteins composed only of those letters may be
-ambiguous, and errors beyond the sampled sequences may still be caught by DIAMOND.
+ambiguous, and errors beyond the sampled sequences may still be caught by the selected search engine.
 The same checks apply to companion FASTA files.
 
 ## Source naming in the contigs database
@@ -86,9 +87,10 @@ search method immediately visible, the annotation source name carries a suffix:
 | File type | Annotation source name |
 |-----------|----------------------|
 | HMM profile | `{name}_HMM` (e.g. `MyHMMs_HMM`) |
-| Protein FASTA | `{name}_DIAMOND` (e.g. `MyProteins_DIAMOND`) |
+| Protein FASTA, DIAMOND | `{name}_DIAMOND` (e.g. `MyProteins_DIAMOND`) |
+| Protein FASTA, BLASTP | `{name}_BLASTP` (e.g. `MyProteins_BLASTP`) |
 
-When a companion FASTA is provided for an HMM entry, both `{name}_HMM` and `{name}_DIAMOND`
+When a companion FASTA is provided for an HMM entry, `{name}_HMM` and the selected engine's FASTA source
 appear in the gene_functions table after running %(anvi-run-user-annotation)s.
 
 ## Noise cutoff strategy for HMM profiles
@@ -131,7 +133,7 @@ per-model thresholds. Use `--report-path` during annotation to change the report
 the prepared HMM threshold is preserved. Default values come from anvi'o's shared
 argument definition rather than module-specific constants.
 
-## DIAMOND ID normalization
+## FASTA ID normalization
 
 When setting up a protein FASTA database the program parses every FASTA header and auto-detects
 the format to produce a clean, human-readable accession. No user configuration is required.
@@ -148,7 +150,7 @@ the format to produce a clean, human-readable accession. No user configuration i
 | plain `recA` | unchanged | `recA` |
 
 The protein description (everything after the first space in the FASTA header) is stored in an
-ID-mapping JSON file alongside the `.dmnd` database. At run time this description is used as the
+ID-mapping JSON file alongside the prepared database. At run time this description is used as the
 `function` field in the gene_functions table, so results read as human-friendly text rather than
 raw database identifiers.
 
@@ -210,6 +212,40 @@ anvi-setup-user-annotation-db --input-tsv %(user-annotation-sources-txt)s \
                                --num-threads 8
 {{ codestop }}
 
+## Choosing a FASTA search engine
+
+The setup and runner both accept `--fasta-program`. Setup accepts `diamond` (the default),
+`blastp`, or `both`; the runner accepts `diamond` (the default) or `blastp`. This choice applies
+to every standalone FASTA and HMM companion in that invocation. HMM searches are unaffected.
+For an HMM-only input without companions, omit this option.
+
+Prepare both indices so either engine can be selected later:
+
+{{ codestart }}
+anvi-setup-user-annotation-db --input-tsv %(user-annotation-sources-txt)s \
+                               --annotation-db-dir %(user-annotation-db)s \
+                               --fasta-program both
+anvi-run-user-annotation --contigs-db %(contigs-db)s \
+                         --annotation-db-dir %(user-annotation-db)s \
+                         --fasta-program blastp
+{{ codestop }}
+
+BLASTP uses NCBI's native protein database; DIAMOND uses its `.dmnd` database. A shared BLAST
+index is supported only by DIAMOND builds compiled with BLAST-database support, which cannot
+be assumed from the version number. This implementation therefore prepares separate indices.
+`both` requires both toolchains and more disk space; `blastp` requires only `makeblastdb` and
+`blastp` for FASTA preparation and annotation.
+
+BLAST target IDs are replaced with internal identifiers during preparation and restored through
+`blast/<name>/id_mapping.json` during annotation. This prevents NCBI's interpretation of FASTA
+identifier syntax from changing accessions, version suffixes, isoforms, or descriptions.
+The internal identifiers are never stored as functional annotations. Keep the mapping with the index.
+
+Annotation uses only prepared files and never builds an index or writes logs into the prepared
+database directory. Selecting an engine without its index raises an error before any searches.
+To add another engine to an already registered name, remove that prepared entry and rebuild it
+with `--fasta-program both`; existing annotations in the contigs database are retained.
+
 ## Adding databases to an existing directory
 
 If the output directory already has a `manifest.json`, running setup again with a new `--input-tsv`
@@ -247,6 +283,7 @@ anvi-setup-user-annotation-db --remove MyOldHMMs
 Both commands use the default annotation directory unless `--annotation-db-dir` points elsewhere.
 Removing or resetting prepared databases does not remove annotations already stored in a %(contigs-db)s.
 
+`--fasta-program` cannot be combined with `--list` or `--remove`.
 `--list` and `--remove` are mutually exclusive. Empty removal names and nonpositive thread
 counts are rejected. Removal refuses paths outside the annotation directory, including
 paths reached through symlinks. `--reset` refuses to proceed if it would delete the input TSV,
@@ -265,6 +302,10 @@ annotation_dbs/
 │       ├── noise_cutoff_terms.txt
 │       ├── reference.txt
 │       └── target.txt
+├── blast/
+│   └── MyProteins/               # present when BLASTP was selected
+│       ├── database.*            # native makeblastdb index files
+│       └── id_mapping.json       # internal ID → original accession and description
 └── diamond/
     ├── MyProteins.dmnd            # binary DIAMOND database
     ├── MyProteins_id_mapping.json # sseqid → {clean_id, description}
@@ -274,17 +315,19 @@ annotation_dbs/
 Prepared paths in `manifest.json` are relative to this output directory, so the complete
 directory can be moved or shared and used from another working directory. Original input
 paths are retained as provenance. Removing a database also deletes its ID mapping and,
-for HMM entries, the companion DIAMOND database and its mapping.
+for HMM entries, every prepared companion index and its mapping. BLAST source directories
+contain all index components and are removed together; original FASTA inputs are retained.
 
 ## Requirements
 
-* `diamond` must be installed and in `PATH` when setting up FASTA-based databases or companion
-  FASTA entries.
+* `diamond` must be installed and in `PATH` for `--fasta-program diamond` or `both`.
+* NCBI `makeblastdb` and `blastp` must be installed and in `PATH` for `blastp` or `both`.
 * `hmmscan` or `hmmsearch` must be available when later running %(anvi-run-user-annotation)s
   with HMM-based databases.
 
 The setup and runner both use `--annotation-db-dir`; the former `--output-dir` setup option
 is no longer accepted. New manifest entries use input type `fasta`; prepared binary files
-remain DIAMOND databases and the runner also accepts legacy entries with type `diamond`.
-Successful DIAMOND setup logs are removed from temporary storage; failed or `--debug`
+use the selected engine's format. The runner also accepts legacy entries with type `diamond`
+and the earlier `companion_diamond` manifest key.
+Successful FASTA setup logs are removed from temporary storage; failed or `--debug`
 runs retain their temporary directory and print its location.

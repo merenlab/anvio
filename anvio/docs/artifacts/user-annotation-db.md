@@ -15,6 +15,10 @@ protein FASTA files.
 │       ├── noise_cutoff_terms.txt
 │       ├── reference.txt
 │       └── target.txt
+├── blast/
+│   └── <db_name>/                # present when BLASTP was selected
+│       ├── database.*            # all native makeblastdb components
+│       └── id_mapping.json       # safe internal IDs mapped to original headers
 └── diamond/
     ├── <db_name>.dmnd             # binary DIAMOND database
     └── <db_name>_id_mapping.json  # accessions and descriptions from FASTA headers
@@ -40,7 +44,7 @@ protein FASTA files.
       "-E 1e-15": ["ModelC"]
     },
     "added_on": "2026-05-20",
-    "companion_diamond": {
+    "companion_fasta": {
       "type": "fasta",
       "path_format": "relative",
       "source_path": "/original/path/to/sequences.faa",
@@ -70,13 +74,13 @@ from another working directory. Keep its internal layout unchanged. `source_path
 the original input for provenance and is not required at run time. Legacy manifests using
 the standard `hmm/` and `diamond/` layout are also resolved at the new location.
 
-The `companion_diamond` sub-entry is only present when a `companion_fasta` column was supplied
+The `companion_fasta` sub-entry is only present when a `companion_fasta` column was supplied
 in the input TSV for an HMM database. When present, %(anvi-run-user-annotation)s runs both
-an HMM search and a DIAMOND search, producing two sources in the `gene_functions` table:
-`MyHMMs_HMM` and `MyHMMs_DIAMOND`.
+an HMM search and the selected FASTA search, producing two sources in the `gene_functions` table:
+`MyHMMs_HMM` and either `MyHMMs_DIAMOND` or `MyHMMs_BLASTP`.
 
 Pass `--skip-companion` to the runner to omit the companion search while keeping selected
-standalone DIAMOND databases active. The copied HMM header and `genes.txt` contain the same
+standalone FASTA databases active. The copied HMM header and `genes.txt` contain the same
 clean accession, with numeric version suffixes preserved; the original HMM model name is retained.
 
 New manifests describe input types as `hmm` or `fasta`. Legacy `diamond` entries are
@@ -84,6 +88,31 @@ accepted as FASTA sources. Annotation logs and intermediates are stored in one t
 workspace per invocation, with a folder per source and cutoff group. Successful runs remove
 it unless `--debug` is requested; failed runs retain it. These files are not stored inside
 the prepared database directory.
+
+## FASTA engines and BLAST indices
+
+The JSON above illustrates the default DIAMOND preparation. `--fasta-program blastp` during
+setup instead adds `blast_dir`, `blast_db_prefix`, `blast_db_files`, and
+`blast_id_mapping_path`, together with the sequence count. `blast_db_files` lists every
+index component produced by the installed `makeblastdb`; their names and number may vary
+with the BLAST database format. `--fasta-program both` records both sets of index fields.
+All prepared BLAST paths are relative to the annotation directory. Keep every component and
+the ID mapping when moving or sharing it. Original inputs are not needed during annotation.
+
+BLAST's index is prepared from safe internal target IDs. Its ID mapping records `original_id`,
+`clean_id`, and `description` for each one, restoring the original accession and description
+on import. Internal IDs are never used as annotation accessions. A missing or invalid mapping
+is an error. DIAMOND continues to use its existing header mapping and native `.dmnd` format.
+
+The runner chooses `diamond` by default or `blastp` with `--fasta-program`. It verifies that
+the selected sources and companions have that engine's index before searching; it never
+creates indices at run time. Both engines can populate distinct sources in the same
+%(contigs-db)s. Removing an entry deletes all its prepared indices and mappings, including
+companions, and leaves contigs annotations unchanged.
+
+Legacy manifests with `type: diamond` or the former `companion_diamond` key remain readable.
+The current `companion_fasta` sub-entry is an engine-neutral prepared FASTA database;
+it is distinct from the original input TSV's companion file path.
 
 ## Inspecting model cutoffs
 
@@ -121,7 +150,8 @@ assigns the named models to custom TC searches. Neither rewrites this prepared m
 The runner automatically writes a %(user-annotation-hmm-cutoffs-txt)s with the effective
 flag, numerical thresholds, and provenance for every searched model, including runtime
 overrides and models without hits. DIAMOND searches have a separate
-%(user-annotation-diamond-cutoffs-txt)s with their thresholds and search parameters. Reports
+%(user-annotation-diamond-cutoffs-txt)s with their thresholds and search parameters. BLASTP
+searches write %(user-annotation-blastp-cutoffs-txt)s instead. Reports
 are stored in a new run directory under `<contigs-db>.cutoffs/`, or under the parent folder
 chosen with `--report-path`. Skipped sources have summary rows without claiming earlier
 thresholds. Keep these reports and the invocation with your results. See

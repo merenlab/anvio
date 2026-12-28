@@ -14,13 +14,14 @@ The annotation source name always encodes the search method used:
 | Source type | Source name in gene_functions | Example |
 |-------------|-------------------------------|---------|
 | HMM profile | `{name}_HMM` | `MyHMMs_HMM` |
-| Protein FASTA | `{name}_DIAMOND` | `MyProteins_DIAMOND` |
+| Protein FASTA, DIAMOND | `{name}_DIAMOND` | `MyProteins_DIAMOND` |
+| Protein FASTA, BLASTP | `{name}_BLASTP` | `MyProteins_BLASTP` |
 
-When an HMM database was set up with a companion FASTA, both `{name}_HMM` and `{name}_DIAMOND`
+When an HMM database was set up with a companion FASTA, `{name}_HMM` and the selected engine's FASTA source
 are populated in a single run.
 
-Use `--skip-companion` to search the selected HMM profiles without their companion DIAMOND
-databases. Standalone DIAMOND entries selected through `--database` are still searched.
+Use `--skip-companion` to search the selected HMM profiles without their companion FASTA
+databases. Standalone FASTA entries selected through `--database` are still searched.
 This flag requires at least one selected HMM entry with a companion; otherwise a configuration
 error explains that the flag has no effect. Existing companion annotations are left unchanged.
 
@@ -52,24 +53,24 @@ without the flag — only the ones that need overwriting require it.
 | `function` | `{model_name}` — original model NAME field, preserved to match custom cutoff files |
 | `e_value` | Full-sequence E-value from HMMER |
 
-### DIAMOND sources
+### FASTA sources
 
 | Column | Content |
 |--------|---------|
-| `source` | `{db_name}_DIAMOND` |
+| `source` | `{db_name}_DIAMOND` or `{db_name}_BLASTP` |
 | `accession` | Database accession (e.g. UniProt `P12345`), with numeric version and isoform suffixes preserved |
 | `function` | `{description}` from the FASTA header, or the normalized sequence ID |
 | `e_value` | BLASTP E-value |
 
-The `description` in the DIAMOND `function` field is taken from the FASTA header line built at
+The `description` in the FASTA `function` field is taken from the FASTA header line built at
 setup time (everything after the first space). If no description was present in the header the
-normalized ID is used instead. The source suffix (`_HMM` or `_DIAMOND`) identifies the search
+normalized ID is used instead. The source suffix (`_HMM`, `_DIAMOND`, or `_BLASTP`) identifies the search
 method; no `[HMM]` or `[DMND]` prefix is added to the function description.
-`--qcov` filters DIAMOND hits by query coverage.
+`--qcov` filters hits by query coverage using the selected engine's coverage option.
 
-Malformed DIAMOND rows, non-finite scores, invalid identifiers, and invalid alignment lengths
-raise a configuration error before results are stored. Blank lines are ignored. Every alignment reported by DIAMOND is imported without an additional best-hit filter,
-including multiple targets per query and multiple HSPs when requested.
+Malformed search rows, non-finite scores, invalid identifiers, and invalid alignment lengths
+raise a configuration error before results are stored. Blank lines are ignored. Every reported alignment passing the requested identity filter is imported without an additional
+best-hit filter, including multiple targets per query and multiple HSPs when requested.
 
 Accession cleanup for HMM sources happens at setup time in the copied profile, before HMMER
 runs. Both prepared metadata and HMM headers carry the same accession. There is no SQL or
@@ -109,15 +110,16 @@ No report flag is required. Each invocation creates a new persistent run directo
 folder called `CONTIGS.db.cutoffs/`. The timestamped run directories preserve reports from
 previous invocations, including when `--force-overwrite` replaces annotations.
 
-Two separate reports are generated, according to the engines selected:
+Separate reports are generated for the engines selected:
 
 | Report | Contents |
 |--------|----------|
 | %(user-annotation-hmm-cutoffs-txt)s (`hmm-cutoffs.tsv`) | One row per searched HMM model, with the effective flag, sequence/domain bit-score thresholds or E-value, provenance, and source status. |
 | %(user-annotation-diamond-cutoffs-txt)s (`diamond-cutoffs.tsv`) | One row per DIAMOND source, including companions, with E-value, identity/coverage filters, target/HSP limits, sensitivity, and source status. |
+| %(user-annotation-blastp-cutoffs-txt)s (`blastp-cutoffs.tsv`) | One row per BLASTP source, including companions, with E-value, identity/coverage filters, target/HSP limits, and source status. |
 
 A HMM-only selection produces only `hmm-cutoffs.tsv`; a FASTA-only selection produces only
-`diamond-cutoffs.tsv`. A source skipped because its annotation already exists contributes
+`diamond-cutoffs.tsv` or `blastp-cutoffs.tsv`, according to `--fasta-program`. A source skipped because its annotation already exists contributes
 one `skipped_existing` summary row with blank threshold and program fields: the current
 invocation did not search that source and cannot reconstruct its earlier parameters.
 
@@ -128,7 +130,7 @@ source or companion fails. Sources not reached are absent; an error before a sou
 can be prepared may leave no rows for it. Keep the reports and the invocation with your results
 when documenting your Methods.
 
-Use `--report-path` to choose another parent folder for both reports:
+Use `--report-path` to choose another parent folder for all selected reports:
 
 {{ codestart }}
 anvi-run-user-annotation --contigs-db %(contigs-db)s \
@@ -254,27 +256,59 @@ anvi-run-user-annotation --contigs-db %(contigs-db)s \
                           --force-overwrite
 {{ codestop }}
 
-## DIAMOND options
+## FASTA search options
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--min-e-value` / `-e` | Shared anvi'o default for FASTA; prepared fallback for HMM | E-value cutoff for DIAMOND and HMM fallback searches; embedded TC/GA/NC remain unchanged. |
-| `--max-target-seqs` | `1` | Number of target sequences DIAMOND reports per query; `0` reports all targets. Every output alignment is stored. |
+| `--fasta-program` | `diamond` | Select `diamond` or NCBI `blastp` for standalone FASTA sources and enabled companions. The corresponding index must already be prepared. |
+| `--min-e-value` / `-e` | Shared anvi'o default for FASTA; prepared fallback for HMM | E-value cutoff for FASTA and HMM fallback searches; embedded TC/GA/NC remain unchanged. |
+| `--max-target-seqs` | `1` | Maximum target sequences per query; `0` reports all targets. Every alignment passing the requested filters is stored. |
 | `--min-pident` | none | Minimum percent identity (0–100). Hits below this threshold are discarded. |
 | `--qcov` | none | Minimum query coverage (0–100%%). Hits where the aligned region covers less than this fraction of the query sequence are discarded. |
-| `--max-hsps` | DIAMOND default | Maximum HSPs per target/query pair; `0` reports all alternative HSPs. |
-| `--diamond-sensitivity` | DIAMOND default | Sensitivity mode: `fast`, `mid-sensitive`, `sensitive`, `very-sensitive`, `ultra-sensitive`. |
+| `--max-hsps` | Selected engine's default | Maximum HSPs per target/query pair; `0` reports all alternative HSPs. |
+| `--diamond-sensitivity` | DIAMOND default | DIAMOND only. Sensitivity mode: `fast`, `mid-sensitive`, `sensitive`, `very-sensitive`, `ultra-sensitive`. |
 
-An explicit `--min-e-value` applies to DIAMOND searches and to HMM models using an E-value
+An explicit `--min-e-value` applies to FASTA searches and to HMM models using an E-value
 fallback. When omitted, FASTA searches use the shared anvi'o default and HMM sources retain
 the threshold saved during setup. Embedded TC/GA/NC cutoffs always take priority.
 
 E-values must be finite and greater than zero; percent identity and query coverage must be
 finite and between 0 and 100. Thread counts must be positive integers. `--max-target-seqs` and `--max-hsps` must be
 nonnegative integers; zero requests all targets or HSPs, respectively.
-DIAMOND-specific options require a selected DIAMOND source (including an enabled companion).
+FASTA options require a selected FASTA source (including an enabled companion).
+`--diamond-sensitivity` is rejected with `--fasta-program blastp`.
 Likewise, `--hmmer-program` requires a selected HMM source. Inapplicable options and an empty
 `--database` selection raise an error instead of being silently ignored.
+
+### NCBI BLASTP behaviour
+
+Prepare the BLASTP index with `--fasta-program blastp` or `both` during setup, then select it
+explicitly during annotation. Prepared DIAMOND-only directories continue to work unchanged
+with the default engine. There is no automatic engine fallback or index conversion.
+
+{{ codestart }}
+anvi-run-user-annotation --contigs-db %(contigs-db)s \
+                         --annotation-db-dir %(user-annotation-db)s \
+                         --database MyProteins --fasta-program blastp \
+                         --max-target-seqs 10
+{{ codestop }}
+
+BLASTP runs NCBI's `blastp` task. `--max-target-seqs 0` is translated to the reference sequence
+count, because NCBI requires a positive limit. Positive limits, including values above five,
+are passed directly to BLASTP. For `--max-hsps`, omission keeps the native default and `0`
+requests no HSP limit; BLASTP has no HSP limit by default. DIAMOND's existing defaults are unchanged.
+
+`--qcov` uses BLASTP's per-HSP `-qcov_hsp_perc` filter. BLASTP has no native percent-identity
+option for protein searches, so `--min-pident` filters its output before import, using the
+exact identical-residue count divided by alignment length. BLASTP applies its target/HSP
+limits first; an identity filter can therefore leave fewer targets than requested, without
+refilling from lower-ranked alignments. DIAMOND continues to use its native identity filter.
+
+The engines have different search algorithms, statistical estimates, tie handling, and native
+defaults. Their results are not promised to be identical. Accessions and descriptions follow
+the same normalization rules for both engines; BLASTP requires its setup-time ID mapping.
+Annotations from both engines can coexist, and `--force-overwrite` replaces only the selected
+engine's source. HMM annotations and other engine sources are retained.
 
 ## Checking what databases are available
 
@@ -305,7 +339,7 @@ anvi-export-functions --contigs-db %(contigs-db)s --annotation-sources MyHMMs_HM
   Legacy manifests using the standard `hmm/` and `diamond/` layout are also resolved at the
   new location. Original input paths are retained only as provenance.
 * Each invocation creates one managed workspace. Protein sequences are exported once and
-  shared by HMMER and DIAMOND searches. Source folders contain outputs and logs; mixed HMM
+  shared by HMMER and the selected FASTA engine. Source folders contain outputs and logs; mixed HMM
   sources have a subfolder per cutoff group. Successful runs remove the workspace unless
   `--debug` is requested. Failed runs retain it and print one root path. The persistent
   cutoff reports are preserved independently of workspace cleanup.
@@ -313,4 +347,4 @@ anvi-export-functions --contigs-db %(contigs-db)s --annotation-sources MyHMMs_HM
   `--max-hsps` also preserves alternative alignments for the same target. Some anvi'o views
   display only the best annotation even when multiple rows are stored.
 * Use `--min-e-value` instead of the former `--evalue`. The old option and colon cutoff
-  syntax are no longer accepted. Legacy manifest entries with type `diamond` remain readable.
+  syntax are no longer accepted. Legacy manifest entries with type `diamond` and the former `companion_diamond` key remain readable.

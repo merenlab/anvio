@@ -14,7 +14,7 @@ Optional third column:
 
 | Column | Description |
 |--------|-------------|
-| `companion_fasta` | Path to a protein FASTA containing the sequences used to build an HMM database. When provided, %(anvi-setup-user-annotation-db)s also builds a DIAMOND database; the annotation runner produces a second source `<name>_DIAMOND` in the `gene_functions` table. |
+| `companion_fasta` | Path to a protein FASTA containing the sequences used to build an HMM database. When provided, %(anvi-setup-user-annotation-db)s also builds indices for its selected `--fasta-program` (`diamond`, `blastp`, or `both`); the annotation runner produces a second source `<name>_DIAMOND` or `<name>_BLASTP` in the `gene_functions` table. |
 
 ## Example
 
@@ -32,3 +32,7 @@ The example is displayed as a Markdown table; save the input as TAB-delimited te
 The input has no `type` or `db` column: setup detects HMM versus protein FASTA from file
 extension and content. The `database` column belongs to the separate custom trusted-cutoff
 TSV accepted by %(anvi-run-user-annotation)s through `--cut-tc`.
+
+The runner selects one FASTA engine per invocation with `--fasta-program diamond` (default)
+or `--fasta-program blastp`. This applies to standalone FASTA entries and enabled companions.
+HMM searches remain independent. Prepare `both` during setup to allow either engine later.

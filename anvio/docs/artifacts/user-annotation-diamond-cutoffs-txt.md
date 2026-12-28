@@ -1,7 +1,8 @@
 A TAB-delimited report produced automatically by %(anvi-run-user-annotation)s for selected
 DIAMOND databases and enabled HMM companions. `diamond-cutoffs.tsv` records one row per
 DIAMOND annotation source, rather than one row per hit. HMM thresholds are recorded separately
-in %(user-annotation-hmm-cutoffs-txt)s.
+in %(user-annotation-hmm-cutoffs-txt)s. With `--fasta-program blastp`, the runner produces
+%(user-annotation-blastp-cutoffs-txt)s instead.
 
 ## Format
 
@@ -44,7 +45,7 @@ its DIAMOND companion have independent statuses and are written to their respect
 
 Reports are generated automatically in a new persistent run directory under
 `<contigs-db>.cutoffs/`, beside the contigs database. `--report-path DIR` chooses another
-parent folder for both report types. Previous runs and existing files are preserved, including
+parent folder for all selected report types. Previous runs and existing files are preserved, including
 with `--force-overwrite`. Only reports for the selected engines are generated.
 
 {{ codestart }}
