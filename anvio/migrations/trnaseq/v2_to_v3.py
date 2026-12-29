@@ -35,7 +35,7 @@ def migrate(db_path):
                             t.trnaseq_trimmed_placements_table_types)
 
     progress.update("Dealing with the self table")
-    trnaseq_db.set_meta_value('trimmed_placements_recorded', False)
+    trnaseq_db.set_meta_value('all_trimmed_placements_recorded', False)
 
     progress.update("Updating version")
     trnaseq_db.remove_meta_key_value_pair('version')
