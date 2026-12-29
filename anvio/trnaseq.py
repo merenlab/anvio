@@ -5087,9 +5087,17 @@ class TRNASeqDataset(object):
         self.progress.new("Writing tRNA-seq db table of trimmed tRNA seqs")
         self.progress.update("...")
 
+        # Tc_nontrna count as tRNA if their Nc joined M.
+        names_Nq = {name_Nq for seq_M in self.dict_M.values() for name_Nq in seq_M.names_Nq}
+        dict_Tc_in_M = {name_T: seq_T for name_T, seq_T in self.dict_Tc_nontrna.items()
+                        if names_Nq.intersection(seq_T.names_N)}
+
         rows = []
-        for info_T, dict_T in zip(('full_profile', 'truncated_profile', 'mapped', 'indel_aligned'),
-                                  (self.dict_Tf, self.dict_Tc_trna, self.dict_Tm, self.dict_Ti)):
+        for info_T, dict_T in (('full_profile', self.dict_Tf),
+                               ('truncated_profile', self.dict_Tc_trna),
+                               ('truncated_profile_indel_aligned', dict_Tc_in_M),
+                               ('mapped', self.dict_Tm),
+                               ('indel_aligned', self.dict_Ti)):
             for seq_T in dict_T.values():
                 termini_3prime = ''
                 read_counts_3prime_termini = ''
@@ -5098,7 +5106,7 @@ class TRNASeqDataset(object):
                         termini_3prime += string_3prime_terminus + ','
                         read_counts_3prime_termini += str(read_count) + ','
 
-                if info_T != 'truncated_profile':
+                if not isinstance(seq_T, TrimmedTruncatedProfileSequence):
                     uniq_with_xtra_5prime_count = seq_T.uniq_with_xtra_5prime_count
                     read_with_xtra_5prime_count = seq_T.read_with_xtra_5prime_count
                 else:
@@ -5305,9 +5313,8 @@ class TRNASeqDataset(object):
         added to M with indels, nts at its ends that were not aligned to M are cut off. M does not
         count T if T is only in these ends.
 
-        Tc_nontrna are not in the table, because the database does not have their strings. They are
-        only in Nc, and a seed only has the reads of Nc that joined M with indels, so it should be
-        rare for a seed to count them more than once."""
+        Tc_nontrna are in the table if their Nc joined M. Other Nc are not in the database, so the
+        table does not show if T is also in one of these."""
         self.progress.new("Writing tRNA-seq db table of trimmed tRNA seq placements")
         self.progress.update("...")
 
@@ -5325,9 +5332,10 @@ class TRNASeqDataset(object):
                 placement_in_Nu_dict[(name_T, name_Nf)] = (start_T_in_Nu, stop_T_in_Nu, None)
 
         rows = []
-        for name_T, seq_T in chain(
-            self.dict_Tf.items(), self.dict_Tc_trna.items(), self.dict_Tm.items()):
-            names_holders = [name_holder_of_N_dict[name_N] for name_N in seq_T.names_N]
+        for name_T, seq_T in chain(self.dict_Tf.items(), self.dict_Tc_trna.items(),
+                                   self.dict_Tc_nontrna.items(), self.dict_Tm.items()):
+            names_holders = [name_holder_of_N_dict[name_N] for name_N in seq_T.names_N
+                             if name_N in name_holder_of_N_dict]
             for name_holder in dict.fromkeys(names_holders):
                 if name_holder in dict_M:
                     placement = dict_M[name_holder].T_placement_dict.get(name_T) or (None, None, None)
@@ -6952,7 +6960,9 @@ class DatabaseMerger(object):
         The reads that are kept become specific to the seed if every Nu and M that T is in belongs
         to the seed. They stay nonspecific if one of these seqs is in another seed or in none, as
         when its seed was dropped for lacking an anticodon. They also stay nonspecific if the 5'
-        check removed Nb from an M that T is in, because T may also be in one of those Nb.
+        check removed Nb from an M that T is in, because T may also be in one of those Nb. An Nc
+        that did not join M can have T, too, but it is not considered, because it does not count as
+        tRNA and is not in the database.
 
         Returns
         =======
