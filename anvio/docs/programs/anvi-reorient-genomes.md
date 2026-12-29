@@ -17,7 +17,7 @@ The default usage is simple, which will simply instruct anvi'o to **take care of
                            --output-dir REORIENTED-FASTA-FILES/
 {{ codestop }}
 
-Another option is to tell anvi'o to **use a specific genome as reference** to to orient all others:
+Another option is to tell anvi'o to **use a specific genome as reference** to orient all others:
 
 {{ codestart }}
 anvi-reorient-genomes --fasta-txt %(fasta-txt)s \
