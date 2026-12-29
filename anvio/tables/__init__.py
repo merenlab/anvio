@@ -258,6 +258,18 @@ metabolite_abundances_table_types     = [      'text'      ,     'text'    ,    
 
 ####################################################################################################
 #
+#     ADDITIONAL TABLE DESCRIPTIONS FOR THE TRNASEQ VARIANT OF THE PROFILE DATABASE
+#
+####################################################################################################
+
+# only in profile databases of specific coverage, and only if `anvi-merge-trnaseq` could assign the
+# reads of all samples to seeds
+trna_seed_read_counts_table_name      = 'trna_seed_read_counts'
+trna_seed_read_counts_table_structure = ['contig_name', 'sample_name', 'assigned_read_count', 'own_read_count']
+trna_seed_read_counts_table_types     = [   'text'    ,     'text'   ,       'numeric'      ,     'numeric'   ]
+
+####################################################################################################
+#
 #     DESCRIPTIONS FOR TABLES THAT ARE BOTH IN CONTIGS and PROFILE DATABASES
 #
 ####################################################################################################
@@ -494,6 +506,7 @@ table_requires_unique_entry_id = {'self': False,
                                   gene_level_normalized_coverages_table_name: True,
                                   trna_seed_feature_table_name: False,
                                   trna_gene_hits_table_name: False,
+                                  trna_seed_read_counts_table_name: True,
                                   item_additional_data_table_name: True,
                                   layer_additional_data_table_name: True,
                                   variable_codons_table_name: True,
