@@ -3273,6 +3273,17 @@ class TRNASeqDataset(object):
             with open(intermed_file_path, 'rb') as f:
                 setattr(self, intermed_file_key, pkl.load(f))
 
+        # Earlier versions of `anvi-trnaseq` only recorded where M has T that are also in other
+        # seqs, or did not record this at all. The T that M is named after is only in this M.
+        if checkpoint_name == 'indels' and any(
+            name_M not in (getattr(seq_M, 'T_placement_dict', None) or {})
+            for name_M, seq_M in self.dict_M.items()):
+            self.progress.end()
+            raise ConfigError("The \"indels\" checkpoint was written by an earlier version of `anvi-trnaseq`, and lacks "
+                              "information that is now stored in the tRNA-seq database. Please use "
+                              "`--load-checkpoint profile` instead, with the parameters of the original run. Add "
+                              "`--write-checkpoints` to replace the old files.")
+
         # The database is incomplete until this run has replaced the tables of the previous one.
         trnaseq_db = dbops.TRNASeqDatabase(self.trnaseq_db_path, quiet=True)
         trnaseq_db.db.remove_meta_key_value_pair('all_trimmed_placements_recorded')
