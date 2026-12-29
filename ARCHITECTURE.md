@@ -99,7 +99,7 @@ The core data model. Each analysis type has its own versioned SQLite database fi
 | `pan` | 21 | `PanDatabase` | Gene clusters from pangenomics |
 | `genes` | 8 | `GenesDatabase` | Gene-level stats split out from profile |
 | `structure` | 4 | `StructureDatabase` | Protein 3D structure predictions |
-| `trnaseq` | 2 | `TRNASeqDatabase` | tRNA-seq profiling |
+| `trnaseq` | 3 | `TRNASeqDatabase` | tRNA-seq profiling |
 | `genomestorage` | 7 | (HDF5-based) | Multi-genome storage for pangenomics |
 
 Version numbers live in `anvio/version.py`. Changing them without a corresponding migration script in `anvio/migrations/` will break existing databases (see note on implementation consdierations for migration scripts later in this document).

@@ -1336,9 +1336,9 @@ class ModifiedSequence(object):
         containing their T is an Nb or Nq of M. Reads are otherwise counted as in the `init` methods
         of Nf and Ni.
 
-        Nonspecific reads are also counted in other N, and `anvi-merge-trnaseq` can join these with
-        M in a seed. The location in M of each nonspecific T is recorded so that the merge can find
-        and remove the extra counts of its reads."""
+        The location of each T in M is recorded. Nonspecific reads are also counted in other N, and
+        `anvi-merge-trnaseq` can join these with M in a seed. It uses the locations to find and
+        remove the extra counts of these reads."""
         self.names_Nb = tuple(self.names_Nb)
         names_N_in_M = set(self.names_Nb + self.names_Nq)
 
@@ -1377,6 +1377,8 @@ class ModifiedSequence(object):
                 names_counted_T.add(name_T)
                 seq_T = dict_T[name_T]
                 read_count = seq_T.read_count
+                T_placement_dict[name_T] = (
+                    start_Nb_in_M + start_T_in_Nb, start_Nb_in_M + stop_T_in_Nb, None)
                 if names_N_in_M.issuperset(seq_T.names_N):
                     spec_read_count += read_count
                     spec_covs_Nb[start_T_in_Nb: stop_T_in_Nb] += read_count
@@ -1393,7 +1395,6 @@ class ModifiedSequence(object):
                             for string_5prime, extension_read_count in seq_T.long_5prime_extension_dict.items():
                                 spec_long_5prime_extension_dict[string_5prime] += extension_read_count
                 else:
-                    T_placement_dict[name_T] = (start_Nb_in_M + start_T_in_Nb, start_Nb_in_M + stop_T_in_Nb, None)
                     nonspec_read_count += read_count
                     nonspec_covs_Nb[start_T_in_Nb: stop_T_in_Nb] += read_count
                     if isinstance(seq_T, TrimmedMappedSequence):
@@ -1437,7 +1438,7 @@ class ModifiedSequence(object):
             nonspec_insert_covs_Ni = np.zeros(len(insert_starts_Ni), dtype=int)
             spec_del_covs_Ni = np.zeros(len(del_starts_Ni), dtype=int)
             nonspec_del_covs_Ni = np.zeros(len(del_starts_Ni), dtype=int)
-            nonspec_T_in_Ni_dict = {}
+            T_in_Ni_dict = {}
             for (seq_Ti, seqs_Ui), start_Ti_in_Ni in zip(seqs_Ti_with_Ui, seq_Ni.starts_T_in_N):
                 names_uncounted_T = set([seq_Ui.orig_U.name_T for seq_Ui in seqs_Ui]).difference(names_counted_T)
                 if not names_uncounted_T:
@@ -1455,11 +1456,11 @@ class ModifiedSequence(object):
                         spec_seqs_Ui.append(seq_Ui)
                     else:
                         nonspec_seqs_Ui.append(seq_Ui)
-                        # The 3' terminus of Ui includes the nts cut from the 3' end of T.
-                        length_3prime_cut = seq_Ui.length_3prime_terminus
-                        if not is_mapped:
-                            length_3prime_cut -= seq_Ui.orig_U.length_3prime_terminus
-                        nonspec_T_in_Ni_dict[name_T] = (start_Ti_in_Ni, stop_Ti_in_Ni, length_3prime_cut)
+                    # The 3' terminus of Ui includes the nts cut from the 3' end of T.
+                    length_3prime_cut = seq_Ui.length_3prime_terminus
+                    if not is_mapped:
+                        length_3prime_cut -= seq_Ui.orig_U.length_3prime_terminus
+                    T_in_Ni_dict[name_T] = (start_Ti_in_Ni, stop_Ti_in_Ni, length_3prime_cut)
                 for is_spec, seqs_Ui_to_count in ((True, spec_seqs_Ui), (False, nonspec_seqs_Ui)):
                     if not seqs_Ui_to_count:
                         continue
@@ -1601,7 +1602,7 @@ class ModifiedSequence(object):
 
                 nt_pos_M += 1
 
-            for name_T, (start_Ti_in_Ni, stop_Ti_in_Ni, length_3prime_cut) in nonspec_T_in_Ni_dict.items():
+            for name_T, (start_Ti_in_Ni, stop_Ti_in_Ni, length_3prime_cut) in T_in_Ni_dict.items():
                 T_placement_dict[name_T] = get_trimmed_indel_sequence_placement(
                     len(dict_T[name_T].string), start_Ti_in_Ni, stop_Ti_in_Ni, length_3prime_cut, positions_Ni_in_M)
 
@@ -3272,9 +3273,20 @@ class TRNASeqDataset(object):
             with open(intermed_file_path, 'rb') as f:
                 setattr(self, intermed_file_key, pkl.load(f))
 
+        # Earlier versions of `anvi-trnaseq` only recorded where M has T that are also in other
+        # seqs, or did not record this at all. The T that M is named after is only in this M.
+        if checkpoint_name == 'indels' and any(
+            name_M not in (getattr(seq_M, 'T_placement_dict', None) or {})
+            for name_M, seq_M in self.dict_M.items()):
+            self.progress.end()
+            raise ConfigError("The \"indels\" checkpoint was written by an earlier version of `anvi-trnaseq`, and lacks "
+                              "information that is now stored in the tRNA-seq database. Please use "
+                              "`--load-checkpoint profile` instead, with the parameters of the original run. Add "
+                              "`--write-checkpoints` to replace the old files.")
+
         # The database is incomplete until this run has replaced the tables of the previous one.
         trnaseq_db = dbops.TRNASeqDatabase(self.trnaseq_db_path, quiet=True)
-        trnaseq_db.db.remove_meta_key_value_pair('trimmed_placements_recorded')
+        trnaseq_db.db.remove_meta_key_value_pair('all_trimmed_placements_recorded')
         trnaseq_db.disconnect()
 
         with open(self.analysis_summary_path, 'a') as f:
@@ -5086,9 +5098,17 @@ class TRNASeqDataset(object):
         self.progress.new("Writing tRNA-seq db table of trimmed tRNA seqs")
         self.progress.update("...")
 
+        # Tc_nontrna count as tRNA if their Nc joined M.
+        names_Nq = {name_Nq for seq_M in self.dict_M.values() for name_Nq in seq_M.names_Nq}
+        dict_Tc_in_M = {name_T: seq_T for name_T, seq_T in self.dict_Tc_nontrna.items()
+                        if names_Nq.intersection(seq_T.names_N)}
+
         rows = []
-        for info_T, dict_T in zip(('full_profile', 'truncated_profile', 'mapped', 'indel_aligned'),
-                                  (self.dict_Tf, self.dict_Tc_trna, self.dict_Tm, self.dict_Ti)):
+        for info_T, dict_T in (('full_profile', self.dict_Tf),
+                               ('truncated_profile', self.dict_Tc_trna),
+                               ('truncated_profile_indel_aligned', dict_Tc_in_M),
+                               ('mapped', self.dict_Tm),
+                               ('indel_aligned', self.dict_Ti)):
             for seq_T in dict_T.values():
                 termini_3prime = ''
                 read_counts_3prime_termini = ''
@@ -5097,7 +5117,7 @@ class TRNASeqDataset(object):
                         termini_3prime += string_3prime_terminus + ','
                         read_counts_3prime_termini += str(read_count) + ','
 
-                if info_T != 'truncated_profile':
+                if not isinstance(seq_T, TrimmedTruncatedProfileSequence):
                     uniq_with_xtra_5prime_count = seq_T.uniq_with_xtra_5prime_count
                     read_with_xtra_5prime_count = seq_T.read_with_xtra_5prime_count
                 else:
@@ -5294,9 +5314,9 @@ class TRNASeqDataset(object):
 
 
     def write_trimmed_placements_table(self):
-        """Write a table of the T that are in more than one Nu or M. Each of these seqs counts the
-        reads of T. If `anvi-merge-trnaseq` joins some of them in a seed, it uses the table to count
-        the reads only once.
+        """Write a table of the Nu and M that each T is in. If T is in several, each of them counts
+        the reads of T. If `anvi-merge-trnaseq` joins some of these in a seed, it uses the table to
+        count the reads only once.
 
         There is a row for each Nu or M that T is in, with the start and stop of T in that seq. A
         CIGAR string is added if T has an indel compared to M, or if T extends past the 3' end of M.
@@ -5304,43 +5324,30 @@ class TRNASeqDataset(object):
         added to M with indels, nts at its ends that were not aligned to M are cut off. M does not
         count T if T is only in these ends.
 
-        Tc_nontrna are not in the table, because the database does not have their strings. They are
-        only in Nc, and a seed only has the reads of Nc that joined M with indels, so it should be
-        rare for a seed to count them more than once."""
+        Tc_nontrna are in the table if their Nc joined M. Other Nc are not in the database, so the
+        table does not show if T is also in one of these."""
         self.progress.new("Writing tRNA-seq db table of trimmed tRNA seq placements")
         self.progress.update("...")
 
-        dict_Nf = self.dict_Nf
         dict_M = self.dict_M
-        # Nq are no longer in the dict of Nf.
-        name_M_of_Nq_dict = {name_Nq: seq_M.name for seq_M in dict_M.values() for name_Nq in seq_M.names_Nq}
-
-        names_holders_dict = {}
-        for name_T, seq_T in chain(self.dict_Tf.items(), self.dict_Tc_trna.items(), self.dict_Tm.items()):
-            names_holders = []
-            for name_N in seq_T.names_N:
-                if name_N in dict_Nf:
-                    names_M = dict_Nf[name_N].names_M
-                    name_holder = names_M[0] if names_M else name_N
-                else:
-                    name_holder = name_M_of_Nq_dict[name_N]
-                if name_holder not in names_holders:
-                    names_holders.append(name_holder)
-            if len(names_holders) > 1:
-                names_holders_dict[name_T] = names_holders
-
+        # Relate each N to the Nu or M that has it. Nq are no longer in the dict of Nf.
+        name_holder_of_N_dict = {name_Nq: seq_M.name
+                                 for seq_M in dict_M.values() for name_Nq in seq_M.names_Nq}
         placement_in_Nu_dict = {}
-        for seq_Nf in dict_Nf.values():
+        for name_Nf, seq_Nf in self.dict_Nf.items():
             if seq_Nf.names_M:
+                name_holder_of_N_dict[name_Nf] = seq_Nf.names_M[0]
                 continue
-            name_Nu = seq_Nf.name
+            name_holder_of_N_dict[name_Nf] = name_Nf
             for name_T, start_T_in_Nu, stop_T_in_Nu in zip(seq_Nf.names_T, seq_Nf.starts_T_in_N, seq_Nf.stops_T_in_N):
-                if name_T in names_holders_dict:
-                    placement_in_Nu_dict[(name_T, name_Nu)] = (start_T_in_Nu, stop_T_in_Nu, None)
+                placement_in_Nu_dict[(name_T, name_Nf)] = (start_T_in_Nu, stop_T_in_Nu, None)
 
         rows = []
-        for name_T, names_holders in names_holders_dict.items():
-            for name_holder in names_holders:
+        for name_T, seq_T in chain(self.dict_Tf.items(), self.dict_Tc_trna.items(),
+                                   self.dict_Tc_nontrna.items(), self.dict_Tm.items()):
+            names_holders = [name_holder_of_N_dict[name_N] for name_N in seq_T.names_N
+                             if name_N in name_holder_of_N_dict]
+            for name_holder in dict.fromkeys(names_holders):
                 if name_holder in dict_M:
                     placement = dict_M[name_holder].T_placement_dict.get(name_T) or (None, None, None)
                 else:
@@ -5360,7 +5367,7 @@ class TRNASeqDataset(object):
                 rows)
         # This is False in a database migrated from an earlier version, which has an empty table. It
         # has to be written last, because `anvi-merge-trnaseq` refuses a database without it.
-        trnaseq_db.db.set_meta_value('trimmed_placements_recorded', True)
+        trnaseq_db.db.set_meta_value('all_trimmed_placements_recorded', True)
         trnaseq_db.disconnect()
 
         self.progress.end()
@@ -6125,9 +6132,10 @@ class DatabaseMerger(object):
             row_count_M = trnaseq_db.db.get_row_counts_from_table('modified')
             trnaseq_db.disconnect()
 
-            # `anvi-trnaseq` writes `trimmed_placements_recorded` last. A database migrated from an
-            # earlier version always has it, so also check the table of M, the last in that version.
-            if ('trimmed_placements_recorded' not in trnaseq_db_info_dict
+            # `anvi-trnaseq` writes `all_trimmed_placements_recorded` last. A database migrated from
+            # an earlier version always has it, so also check the table of M, the last in that
+            # version.
+            if ('all_trimmed_placements_recorded' not in trnaseq_db_info_dict
                 or 'count_M' not in trnaseq_db_info_dict
                 or row_count_M < int(trnaseq_db_info_dict['count_M'])):
                 incomplete_db_paths.append(trnaseq_db_path)
@@ -6963,7 +6971,9 @@ class DatabaseMerger(object):
         The reads that are kept become specific to the seed if every Nu and M that T is in belongs
         to the seed. They stay nonspecific if one of these seqs is in another seed or in none, as
         when its seed was dropped for lacking an anticodon. They also stay nonspecific if the 5'
-        check removed Nb from an M that T is in, because T may also be in one of those Nb.
+        check removed Nb from an M that T is in, because T may also be in one of those Nb. An Nc
+        that did not join M can have T, too, but it is not considered, because it does not count as
+        tRNA and is not in the database.
 
         Returns
         =======
@@ -6993,7 +7003,8 @@ class DatabaseMerger(object):
         removed_read_count = 0
         specific_read_count = 0
         for trnaseq_db_path, sample_id in zip(self.trnaseq_db_paths, self.trnaseq_db_sample_ids):
-            if not int(self.trnaseq_dbs_info_dict[trnaseq_db_path]['trimmed_placements_recorded']):
+            trnaseq_db_info_dict = self.trnaseq_dbs_info_dict[trnaseq_db_path]
+            if not int(trnaseq_db_info_dict['all_trimmed_placements_recorded']):
                 unplaced_sample_ids.append(sample_id)
                 continue
             if sample_id not in sample_ids_with_shared_seeds:
