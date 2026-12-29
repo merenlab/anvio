@@ -8597,6 +8597,28 @@ class ResultTabulator(object):
             zero_cov_contigs_df = spec_profile_db.db.get_table_as_dataframe('zero_coverage_contigs', error_if_no_data=False)
         else:
             zero_cov_contigs_df = pd.DataFrame()
+
+        read_count_columns_dict = {}
+        if tables.trna_seed_read_counts_table_name in spec_profile_db.db.get_table_names():
+            absent_read_count_columns = ['0.0', '0.0', '0']
+            sample_total_assigned_read_count_dict = dict(zip(sample_names, map(int, get_meta_value(
+                'sample_total_assigned_read_count', try_as_type_int=False).split(', '))))
+            read_count_rows = spec_profile_db.db.get_table_as_list_of_tuples(
+                tables.trna_seed_read_counts_table_name)
+            for _, contig_name, sample_name, assigned_read_count, own_read_count in read_count_rows:
+                total_assigned_read_count = sample_total_assigned_read_count_dict[sample_name]
+                read_count_columns_dict[(contig_name, sample_name)] = [
+                    str(round(float(assigned_read_count), 1)),
+                    str(round(assigned_read_count / total_assigned_read_count, 8)),
+                    str(own_read_count)]
+        else:
+            absent_read_count_columns = ['', '', '']
+            self.run.warning(f"The profile database of specific coverage does not have the number "
+                             f"of reads assigned to each seed, so the columns for assigned and own "
+                             f"reads will be empty in '{self.spec_seed_out_path}'. Rerun "
+                             f"`anvi-merge-trnaseq` to get the numbers. If it warns that the "
+                             f"tRNA-seq databases of some samples were migrated, rerun "
+                             f"`anvi-trnaseq` on these samples first.")
         spec_profile_db.disconnect()
         mean_spec_cov_df = mean_spec_cov_df[['item', 'layer', 'value']]
         if not zero_cov_contigs_df.empty:
@@ -8695,7 +8717,10 @@ class ResultTabulator(object):
                            "sample_name",
                            "mean_coverage",
                            "relative_mean_coverage",
-                           "relative_discriminator_coverage") + tuple(self.ordinal_dict.keys())
+                           "relative_discriminator_coverage",
+                           "assigned_read_count",
+                           "relative_assigned_read_count",
+                           "own_read_count") + tuple(self.ordinal_dict.keys())
         spec_middle_header = "\t".join(("", ) * (len(spec_top_header) - len(self.ordinal_dict))
                                        + tuple(map(str, range(1, len(self.ordinal_dict) + 1)))) + "\n"
         spec_bottom_header = "\t".join(("", ) * (len(spec_top_header) - len(self.canonical_dict))
@@ -8762,6 +8787,8 @@ class ResultTabulator(object):
                                                                                        sample_mean_spec_covs,
                                                                                        sample_rel_mean_spec_covs,
                                                                                        sample_rel_discriminator_spec_covs):
+                read_count_columns = read_count_columns_dict.get((contig_name, sample_name),
+                                                                 absent_read_count_columns)
                 spec_contig_output_rows.append([str(gene_callers_id),
                                                 contig_name,
                                                 anticodon,
@@ -8777,12 +8804,14 @@ class ResultTabulator(object):
                                                 sample_name,
                                                 str(round(mean_spec_cov, 1)),
                                                 str(rel_mean_cov),
-                                                str(rel_discriminator_cov)])
+                                                str(rel_discriminator_cov),
+                                                *read_count_columns])
 
             if do_nonspec:
                 nonspec_contig_output_rows = []
                 for spec_contig_output_row, mean_nonspec_cov in zip(spec_contig_output_rows, sample_mean_nonspec_covs):
-                    nonspec_contig_output_rows.append(spec_contig_output_row[: -3] + [str(round(mean_nonspec_cov, 1))])
+                    # Leave out the columns that are only in the specific table.
+                    nonspec_contig_output_rows.append(spec_contig_output_row[: -6] + [str(round(mean_nonspec_cov, 1))])
 
             feature_start_in_seq = None
             feature_stop_in_seq = None

@@ -1,6 +1,18 @@
 This tabular file contains data on the specific coverages of tRNA-seq seeds.
 
-Specific coverage represents reads that are assigned uniquely to a tRNA seed. See the %(trnaseq-profile-db)s artifact for a fuller explanation of specific versus nonspecific coverage. The rows and columns of this table are identical to %(seeds-non-specific-txt)s except the type of coverage data reported in each.
+Specific coverage represents reads that are unique to a single tRNA seed. See the %(trnaseq-profile-db)s artifact for a fuller explanation of specific versus nonspecific coverage. The rows of this table are identical to %(seeds-non-specific-txt)s except the type of coverage data reported in each. The columns are the same, except that only this table has `relative_mean_coverage`, `relative_discriminator_coverage`, and the three columns for numbers of reads described below.
+
+Three columns report numbers of reads rather than coverages. See %(trnaseq-profile-db)s for how reads are assigned to seeds.
+
+| Column | Content |
+| --- | --- |
+| `assigned_read_count` | Number of reads assigned to the seed. It can have decimals, because a read that fits multiple seeds is divided among them. |
+| `relative_assigned_read_count` | Assigned reads of the seed divided by all assigned reads of the sample, which include those of seeds left out due to `--max-reported-trna-seeds` in %(anvi-merge-trnaseq)s. Use this column to compare the abundance of a tRNA between samples of the same merge and treatment. |
+| `own_read_count` | Number of assigned reads that are not divided among seeds. The fewer there are, the less certain is the number of assigned reads. |
+
+A seed can have coverage but no assigned reads. This usually happens if one sample only has shorter reads of a tRNA than another sample. The shorter sequence can then form its own seed, although it is the same as the end of a longer seed. Its reads fit both seeds, and are assigned to the longer one. Conversely, a seed can have assigned reads in a sample in which it has no coverage, like the longer seed in the sample with the shorter reads. The coverage of a seed in a sample only comes from sequences of that sample, while reads are assigned by comparing them with the sequences of all samples.
+
+These columns are empty if the %(trnaseq-profile-db)s is from an earlier version of %(anvi-merge-trnaseq)s, which then has to be run again. They are also empty if the %(trnaseq-db)s of any sample was migrated from version 2, because it lacks the record of which sequences contain each read. %(anvi-merge-trnaseq)s names these samples, and %(anvi-trnaseq)s has to be run on them again. %(anvi-integrate-trnaseq)s and %(anvi-compute-trnaseq-functional-affinity)s use these columns, and stop with an error if they are empty.
 
 This file is produced by %(anvi-tabulate-trnaseq)s. The artifact for that program describes this and related tables in detail.
 
@@ -8,7 +20,7 @@ This tab-delimited file can be easily manipulated by the user. It is required in
 
 ## Example
 
-The seeds shown in this table are also shown in the %(seeds-non-specific-txt)s example. Modifications from these seeds are shown in the %(modifications-txt)s example.
+The seeds shown in this table are also shown in the %(seeds-non-specific-txt)s example. Modifications from these seeds are shown in the %(modifications-txt)s example. The table was made before the columns for numbers of reads were added.
 
 | gene_callers_id | contig_name | anticodon | aa | domain | phylum | class | order | family | genus | species | taxon_percent_id | sample_name | mean_coverage | relative_mean_coverage | relative_discriminator_coverage | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 17a | 18 | 19 | 20 | 20a | 20b | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44.01 | 44.02 | 44.03 | 44.04 | 44.05 | 44.06 | 44.07 | 44.08 | 44.09 | 44.1 | 44.11 | 44.12 | 44.13 | 44.14 | 44.15 | 44.16 | 44.17 | 44.18 | 44.19 | 44.2 | 44.21 | 44.22 | 44.23 | 49 | 50 | 51 | 52 | 53 | 54 | 55 | 56 | 57 | 58 | 59 | 60 | 61 | 62 | 63 | 64 | 65 | 66 | 67 | 68 | 69 | 70 | 71 | 72 | 73 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
