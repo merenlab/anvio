@@ -42,7 +42,7 @@ The following information will tell you what anvi'o would have done to acquire
 the raw files from the NCBI to set them up on your computer. Using this
 information you should be able to download these files, and move them manually
 to the locations shown below. Please remember that the data shown below will
-depend on teh COG version of your choosing (or, if you haven't specified any,
+depend on the COG version of your choosing (or, if you haven't specified any,
 the default COG version). Before you start following the instructions below,
 make sure the following directory exists:
 
@@ -85,7 +85,7 @@ The following information will tell you what anvi'o would have done to acquire
 the raw files from the NCBI to set them up on your computer. Using this
 information you should be able to download these files, and move them manually
 to the locations shown below. Please remember that the data shown below will
-depend on teh COG version of your choosing (or, if you haven't specified any,
+depend on the COG version of your choosing (or, if you haven't specified any,
 the default COG version). Before you start following the instructions below,
 make sure the following directory exists:
 
