@@ -46,11 +46,12 @@ def migrate(db_path):
 
     progress.end()
 
-    message = ("Done! Your tRNA-seq db is now version 3. Version 3 adds a table recording which sequences in the "
-               "database share each trimmed sequence, so that `anvi-merge-trnaseq` can count each read once in a seed "
-               "that holds more than one sequence from the sample. This migration could only add the table empty, so "
-               "`anvi-merge-trnaseq` counts the reads of this database as before. Rerun `anvi-trnaseq` on the sample to "
-               "fill the table.")
+    message = ("Done! Your tRNA-seq db is now version 3. However, you should rerun `anvi-trnaseq` on this sample before "
+               "using it with `anvi-merge-trnaseq`. Version 3 has a new table that records which sequences in the "
+               "database contain each read. The migration cannot fill this table, only `anvi-trnaseq` can. "
+               "`anvi-merge-trnaseq` still accepts the database with the empty table, but there are two consequences. "
+               "First, some reads of this sample can be counted more than once in the coverage of a seed. Second, the "
+               "number of reads assigned to each seed will be missing for ALL samples in the merge, not just this one.")
 
     run.info_single(message, nl_after=1, nl_before=1, mc='green')
 

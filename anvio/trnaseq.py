@@ -131,7 +131,7 @@ from statistics import multimode
 from itertools import chain, groupby
 from matplotlib.gridspec import GridSpec
 from matplotlib.ticker import MaxNLocator
-from collections import ChainMap, defaultdict, OrderedDict
+from collections import ChainMap, Counter, defaultdict, OrderedDict
 
 import anvio
 import anvio.dbops as dbops
@@ -5316,7 +5316,7 @@ class TRNASeqDataset(object):
     def write_trimmed_placements_table(self):
         """Write a table of the Nu and M that each T is in. If T is in several, each of them counts
         the reads of T. If `anvi-merge-trnaseq` joins some of these in a seed, it uses the table to
-        count the reads only once.
+        count the reads only once. It also uses the table to assign reads to seeds.
 
         There is a row for each Nu or M that T is in, with the start and stop of T in that seq. A
         CIGAR string is added if T has an indel compared to M, or if T extends past the 3' end of M.
@@ -5835,6 +5835,7 @@ class SeedSequence(object):
         'meets_feature_threshold',
         'summaries_Nu',
         'summaries_M',
+        'original_summaries',
         'anticodon_string',
         'feature_dict',
         'total_spec_covs',
@@ -5862,6 +5863,8 @@ class SeedSequence(object):
         'sample_mean_Q2Q3_spec_cov_dict',
         'sample_mean_Q2Q3_nonspec_cov_dict',
         'sample_mean_Q2Q3_summed_cov_dict',
+        'sample_assigned_read_count_dict',
+        'sample_own_read_count_dict',
         'gc_fraction',
         'sample_sub_positions_dict',
         'total_sub_positions',
@@ -5991,6 +5994,7 @@ class DatabaseMerger(object):
 
         self.sample_total_mean_spec_cov_dict = None
         self.sample_total_discriminator_spec_cov_dict = None
+        self.sample_total_assigned_read_count_dict = None
 
         self.seeds = None
         self.total_seed_length = None
@@ -6708,6 +6712,9 @@ class DatabaseMerger(object):
 
         names_trimmed_seeds = set()
         for seed in seeds:
+            # The 5' check below can remove Nu and M from the seed. Keep the full list, so that
+            # reads of the removed sequences can still be counted for this seed in `assign_reads`.
+            seed.original_summaries = seed.summaries_Nu + seed.summaries_M
             if self.remove_contradicted_fiveprime_ends(seed):
                 names_trimmed_seeds.add(seed.name)
         seeds = [seed for seed in seeds if seed.meets_feature_threshold]
@@ -6744,6 +6751,12 @@ class DatabaseMerger(object):
         self.progress.update_pid(pid)
         self.progress.update("Counting reads shared by seqs of a seed once")
         unplaced_sample_ids, removed_read_count, specific_read_count = self.count_shared_reads_once(seeds)
+
+
+        # Reads can only be assigned if the databases of all samples record which seqs contain them.
+        if not unplaced_sample_ids:
+            self.progress.update_pid(pid)
+            self.assign_reads(seeds)
 
 
         self.progress.update_pid(pid)
@@ -6829,9 +6842,10 @@ class DatabaseMerger(object):
         self.run.info("Shared reads made specific to a seed", specific_read_count, nl_after=1)
         if unplaced_sample_ids:
             self.run.warning("The tRNA-seq dbs of the following samples were migrated from an earlier version, "
-                             "so they lack the record of which seqs share reads. A seed containing more than one seq "
-                             "from one of these samples counts shared reads once per seq as nonspecific coverage, "
-                             "even if no other seed holds them. "
+                             "so they lack the record of which seqs contain each read. A seed containing more than one "
+                             "seq from one of these samples counts shared reads once per seq as nonspecific coverage, "
+                             "even if no other seed holds them. Also, reads were not assigned to seeds in any sample, "
+                             "so `anvi-tabulate-trnaseq` will leave the columns for assigned and own reads empty. "
                              "Rerun `anvi-trnaseq` on these samples to count each read once: "
                              f"{', '.join(unplaced_sample_ids)}")
 
@@ -7121,6 +7135,168 @@ class DatabaseMerger(object):
                     summary.spec_covs[seed_start: seed_stop] += read_count
                     # The mean excludes positions added to the 5' end of Nu in the seed.
                     summary.mean_spec_cov = summary.spec_covs[-len(summary.string): ].mean()
+
+
+    def assign_reads(self, seeds):
+        """Assign the reads of each sample to seeds, counting no read more than once.
+
+        Many reads are 3' fragments that are in several seeds. Specific coverage leaves these reads
+        out, and nonspecific coverage counts them in each of the seeds. Both therefore depend on how
+        long the reads of a sample are, and not only on the amounts of its tRNAs. Assigned reads are
+        better suited to compare the amount of a tRNA between samples.
+
+        Reads with the same trimmed seq (T) are assigned together. They could come from any tRNA that
+        ends with T, so T is said to fit each seed that has a normalized seq (N) ending with T. The
+        N of all samples are considered, not only those of the sample with the reads. Otherwise, the
+        same T could fit different seeds in different samples, and the seeds could not be compared
+        between samples. N with indels (Ni) are not considered, because an indel can make an N
+        identical to part of another tRNA.
+
+        If T fits one seed, all of its reads are assigned to this seed. These are called the own
+        reads of the seed.
+
+        If T fits several seeds, its reads are divided among them. The longer reads of the sample
+        show how abundant the seeds are, since they fit fewer seeds. T are therefore processed from
+        longest to shortest, and the reads of each T are divided in proportion to the longer reads
+        ending with T that were already assigned to each seed. For example, if 30 of these longer
+        reads were assigned to one seed and 10 to another, the first gets 3/4 of the reads of T.
+
+        If the sample has no longer reads ending with T, the reads are divided in proportion to the
+        own reads of the seeds, summed over all samples. If the seeds have no own reads either, the
+        reads of T are not counted."""
+        string_seed_nums_dict = defaultdict(set)
+        sample_seq_seed_num_dict = {sample_id: {} for sample_id in self.trnaseq_db_sample_ids}
+        for seed_num, seed in enumerate(seeds):
+            for summary in seed.original_summaries:
+                sample_seq_seed_num_dict[summary.sample_id][summary.name] = seed_num
+            for summary_N in seed.summaries_Nu + [summary_Nb for summary_M in seed.summaries_M
+                                                  for summary_Nb in summary_M.summaries_Nb]:
+                string_seed_nums_dict[summary_N.db_string[::-1]].add(seed_num)
+
+        # Reads without longer reads are divided by the own reads of all samples. Own reads do not
+        # depend on how other reads are divided, so they are counted in a first round.
+        sample_own_read_counts_dict = {}
+        total_own_read_counts = Counter()
+        for trnaseq_db_path, sample_id in zip(self.trnaseq_db_paths, self.trnaseq_db_sample_ids):
+            self.progress.update(f"Counting own reads of {sample_id}")
+            _, own_read_counts = self.assign_sample_reads(
+                trnaseq_db_path, string_seed_nums_dict, sample_seq_seed_num_dict[sample_id],
+                Counter())
+            sample_own_read_counts_dict[sample_id] = own_read_counts
+            total_own_read_counts.update(own_read_counts)
+
+        sample_assigned_read_counts_dict = {}
+        for trnaseq_db_path, sample_id in zip(self.trnaseq_db_paths, self.trnaseq_db_sample_ids):
+            self.progress.update(f"Assigning reads of {sample_id}")
+            assigned_read_counts, _ = self.assign_sample_reads(
+                trnaseq_db_path, string_seed_nums_dict, sample_seq_seed_num_dict[sample_id],
+                total_own_read_counts)
+            sample_assigned_read_counts_dict[sample_id] = assigned_read_counts
+
+        for seed_num, seed in enumerate(seeds):
+            seed.sample_assigned_read_count_dict = {
+                sample_id: assigned_read_counts[seed_num]
+                for sample_id, assigned_read_counts in sample_assigned_read_counts_dict.items()}
+            seed.sample_own_read_count_dict = {
+                sample_id: own_read_counts[seed_num]
+                for sample_id, own_read_counts in sample_own_read_counts_dict.items()}
+        self.sample_total_assigned_read_count_dict = {
+            sample_id: sum(assigned_read_counts.values())
+            for sample_id, assigned_read_counts in sample_assigned_read_counts_dict.items()}
+
+
+    def assign_sample_reads(self, trnaseq_db_path, string_seed_nums_dict, seq_seed_num_dict, total_own_read_counts):
+        """Assign the reads of a sample to seeds.
+
+        Where the reads of a trimmed seq (T) go depends on whether T fits a seed.
+
+        1. The seq of T is usually the same as the 3' end of a Nu or Nb in one or more seeds. Its
+           reads are assigned to all of these seeds, as explained in `assign_reads`.
+        2. Some T do not match any Nu or Nb in this way, for example because they have an indel or
+           do not reach the 3' end of the tRNA. They are still in a seed if `anvi-trnaseq` made them
+           part of a Nu or M that is in the seed, and their reads are own reads of this seed. If
+           there are several such seeds, the reads are divided as in the first case. If there are
+           none, they are not counted.
+
+        Parameters
+        ==========
+        trnaseq_db_path : str
+            Path to the tRNA-seq database of the sample.
+
+        string_seed_nums_dict : dict
+            Numbers of the seeds with each Nu and Nb from any sample. The keys are reversed strings.
+
+        seq_seed_num_dict : dict
+            Number of the seed with each Nu and M from this sample. The keys are names.
+
+        total_own_read_counts : Counter
+            Own reads of each seed in all samples, by which reads without longer reads are divided.
+            If it is empty, these reads are not assigned.
+
+        Returns
+        =======
+        Counter
+            Reads assigned to each seed.
+
+        Counter
+            Own reads of each seed.
+        """
+        trnaseq_db = dbops.TRNASeqDatabase(trnaseq_db_path)
+        T_names_seqs_dict = defaultdict(list)
+        for name_T, name_seq in trnaseq_db.db.get_some_columns_from_table(
+            'trimmed_placements', 'trimmed_name, sequence_name'):
+            T_names_seqs_dict[name_T].append(name_seq)
+        # T with the same string can be in different seqs. The reads of Ti are also in other rows.
+        string_T_dict = defaultdict(list)
+        for name_T, read_count, string_T in trnaseq_db.db.get_some_columns_from_table(
+            'trimmed', 'name, read_count, sequence', where_clause="id_info != 'indel_aligned'"):
+            string_T_dict[string_T[::-1]].append((read_count, T_names_seqs_dict[name_T]))
+        trnaseq_db.disconnect()
+
+        own_read_counts = Counter()
+        # In descending order of the reversed strings, each string comes right after the strings
+        # that end with it. The stack has these strings, each with its seeds and the reads of T that
+        # end with it. They are combined for the shorter string.
+        stack = []
+        for reversed_string in sorted({*string_seed_nums_dict, *string_T_dict}, reverse=True):
+            fitting_seed_nums = set(string_seed_nums_dict.get(reversed_string, ()))
+            longer_read_counts = Counter()
+            while stack and stack[-1][0].startswith(reversed_string):
+                _, longer_seed_nums, read_counts = stack.pop()
+                fitting_seed_nums |= longer_seed_nums
+                longer_read_counts.update(read_counts)
+
+            read_counts = longer_read_counts.copy()
+            for read_count, names_seqs in string_T_dict.get(reversed_string, ()):
+                seed_nums = fitting_seed_nums or {seq_seed_num_dict[name_seq]
+                                                  for name_seq in names_seqs
+                                                  if name_seq in seq_seed_num_dict}
+                if len(seed_nums) == 1:
+                    seed_num = next(iter(seed_nums))
+                    own_read_counts[seed_num] += read_count
+                    read_counts[seed_num] += read_count
+                elif not self.divide_reads(read_count, seed_nums, longer_read_counts, read_counts):
+                    self.divide_reads(read_count, seed_nums, total_own_read_counts, read_counts)
+            stack.append((reversed_string, fitting_seed_nums, read_counts))
+
+        assigned_read_counts = Counter()
+        for *_, read_counts in stack:
+            assigned_read_counts.update(read_counts)
+
+        return assigned_read_counts, own_read_counts
+
+
+    def divide_reads(self, read_count, seed_nums, other_read_counts, assigned_read_counts):
+        """Divide reads among seeds in proportion to other reads of the seeds, and add them to the
+        reads assigned to the seeds. Return False if the seeds have no other reads."""
+        total_other_read_count = sum(other_read_counts[seed_num] for seed_num in seed_nums)
+        if not total_other_read_count:
+            return False
+
+        for seed_num in seed_nums:
+            seed_fraction = other_read_counts[seed_num] / total_other_read_count
+            assigned_read_counts[seed_num] += read_count * seed_fraction
+        return True
 
 
     def elongate_modified_sequence_fiveprime(self, summary_M, elongation_5prime):
@@ -7948,6 +8124,14 @@ class DatabaseMerger(object):
                                                                                       for sample_id in self.trnaseq_db_sample_ids])))
             set_meta_value('sample_total_discriminator_specific_coverage', ', '.join(map(str, [self.sample_total_discriminator_spec_cov_dict[sample_id]
                                                                                                for sample_id in self.trnaseq_db_sample_ids])))
+            if self.sample_total_assigned_read_count_dict:
+                # The total is a whole number except for rounding errors, because each read is
+                # divided completely among candidate seeds.
+                total_assigned_read_counts = [
+                    str(round(self.sample_total_assigned_read_count_dict[sample_id]))
+                    for sample_id in self.trnaseq_db_sample_ids]
+                set_meta_value('sample_total_assigned_read_count',
+                               ', '.join(total_assigned_read_counts))
         # The total number of reads "mapped" is not calculated due to various complexities.
         # set_meta_value('total_reads_mapped', -1)
         set_meta_value('merged', True)
@@ -7974,6 +8158,9 @@ class DatabaseMerger(object):
                                      % ('variable_nucleotides', ','.join('?' * len(tables.variable_nts_table_structure))),
                                      self.variable_nts_table_entries)
             profile_db.db.commit()
+
+            if self.sample_total_assigned_read_count_dict:
+                self.create_seed_read_counts_table(profile_db)
 
         if db_cov_type == 'specific' or db_cov_type == 'nonspecific' or db_cov_type == 'summed':
             tables_to_create = [('sample_mean_' + db_cov_type.replace('specific', 'spec') + '_cov_dict', 'mean_coverage'),
@@ -8084,6 +8271,19 @@ class DatabaseMerger(object):
                              f"Here is the list of stuff that failed: '{', '.join(failed_attempts)}'")
         # Add the layer orders quietly.
         TableForLayerOrders(argparse.Namespace(profile_db=profile_db_path), r=terminal.Run(verbose=False)).add(layer_orders_data_dict)
+
+
+    def create_seed_read_counts_table(self, profile_db):
+        """Create a table of the reads assigned to each seed in each sample, and how many of them
+        are own reads. Seeds without reads in a sample are left out."""
+        profile_db.db.create_table(tables.trna_seed_read_counts_table_name,
+                                   tables.trna_seed_read_counts_table_structure,
+                                   tables.trna_seed_read_counts_table_types)
+        entries = [(seed.name, sample_id, read_count, seed.sample_own_read_count_dict[sample_id])
+                   for seed in self.seeds
+                   for sample_id, read_count in seed.sample_assigned_read_count_dict.items()
+                   if read_count]
+        profile_db.db.insert_many(tables.trna_seed_read_counts_table_name, entries=entries)
 
 
     def get_specific_nonspecific_or_summed_data_dict(self, seed_attr):
@@ -8397,6 +8597,28 @@ class ResultTabulator(object):
             zero_cov_contigs_df = spec_profile_db.db.get_table_as_dataframe('zero_coverage_contigs', error_if_no_data=False)
         else:
             zero_cov_contigs_df = pd.DataFrame()
+
+        read_count_columns_dict = {}
+        if tables.trna_seed_read_counts_table_name in spec_profile_db.db.get_table_names():
+            absent_read_count_columns = ['0.0', '0.0', '0']
+            sample_total_assigned_read_count_dict = dict(zip(sample_names, map(int, get_meta_value(
+                'sample_total_assigned_read_count', try_as_type_int=False).split(', '))))
+            read_count_rows = spec_profile_db.db.get_table_as_list_of_tuples(
+                tables.trna_seed_read_counts_table_name)
+            for _, contig_name, sample_name, assigned_read_count, own_read_count in read_count_rows:
+                total_assigned_read_count = sample_total_assigned_read_count_dict[sample_name]
+                read_count_columns_dict[(contig_name, sample_name)] = [
+                    str(round(float(assigned_read_count), 1)),
+                    str(round(assigned_read_count / total_assigned_read_count, 8)),
+                    str(own_read_count)]
+        else:
+            absent_read_count_columns = ['', '', '']
+            self.run.warning(f"The profile database of specific coverage does not have the number "
+                             f"of reads assigned to each seed, so the columns for assigned and own "
+                             f"reads will be empty in '{self.spec_seed_out_path}'. Rerun "
+                             f"`anvi-merge-trnaseq` to get the numbers. If it warns that the "
+                             f"tRNA-seq databases of some samples were migrated, rerun "
+                             f"`anvi-trnaseq` on these samples first.")
         spec_profile_db.disconnect()
         mean_spec_cov_df = mean_spec_cov_df[['item', 'layer', 'value']]
         if not zero_cov_contigs_df.empty:
@@ -8495,7 +8717,10 @@ class ResultTabulator(object):
                            "sample_name",
                            "mean_coverage",
                            "relative_mean_coverage",
-                           "relative_discriminator_coverage") + tuple(self.ordinal_dict.keys())
+                           "relative_discriminator_coverage",
+                           "assigned_read_count",
+                           "relative_assigned_read_count",
+                           "own_read_count") + tuple(self.ordinal_dict.keys())
         spec_middle_header = "\t".join(("", ) * (len(spec_top_header) - len(self.ordinal_dict))
                                        + tuple(map(str, range(1, len(self.ordinal_dict) + 1)))) + "\n"
         spec_bottom_header = "\t".join(("", ) * (len(spec_top_header) - len(self.canonical_dict))
@@ -8562,6 +8787,8 @@ class ResultTabulator(object):
                                                                                        sample_mean_spec_covs,
                                                                                        sample_rel_mean_spec_covs,
                                                                                        sample_rel_discriminator_spec_covs):
+                read_count_columns = read_count_columns_dict.get((contig_name, sample_name),
+                                                                 absent_read_count_columns)
                 spec_contig_output_rows.append([str(gene_callers_id),
                                                 contig_name,
                                                 anticodon,
@@ -8577,12 +8804,14 @@ class ResultTabulator(object):
                                                 sample_name,
                                                 str(round(mean_spec_cov, 1)),
                                                 str(rel_mean_cov),
-                                                str(rel_discriminator_cov)])
+                                                str(rel_discriminator_cov),
+                                                *read_count_columns])
 
             if do_nonspec:
                 nonspec_contig_output_rows = []
                 for spec_contig_output_row, mean_nonspec_cov in zip(spec_contig_output_rows, sample_mean_nonspec_covs):
-                    nonspec_contig_output_rows.append(spec_contig_output_row[: -3] + [str(round(mean_nonspec_cov, 1))])
+                    # Leave out the columns that are only in the specific table.
+                    nonspec_contig_output_rows.append(spec_contig_output_row[: -6] + [str(round(mean_nonspec_cov, 1))])
 
             feature_start_in_seq = None
             feature_stop_in_seq = None
