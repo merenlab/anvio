@@ -3,7 +3,6 @@
 
 
 import sys
-import shutil
 
 import anvio
 import anvio.terminal as terminal
@@ -42,19 +41,10 @@ def main():
 
         sanity_check(args)
 
-        permuter = genomictrnaseq.SeedPermuter(args)
         integrator = genomictrnaseq.Integrator(args)
 
-        # Permute tRNA-seq seed sequences at positions with predicted modifications.
-        permuter.go()
-
         # Relate seeds to (meta)genomic tRNA genes.
-        integrator.permuted_seeds_fasta_path = permuter.permuted_seeds_fasta_path
         integrator.go()
-
-        # Remove the temporary directory of permuted seeds, which BLAST needed until now.
-        if permuter.tmp_dir:
-            shutil.rmtree(permuter.tmp_dir)
     except ConfigError as e:
         print(e)
         sys.exit(-1)
@@ -117,7 +107,7 @@ def get_args():
     group1C = parser.add_argument_group(
         'PERMUTATION OF MODIFICATIONS',
         "For tRNA-seq seeds to be accurately matched to tRNA genes, nucleotide positions with "
-        "predicted modifications in the seeds are permuted, generating a set of query sequences "
+        "predicted modifications in the seeds are permuted, generating a set of permuted sequences "
         "per seed. Permutation is needed to find the gene sequences, which lack the mutation "
         "signatures induced by modifications in tRNA-seq reads. Seed sequences are built from a "
         "simple majority consensus of the reads; if a majority of reads have a mutation at a "
@@ -176,26 +166,8 @@ def get_args():
              "error is thrown (unless `--remove-previous-matches` is used to discard existing "
              "assignments).")
 
-    group1E = parser.add_argument_group(
-        'TEMPORARY FILES',
-        "By default, temporary files are produced: "
-        "(1) A FASTA file of permuted tRNA-seq seed sequences and "
-        "(2) BLAST databases and output tables from searching permuted seeds against tRNA genes. "
-        "Each run writes these to new directories in the system's temporary directory, or in the "
-        "directory given by the global anvi'o option, `--tmp-dir`, and removes them after "
-        "finishing successfully. Alternatively, program-specific options give more control "
-        "over temp file storage, and files written to paths given by these options are kept.")
+    group1E = parser.add_argument_group('OTHER')
     group1E.add_argument(
-        '-u', '--permuted-seeds-fasta', metavar='FILE_PATH', type=str, default=None,
-        help="FASTA file of original and permuted tRNA-seq seed sequences.")
-    group1E.add_argument(
-        '-d', '--blast-dir', metavar='DIRECTORY_PATH', type=str, default=None,
-        help="Directory to store BLAST databases and tables generated in searching original and "
-             "permuted seeds against tRNA genes. The directory is created if it does not exist.")
-
-    group1F = parser.add_argument_group('OTHER')
-    group1F.add_argument(*anvio.A('num-threads'), **anvio.K('num-threads'))
-    group1F.add_argument(
         '-r', '--remove-previous-matches', default=False, action='store_true',
         help="Remove existing tRNA-seq seed assignments to tRNA genes in the tRNA-seq contigs "
              "database. Without this flag, new assignments are appended to existing ones, "
