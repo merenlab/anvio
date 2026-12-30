@@ -153,7 +153,9 @@ def get_args():
         help="Use the geometric mean of relative abundances across these samples as the "
              "reference. Useful when the meaningful baseline is a group of samples (e.g., all "
              "samples at one phase of a cycle). The reference set is independent of the analyzed "
-             "set (`--analyzed-samples`) and the two may overlap. Mutually exclusive with "
+             "set (`--analyzed-samples`) and the two may overlap. An isoacceptor that passes the "
+             "filters in only one of multiple reference samples is left out of the affinity of "
+             "this sample, which would otherwise be compared to itself. Mutually exclusive with "
              "`--reference-sample` and `--reference-mean`.")
     group1B.add_argument(
         '--reference-mean', default=False, action='store_true',
@@ -1243,6 +1245,8 @@ def generate_affinities(args):
     if args.sample_order:
         provided = set(args.sample_order)
         actual = set(affinities_df.columns)
+        # Analyzed samples in which no genome has affinities can be listed, but have no column.
+        provided -= set(affinitizer.analyzed_sample_names) - actual
         if provided != actual:
             missing = sorted(actual - provided)
             extra = sorted(provided - actual)
@@ -1258,6 +1262,8 @@ def generate_affinities(args):
             raise ConfigError(
                 "`--sample-order` contains duplicate sample names; each analyzed sample must "
                 "appear exactly once.")
+        args.sample_order = [
+            sample_name for sample_name in args.sample_order if sample_name in actual]
         affinities_df = affinities_df[args.sample_order]
         stderrs_df = stderrs_df[args.sample_order]
         isoacceptor_abund_ratios_df = isoacceptor_abund_ratios_df[args.sample_order]

@@ -3110,13 +3110,6 @@ class Affinitizer:
             ['genome_name', 'decoded_amino_acid', 'anticodon']).filter(
                 passes_genome_iso_filter)
 
-        # Drop isoacceptors that have coverage in only one sample, preventing the isoacceptors from
-        # contributing to affinity.
-        isoacceptors_df = isoacceptors_df.groupby(
-            ['genome_name', 'decoded_amino_acid', 'anticodon']).filter(
-                 lambda genome_isoacceptor_df: genome_isoacceptor_df[
-                     'trnaseq_sample_name'].nunique() > 1)
-
         # Drop isoacceptor data for tRNA-seq samples in which the isoacceptor does not meet the
         # minimum number of reads.
         isoacceptors_df = isoacceptors_df[
@@ -3175,6 +3168,11 @@ class Affinitizer:
                 for row in analyzed_rows.itertuples(index=False):
                     sample_sigma_sq = K2 / row.own_read_count
                     if row.trnaseq_sample_name in reference_sigma_sq_by_sample:
+                        if m == 1 and (n_reference_samples > 1 or len(all_samples_set) == 1):
+                            # The isoacceptor only passed the filters in this reference sample.
+                            # Compared to itself, it would seem to be unchanged. This is accepted
+                            # for a single reference sample that is analyzed along with others.
+                            continue
                         # Analyzed sample is itself in the reference set: partial cancellation.
                         a_s = 1.0 - 1.0 / m
                         log_supply_variance = (
