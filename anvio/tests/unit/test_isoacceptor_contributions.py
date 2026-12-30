@@ -389,13 +389,13 @@ class TestValidationAndEmptyInput(unittest.TestCase):
 class TestChooseAmbiguousSeedGenome(unittest.TestCase):
     """
     Unit tests for `Affinitizer._choose_ambiguous_seed_genome`, the genome-choosing logic of
-    `--seed-assignment ambiguous_choose`. Each input is {sample: {genome: unambiguous coverage}}.
+    `--seed-assignment ambiguous_choose`. Each input is {sample: {genome: number of reads}}.
     """
 
     @staticmethod
-    def choose(sample_genome_coverages, min_coverage_ratio=5):
+    def choose(sample_genome_read_counts, min_coverage_ratio=5):
         return Affinitizer._choose_ambiguous_seed_genome(
-            sample_genome_coverages, min_coverage_ratio)
+            sample_genome_read_counts, min_coverage_ratio)
 
     def test_single_sample_clear_winner(self):
         self.assertEqual(self.choose({'s1': {'gA': 100, 'gB': 10}}), 'gA')
@@ -419,7 +419,7 @@ class TestChooseAmbiguousSeedGenome(unittest.TestCase):
             self.choose({'s1': {'gA': 100, 'gB': 10}, 's2': {'gA': 10, 'gB': 100}}))
 
     def test_uninformative_sample_is_ignored(self):
-        # No candidate has unambiguous coverage in s1; the decision comes from s2.
+        # No candidate has reads of unambiguous seeds in s1; the decision comes from s2.
         self.assertEqual(
             self.choose({'s1': {'gA': 0, 'gB': 0}, 's2': {'gA': 100, 'gB': 10}}), 'gA')
 
