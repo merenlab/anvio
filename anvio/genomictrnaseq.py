@@ -597,9 +597,11 @@ class Integrator(object):
 
     def get_placement_dict(self, gene_df):
         """
-        Get the places where a seed can end in tRNA genes: at the 3' end of each gene, and just
-        short of the 3'-CCA acceptor of each gene ending in CCA, as the seed should never contain
-        the 3'-CCA acceptor.
+        Get the places where a seed can end in tRNA genes: at the 3' end of each gene, and 1-4
+        nucleotides before it. Some genes contain the 3'-CCA acceptor, which the seed should never
+        contain, and some initiator tRNA genes are called with one more nucleotide after it.
+        `anvi-scan-trnas` also calls some genes 1-3 nucleotides too long, mostly because the
+        sequence after the tRNA resembles CCA, e.g., CA.
 
         Parameters
         ==========
@@ -617,10 +619,9 @@ class Integrator(object):
         """
         gene_seqs = gene_df['gene_sequence'].tolist()
         gene_lengths = gene_df['gene_sequence'].str.len().to_numpy()
-        ends_with_cca = gene_df['gene_sequence'].str[-3: ].to_numpy() == 'CCA'
 
-        gene_indices = np.concatenate([np.arange(len(gene_df)), np.flatnonzero(ends_with_cca)])
-        stops = np.concatenate([gene_lengths, gene_lengths[ends_with_cca] - 3])
+        gene_indices = np.tile(np.arange(len(gene_df)), 5)
+        stops = np.concatenate([gene_lengths - extra_nt_count for extra_nt_count in range(5)])
         column_count = gene_lengths.max() + 1
         nt_codes = np.zeros((len(gene_indices), column_count), dtype=np.uint8)
         for row_index, (gene_index, stop) in enumerate(zip(gene_indices, stops)):
@@ -640,10 +641,10 @@ class Integrator(object):
         one permutation of each seed with the fewest mismatches.
 
         A seed or permuted seed is placed on a gene without gaps. It must end at the 3' end of the
-        gene or just short of a 3'-CCA acceptor in the gene, and it must start in the gene, except
-        that the post-transcriptional G at the 5' end of a tRNA-His seed precedes the gene. With
-        `full_gene`, it must also start at the 5' end of the gene. Mismatches are counted over the
-        placement, and a hit can have up to `max_mismatches`.
+        gene or up to 4 nucleotides before it, and it must start in the gene, except that the
+        post-transcriptional G at the 5' end of a tRNA-His seed precedes the gene. With `full_gene`,
+        it must also start at the 5' end of the gene. Mismatches are counted over the placement, and
+        a hit can have up to `max_mismatches`.
 
         Parameters
         ==========
@@ -692,8 +693,8 @@ class Integrator(object):
             else:
                 full_gene_text = ""
             raise ConfigError(
-                "No tRNA-seq seed aligned to a tRNA gene over the length of the seed and through "
-                "the 3' end of the gene (or up to a 3'-CCA in the gene) with at most "
+                "No tRNA-seq seed aligned to a tRNA gene over the length of the seed, ending at "
+                "the 3' end of the gene or up to 4 nucleotides before it, with at most "
                 f"{self.max_mismatches} mismatches{full_gene_text}. The tRNA-seq contigs database "
                 "was not changed.")
         hits_df = pd.concat(seed_hit_dfs, ignore_index=True)
@@ -829,8 +830,9 @@ class Integrator(object):
         hit_permutation_indices, hit_best_indices = np.nonzero(
             permutation_mismatch_counts == min_mismatch_count)
 
-        # Keep one placement of a permutation per gene, preferring the one just short of a 3'-CCA to
-        # the one at the end of the gene, and order the hits by permutation and then by gene.
+        # Keep one placement of a permutation per gene. In a tie, prefer the placement farthest from
+        # the 3' end of the gene, as the gene can end with a CCA that the seed lacks. Order the hits
+        # by permutation and then by gene.
         hit_gene_indices = gene_indices[is_best][hit_best_indices]
         hit_stops = stops[is_best][hit_best_indices]
         hit_order = np.lexsort((hit_stops, hit_gene_indices, hit_permutation_indices))
