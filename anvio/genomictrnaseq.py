@@ -1885,6 +1885,52 @@ def check_seed_read_counts(seeds_specific_txt_path):
             "samples first.")
 
 
+def check_linked_seeds(trnaseq_contigs_db_info, seeds_specific_txt_path):
+    """
+    Check that a table of tRNA-seq seeds has the seeds that are linked to tRNA genes in a tRNA-seq
+    contigs database.
+
+    Seeds are looked up in the table by their IDs, which are just numbers. Another run of
+    `anvi-merge-trnaseq` can give the same IDs to other seeds, so their names are compared, too.
+
+    Parameters
+    ==========
+    trnaseq_contigs_db_info : anvio.dbinfo.DBInfo
+        The tRNA-seq contigs database, in which `anvi-integrate-trnaseq` linked seeds to genes.
+
+    seeds_specific_txt_path : str
+        Path to the table made by `anvi-tabulate-trnaseq`.
+    """
+    with trnaseq_contigs_db_info.load_db() as trnaseq_contigs_db:
+        linked_seeds_df = trnaseq_contigs_db.get_some_columns_from_table(
+            tables.trna_gene_hits_table_name,
+            'seed_gene_callers_id, seed_contig_name',
+            unique=True,
+            as_data_frame=True)
+    table_seeds_df = pd.read_csv(
+        seeds_specific_txt_path,
+        sep='\t',
+        header=0,
+        skiprows=[1, 2],
+        usecols=['gene_callers_id', 'contig_name']).drop_duplicates()
+    seeds_df = linked_seeds_df.merge(
+        table_seeds_df, how='left', left_on='seed_gene_callers_id', right_on='gene_callers_id')
+    # The name from the table is empty if the seed is missing from it.
+    unmatched_seeds_df = seeds_df[seeds_df['seed_contig_name'] != seeds_df['contig_name']]
+    if len(unmatched_seeds_df):
+        unmatched_seed = unmatched_seeds_df.iloc[0]
+        n_unmatched_seeds = unmatched_seeds_df['seed_gene_callers_id'].nunique()
+        raise ConfigError(
+            f"The table of specific coverages, '{seeds_specific_txt_path}', does not match the "
+            f"tRNA-seq contigs database, '{trnaseq_contigs_db_info.path}'. Seeds should have the "
+            f"same IDs and names in both, but this is not the case for {n_unmatched_seeds} of the "
+            f"{len(linked_seeds_df)} seeds linked to tRNA genes in the database, e.g., "
+            f"'{unmatched_seed.seed_contig_name}' with the ID "
+            f"{unmatched_seed.seed_gene_callers_id}. Use the table that `anvi-tabulate-trnaseq` "
+            "made from this database, or the database that this table was made from. Another run "
+            "of `anvi-merge-trnaseq` can give the same IDs to other seeds.")
+
+
 class Affinitizer:
     """Using the `go` method, relates changes in tRNA-seq seed abundances to the codon usage of gene
     functions."""
@@ -2340,6 +2386,7 @@ class Affinitizer:
         # Check for tRNA-seq sample selection.
         filesnpaths.is_file_exists(self.seeds_specific_txt_path)
         check_seed_read_counts(self.seeds_specific_txt_path)
+        check_linked_seeds(self.trnaseq_contigs_db_info, self.seeds_specific_txt_path)
 
         # Exactly one of the three reference modes must define the reference set Q.
         n_reference_modes = (
