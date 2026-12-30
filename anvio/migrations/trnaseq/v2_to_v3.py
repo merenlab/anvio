@@ -51,7 +51,9 @@ def migrate(db_path):
                "database contain each read. The migration cannot fill this table, only `anvi-trnaseq` can. "
                "`anvi-merge-trnaseq` still accepts the database with the empty table, but there are two consequences. "
                "First, some reads of this sample can be counted more than once in the coverage of a seed. Second, the "
-               "number of reads assigned to each seed will be missing for ALL samples in the merge, not just this one.")
+               "number of reads assigned to each seed will be missing for ALL samples in the merge, not just this one. "
+               "`anvi-integrate-trnaseq` and `anvi-compute-trnaseq-functional-affinity` need these numbers, and will "
+               "not work with the merged data.")
 
     run.info_single(message, nl_after=1, nl_before=1, mc='green')
 

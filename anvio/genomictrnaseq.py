@@ -570,9 +570,11 @@ class Integrator(object):
                 "data using the program `anvi-migrate` with either of the flags "
                 "`--migrate-safely` or `--migrate-quickly`.")
 
-        # Right now there are no specific checks here on the format of these tables.
         filesnpaths.is_file_exists(self.seeds_specific_txt_path)
         filesnpaths.is_file_exists(self.modifications_txt_path)
+        # Right now there are no other checks here on the format of these tables.
+        check_header_rows(self.seeds_specific_txt_path)
+        check_seed_read_counts(self.seeds_specific_txt_path)
 
         # Prevent a confused user from providing a tRNA-seq contigs database in lieu of a
         # (meta)genomic contigs database.
@@ -1286,12 +1288,11 @@ class Integrator(object):
         # not be resolved as non-tRNA by the tRNA-seq workflow. To remove these artifact seeds, hits
         # to the same gene are sorted by number of mismatches in the alignment and seed abundance,
         # and only the lowest mismatch/highest seed abundance hit is retained. Seed abundance is
-        # taken as the average of relative abundance in each sample based on 3' (discriminator
-        # nucleotide) coverage of the seed. For example, if there are two tRNA-seq samples in the
-        # experiment, and two seeds hit the same gene each with one mismatch, but one seed has
-        # relative 3' abundances of 0.02 and 0.03 in the two samples and the other seed has
-        # abundances of 0.0006 and 0.00008, then the hit to the former seed will be the only one
-        # retained for this gene.
+        # taken as the average of relative abundance in each sample based on the reads assigned to
+        # the seed. For example, if there are two tRNA-seq samples in the experiment, and two seeds
+        # hit the same gene each with one mismatch, but one seed has relative abundances of 0.02 and
+        # 0.03 in the two samples and the other seed has abundances of 0.0006 and 0.00008, then the
+        # hit to the former seed will be the only one retained for this gene.
         # II. The selection of the lowest mismatch seed (see the previous section) needs two
         # adjustments for genes with A34. The A -> I34 wobble position modification is typically
         # nearly 100% complete. I is detected as G in tRNA-seq reads, so G at position 34 of the
@@ -1306,7 +1307,7 @@ class Integrator(object):
         # isoacceptors), the lowest mismatch seed with G34 is selected instead if it is at least 10x
         # more abundant.
         coverage_df = pd.read_csv(self.seeds_specific_txt_path, sep='\t', header=0, skiprows=[1, 2])
-        coverage_df = coverage_df[['contig_name', 'sample_name', 'relative_discriminator_coverage']]
+        coverage_df = coverage_df[['contig_name', 'sample_name', 'relative_assigned_read_count']]
         coverage_df = coverage_df.rename({'contig_name': 'seed_contig_name'}, axis=1)
         coverage_df = coverage_df[
             coverage_df['seed_contig_name'].isin(hits_df['seed_contig_name'].unique())]
@@ -1406,12 +1407,12 @@ class Integrator(object):
         coverage_df['effective_mismatch'] = effective_mismatches
 
         def get_lowest_mismatch_seed(gene_df):
-            # Select the seed with the fewest mismatches, and then the highest average discriminator
-            # coverage.
+            # Select the seed with the fewest mismatches, and then the highest average relative
+            # abundance.
             min_mismatch_df = gene_df[
                 gene_df['effective_mismatch'] == gene_df['effective_mismatch'].min()]
             return min_mismatch_df.groupby('seed_contig_name')[
-                'relative_discriminator_coverage'].mean().sort_values(ascending=False).index[0]
+                'relative_assigned_read_count'].mean().sort_values(ascending=False).index[0]
 
         def filter_multiple_hits_to_gene(gene_df): # inner function used in groupby apply
             seed_contig_name = get_lowest_mismatch_seed(gene_df)
@@ -1423,8 +1424,10 @@ class Integrator(object):
                 if len(g34_df):
                     g34_seed_contig_name = get_lowest_mismatch_seed(g34_df)
                     g34_seed_df = g34_df[g34_df['seed_contig_name'] == g34_seed_contig_name]
-                    if (g34_seed_df['relative_discriminator_coverage'].mean() >=
-                        10 * seed_df['relative_discriminator_coverage'].mean()):
+                    g34_abundance = g34_seed_df['relative_assigned_read_count'].mean()
+                    # The better match is kept if neither seed has assigned reads.
+                    if (g34_abundance > 0 and
+                        g34_abundance >= 10 * seed_df['relative_assigned_read_count'].mean()):
                         return g34_seed_df
             return seed_df
 
@@ -1853,6 +1856,115 @@ class Integrator(object):
         return integrated_genome_dict
 
 
+def check_header_rows(seeds_specific_txt_path):
+    """
+    Check that a table of tRNA-seq seeds begins with three header rows.
+
+    The first row has the names of columns. The second and third rows only have positions of
+    nucleotides, and are skipped when the table is loaded. They are easily lost if the user changes
+    the table, and the first data of seeds would then be skipped instead. Such data are recognized
+    by the name of a seed or sample that is also in the rest of the table. Other text in the two
+    rows does no harm.
+
+    Parameters
+    ==========
+    seeds_specific_txt_path : str
+        Path to the table made by `anvi-tabulate-trnaseq`.
+    """
+    column_names = ['contig_name', 'sample_name']
+    read_options = {
+        'sep': '\t', 'header': 0, 'usecols': lambda column_name: column_name in column_names}
+    seeds_df = pd.read_csv(seeds_specific_txt_path, skiprows=[1, 2], **read_options)
+    # Blank lines count among the two skipped rows, so they have to be read here.
+    skipped_rows_df = pd.read_csv(
+        seeds_specific_txt_path, nrows=2, skip_blank_lines=False, **read_options)
+    names = seeds_df.stack().unique()
+    if len(seeds_df.columns) < len(column_names) or skipped_rows_df.isin(names).any(axis=None):
+        raise ConfigError(
+            f"The table of specific coverages, '{seeds_specific_txt_path}', should begin with "
+            "three header rows, but does not. The first row should have the names of columns. The "
+            "second and third rows should only have positions of nucleotides, and are skipped, so "
+            "data of seeds in them would be ignored. The header rows were probably lost or moved "
+            "when the table was changed, e.g., to select samples. Please start again from the "
+            "table made by `anvi-tabulate-trnaseq`, and keep its first three rows at the top.")
+
+
+def check_seed_read_counts(seeds_specific_txt_path):
+    """
+    Check that a table of tRNA-seq seeds has the numbers of reads assigned to the seeds.
+
+    The columns are missing in tables made by earlier versions of `anvi-tabulate-trnaseq`. They are
+    empty if the seeds were made by an earlier version of `anvi-merge-trnaseq`, or if the tRNA-seq
+    database of any sample was migrated from a version that lacks the data to assign reads.
+
+    Parameters
+    ==========
+    seeds_specific_txt_path : str
+        Path to the table made by `anvi-tabulate-trnaseq`.
+    """
+    column_names = ['assigned_read_count', 'relative_assigned_read_count', 'own_read_count']
+    read_counts_df = pd.read_csv(
+        seeds_specific_txt_path,
+        sep='\t',
+        header=0,
+        skiprows=[1, 2],
+        usecols=lambda column_name: column_name in column_names)
+    if len(read_counts_df.columns) < len(column_names) or read_counts_df.isna().any(axis=None):
+        raise ConfigError(
+            f"The table of specific coverages, '{seeds_specific_txt_path}', does not have the "
+            f"number of reads assigned to each seed: the columns {', '.join(column_names)} are "
+            "missing or have empty cells. Rerun `anvi-merge-trnaseq`, `anvi-tabulate-trnaseq`, and "
+            "`anvi-integrate-trnaseq`, in this order. If `anvi-merge-trnaseq` warns that the "
+            "tRNA-seq databases of some samples were migrated, rerun `anvi-trnaseq` on these "
+            "samples first.")
+
+
+def check_linked_seeds(trnaseq_contigs_db_info, seeds_specific_txt_path):
+    """
+    Check that a table of tRNA-seq seeds has the seeds that are linked to tRNA genes in a tRNA-seq
+    contigs database.
+
+    Seeds are looked up in the table by their IDs, which are just numbers. Another run of
+    `anvi-merge-trnaseq` can give the same IDs to other seeds, so their names are compared, too.
+
+    Parameters
+    ==========
+    trnaseq_contigs_db_info : anvio.dbinfo.DBInfo
+        The tRNA-seq contigs database, in which `anvi-integrate-trnaseq` linked seeds to genes.
+
+    seeds_specific_txt_path : str
+        Path to the table made by `anvi-tabulate-trnaseq`.
+    """
+    with trnaseq_contigs_db_info.load_db() as trnaseq_contigs_db:
+        linked_seeds_df = trnaseq_contigs_db.get_some_columns_from_table(
+            tables.trna_gene_hits_table_name,
+            'seed_gene_callers_id, seed_contig_name',
+            unique=True,
+            as_data_frame=True)
+    table_seeds_df = pd.read_csv(
+        seeds_specific_txt_path,
+        sep='\t',
+        header=0,
+        skiprows=[1, 2],
+        usecols=['gene_callers_id', 'contig_name']).drop_duplicates()
+    seeds_df = linked_seeds_df.merge(
+        table_seeds_df, how='left', left_on='seed_gene_callers_id', right_on='gene_callers_id')
+    # The name from the table is empty if the seed is missing from it.
+    unmatched_seeds_df = seeds_df[seeds_df['seed_contig_name'] != seeds_df['contig_name']]
+    if len(unmatched_seeds_df):
+        unmatched_seed = unmatched_seeds_df.iloc[0]
+        n_unmatched_seeds = unmatched_seeds_df['seed_gene_callers_id'].nunique()
+        raise ConfigError(
+            f"The table of specific coverages, '{seeds_specific_txt_path}', does not match the "
+            f"tRNA-seq contigs database, '{trnaseq_contigs_db_info.path}'. Seeds should have the "
+            f"same IDs and names in both, but this is not the case for {n_unmatched_seeds} of the "
+            f"{len(linked_seeds_df)} seeds linked to tRNA genes in the database, e.g., "
+            f"'{unmatched_seed.seed_contig_name}' with the ID "
+            f"{unmatched_seed.seed_gene_callers_id}. Use the table that `anvi-tabulate-trnaseq` "
+            "made from this database, or the database that this table was made from. Another run "
+            "of `anvi-merge-trnaseq` can give the same IDs to other seeds.")
+
+
 class Affinitizer:
     """Using the `go` method, relates changes in tRNA-seq seed abundances to the codon usage of gene
     functions."""
@@ -1920,7 +2032,7 @@ class Affinitizer:
         #   reference_samples : an explicit list of samples -> Q = those samples
         #   reference_mean    : True (a flag)               -> Q = all samples in the input
         # `analyzed_sample_names` is the (independent) set of samples that receive an affinity;
-        # `sample_names` is the union of Q and the analyzed set -- all samples to load coverage for.
+        # `sample_names` is the union of Q and the analyzed set -- all samples to load reads for.
         self.reference_sample_name = A('reference_sample')
         self.reference_samples = A('reference_samples')
         self.reference_mean = A('reference_mean')
@@ -2157,8 +2269,8 @@ class Affinitizer:
 
         # Resolve the reference set Q (`reference_sample_names`) and the analyzed set
         # (`analyzed_sample_names`); they are independent. `sample_names` is their union -- every
-        # sample whose coverage must be loaded. `sanity_check` has already validated that exactly
-        # one reference mode is set and that all named samples exist.
+        # sample whose reads must be loaded. `sanity_check` has already validated that exactly one
+        # reference mode is set and that all named samples exist.
         available_sample_names = pd.read_csv(
             self.seeds_specific_txt_path,
             sep='\t',
@@ -2307,6 +2419,9 @@ class Affinitizer:
         ##################################################
         # Check for tRNA-seq sample selection.
         filesnpaths.is_file_exists(self.seeds_specific_txt_path)
+        check_header_rows(self.seeds_specific_txt_path)
+        check_seed_read_counts(self.seeds_specific_txt_path)
+        check_linked_seeds(self.trnaseq_contigs_db_info, self.seeds_specific_txt_path)
 
         # Exactly one of the three reference modes must define the reference set Q.
         n_reference_modes = (
@@ -2523,8 +2638,8 @@ class Affinitizer:
 
         if self.min_coverage < 1:
             raise ConfigError(
-                "The minimum coverage for a tRNA isoacceptor to be detected must be a positive "
-                f"integer, not the provided `min_coverage`, {self.min_coverage}.")
+                "The minimum number of reads for a tRNA isoacceptor to be detected must be a "
+                f"positive integer, not the provided `min_coverage`, {self.min_coverage}.")
 
         if self.min_isoacceptors < 1:
             raise ConfigError(
@@ -2706,29 +2821,29 @@ class Affinitizer:
 
 
     @staticmethod
-    def _choose_ambiguous_seed_genome(sample_genome_coverages, min_coverage_ratio):
+    def _choose_ambiguous_seed_genome(sample_genome_read_counts, min_coverage_ratio):
         """
         Decide which single genome an ambiguous tRNA-seq seed should be assigned to in
-        `--seed-assignment ambiguous_choose` mode, from the summed unambiguous-seed coverage of each
-        candidate genome in each sample.
+        `--seed-assignment ambiguous_choose` mode, from the summed reads of the unambiguous seeds of
+        each candidate genome in each sample.
 
         A seed is assigned to a genome only if that genome dominates *consistently*: in every sample
-        that carries any unambiguous coverage among the candidate genomes, the same genome must have
-        the highest unambiguous coverage and must exceed the runner-up genome by at least
-        `min_coverage_ratio` (a runner-up with zero coverage, including the single-candidate case,
+        with any reads of unambiguous seeds among the candidate genomes, the same genome must have
+        the most of these reads and must exceed the runner-up genome by at least
+        `min_coverage_ratio` (a runner-up with zero reads, including the single-candidate case,
         counts as domination). If any such sample favors a different genome or fails the ratio, the
-        seed is too ambiguous to assign. Samples in which no candidate genome has unambiguous
-        coverage are uninformative and ignored.
+        seed is too ambiguous to assign. Samples in which no candidate genome has reads of
+        unambiguous seeds are uninformative and ignored.
 
         Parameters
         ==========
-        sample_genome_coverages : dict
-            {trnaseq_sample_name: {genome_name: summed unambiguous discriminator_1 coverage}}, over
+        sample_genome_read_counts : dict
+            {trnaseq_sample_name: {genome_name: summed assigned reads of unambiguous seeds}}, over
             the candidate genomes the ambiguous seed maps to, for samples in which at least one
-            input genome has unambiguous coverage.
+            input genome has unambiguous seeds.
         min_coverage_ratio : float
-            Minimum ratio of the leading candidate's coverage to the runner-up's for the leader to
-            win a sample.
+            Minimum ratio of the leading candidate's reads to the runner-up's for the leader to win
+            a sample.
 
         Returns
         =======
@@ -2738,16 +2853,17 @@ class Affinitizer:
             genomes).
         """
         chosen_genome_name = None
-        for genome_coverages in sample_genome_coverages.values():
-            if not genome_coverages:
+        for genome_read_counts in sample_genome_read_counts.values():
+            if not genome_read_counts:
                 continue
-            ranked_coverages = sorted(genome_coverages.items(), key=lambda item: -item[1])
-            top_genome_name, top_coverage = ranked_coverages[0]
-            if top_coverage == 0:
-                # No candidate genome has unambiguous coverage in this sample: uninformative.
+            ranked_read_counts = sorted(genome_read_counts.items(), key=lambda item: -item[1])
+            top_genome_name, top_read_count = ranked_read_counts[0]
+            if top_read_count == 0:
+                # No candidate genome has reads of unambiguous seeds in this sample: uninformative.
                 continue
-            runner_up_coverage = ranked_coverages[1][1] if len(ranked_coverages) > 1 else 0
-            if runner_up_coverage != 0 and top_coverage / runner_up_coverage < min_coverage_ratio:
+            runner_up_read_count = ranked_read_counts[1][1] if len(ranked_read_counts) > 1 else 0
+            if (runner_up_read_count != 0 and
+                top_read_count / runner_up_read_count < min_coverage_ratio):
                 # The leading genome does not sufficiently dominate this sample.
                 return None
             if chosen_genome_name is None:
@@ -2771,7 +2887,8 @@ class Affinitizer:
             `genome_name`, `decoded_amino_acid`, `anticodon` (effective, with modified wobble
             nucleotide), `trnaseq_sample_name`, `abundance_ratio` (relative abundance over the
             reference), and `log_supply_variance` (the Poisson count-noise variance of
-            log2(abundance_ratio), used downstream to compute affinity standard errors).
+            log2(abundance_ratio), from own reads, used downstream to compute affinity standard
+            errors).
         """
         # Load data from the tRNA-seq contigs database.
         trnaseq_contigs_db = self.trnaseq_contigs_db_info.load_db()
@@ -2923,8 +3040,11 @@ class Affinitizer:
                 "nucleotides. The tabular entries for the seeds in question were printed above "
                 "this error message.")
 
-        # Load seed specific coverages in each sample from the tabular file.
-        coverage_df = pd.read_csv(
+        # Load the numbers of reads assigned to seeds in each sample from the tabular file. Reads
+        # that fit multiple seeds are divided among them, so the numbers can have a decimal. Their
+        # sums are rounded below, since a sum of 10 can otherwise be 9.999999999999998 and miss a
+        # minimum of 10.
+        read_counts_df = pd.read_csv(
             self.seeds_specific_txt_path,
             sep='\t',
             header=0,
@@ -2932,20 +3052,22 @@ class Affinitizer:
             usecols=[
                 'gene_callers_id',
                 'sample_name',
-                'discriminator_1',
-                'relative_discriminator_coverage'])
-        coverage_df = coverage_df.rename({
+                'assigned_read_count',
+                'relative_assigned_read_count',
+                'own_read_count'])
+        read_counts_df = read_counts_df.rename({
             'gene_callers_id': 'seed_gene_callers_id',
             'sample_name': 'trnaseq_sample_name'}, axis=1)
         # Select data for the samples of interest.
-        coverage_df = coverage_df[coverage_df['trnaseq_sample_name'].isin(self.sample_names)]
+        read_counts_df = read_counts_df[
+            read_counts_df['trnaseq_sample_name'].isin(self.sample_names)]
         # Select data for the seeds linked to tRNA genes.
-        coverage_df = coverage_df[coverage_df['seed_gene_callers_id'].isin(
+        read_counts_df = read_counts_df[read_counts_df['seed_gene_callers_id'].isin(
             trna_gene_hits_df['seed_gene_callers_id'].unique())]
-        # Add the tRNA-seq sample coverage data, multiplying the rows per seed by the number of
-        # samples in which the seed in measured.
+        # Add the tRNA-seq sample read counts, multiplying the rows per seed by the number of
+        # samples in which the seed is measured.
         trna_gene_hits_df = trna_gene_hits_df.merge(
-            coverage_df, how='inner', on='seed_gene_callers_id')
+            read_counts_df, how='inner', on='seed_gene_callers_id')
 
         ##################################################
         # At this point, `trna_gene_hits_df` only contains unambiguous seeds if `seed_assignment` is
@@ -2962,38 +3084,36 @@ class Affinitizer:
                 'seed_gene_callers_id')['genome_name'].transform('nunique')
             unambiguous_hits_df = trna_gene_hits_df[n_input_genomes_per_seed == 1]
             ambiguous_hits_df = trna_gene_hits_df[n_input_genomes_per_seed > 1]
-            unambiguous_coverage_df = unambiguous_hits_df[
-                ['genome_name', 'trnaseq_sample_name', 'discriminator_1']].groupby(
+            unambiguous_read_counts_df = unambiguous_hits_df[
+                ['genome_name', 'trnaseq_sample_name', 'assigned_read_count']].groupby(
                     ['genome_name', 'trnaseq_sample_name'], as_index=False).aggregate('sum')
-            # Store unambiguous coverages in a nested dictionary: tRNA-seq sample -> genome ->
-            # summed unambiguous coverage. Note that not every genome need be represented in every
-            # tRNA-seq sample.
-            unambiguous_coverage_dict = {}
-            for row in unambiguous_coverage_df.itertuples(index=False):
-                try:
-                    genome_coverage_dict = unambiguous_coverage_dict[row.trnaseq_sample_name]
-                except KeyError:
-                    unambiguous_coverage_dict[row.trnaseq_sample_name] = genome_coverage_dict = {}
-                genome_coverage_dict[row.genome_name] = row.discriminator_1
+            # Store the reads of unambiguous seeds in a nested dictionary: tRNA-seq sample -> genome
+            # -> summed reads. Note that not every genome need be represented in every tRNA-seq
+            # sample.
+            unambiguous_read_counts_dict = {}
+            for row in unambiguous_read_counts_df.itertuples(index=False):
+                genome_read_counts_dict = unambiguous_read_counts_dict.setdefault(
+                    row.trnaseq_sample_name, {})
+                genome_read_counts_dict[row.genome_name] = round(row.assigned_read_count, 1)
 
             def choose_genome(ambiguous_seed_df):
-                # Build {sample: {candidate genome: summed unambiguous coverage}} for this seed,
-                # restricted to samples in which at least one input genome has unambiguous coverage.
-                # A candidate genome with no unambiguous coverage in a sample contributes 0. The
-                # ambiguous seed may map to genomes that have zero unambiguous coverage in a sample,
-                # and a genome may have zero unambiguous coverage in every sample.
-                sample_genome_coverages = {}
+                # Build {sample: {candidate genome: summed reads of unambiguous seeds}} for this
+                # seed, restricted to samples in which at least one input genome has unambiguous
+                # seeds. A candidate genome with no unambiguous seeds contributes 0. The ambiguous
+                # seed may map to genomes that have zero reads of unambiguous seeds in a sample, and
+                # a genome may have zero such reads in every sample.
+                sample_genome_read_counts = {}
                 for trnaseq_sample_name, sample_df in ambiguous_seed_df.groupby(
                     'trnaseq_sample_name'):
-                    genome_coverage_dict = unambiguous_coverage_dict.get(trnaseq_sample_name)
-                    if genome_coverage_dict is None:
-                        # No input genome has unambiguous coverage in this sample.
+                    genome_read_counts_dict = unambiguous_read_counts_dict.get(trnaseq_sample_name)
+                    if genome_read_counts_dict is None:
+                        # No input genome has unambiguous seeds in this sample.
                         continue
-                    sample_genome_coverages[trnaseq_sample_name] = {
-                        candidate_genome_name: genome_coverage_dict.get(candidate_genome_name, 0)
+                    sample_genome_read_counts[trnaseq_sample_name] = {
+                        candidate_genome_name: genome_read_counts_dict.get(candidate_genome_name, 0)
                         for candidate_genome_name in sample_df['genome_name'].unique()}
                 chosen_genome_name = self._choose_ambiguous_seed_genome(
-                    sample_genome_coverages, self.min_coverage_ratio)
+                    sample_genome_read_counts, self.min_coverage_ratio)
                 if chosen_genome_name is None:
                     return ambiguous_seed_df.iloc[:0]
                 return ambiguous_seed_df[
@@ -3014,8 +3134,8 @@ class Affinitizer:
                 [unambiguous_hits_df, ambiguous_hits_df], ignore_index=True)
         ##################################################
 
-        # Group seeds in each genome by isoacceptor. This involves summing isoacceptor seed
-        # coverages in each tRNA-seq sample.
+        # Group seeds in each genome by isoacceptor. This involves summing the reads of isoacceptor
+        # seeds in each tRNA-seq sample.
         trna_gene_hits_df = trna_gene_hits_df.set_index(
             ['seed_gene_callers_id', 'seed_contig_name'])
         isoacceptors_df = trna_gene_hits_df.groupby([
@@ -3025,6 +3145,7 @@ class Affinitizer:
             'effective_wobble_nucleotide',
             'trnaseq_sample_name'],
             as_index=False).aggregate('sum')
+        isoacceptors_df['assigned_read_count'] = isoacceptors_df['assigned_read_count'].round(1)
 
         ##################################################
         # Filter isoacceptors.
@@ -3043,11 +3164,11 @@ class Affinitizer:
 
         # Genome-level isoacceptor filter, enforcing that the REFERENCE (the denominator of the
         # supply ratios) is reliable:
-        #   - default: the mean of `discriminator_1` over the reference set Q must clear
+        #   - default: the mean of `assigned_read_count` over the reference set Q must clear
         #     `min_coverage`. The mean is taken over `len(Q)`, treating Q-samples without a row
-        #     for the isoacceptor as zero, so a single high-coverage reference sample cannot drag
+        #     for the isoacceptor as zero, so a single reference sample with many reads cannot drag
         #     in an isoacceptor the rest of the reference set barely registers. This subsumes the
-        #     classic modes: a single-sample reference (|Q|=1) reduces to "that sample's coverage
+        #     classic modes: a single-sample reference (|Q|=1) reduces to "that sample's reads
         #     >= min_coverage", and an all-samples reference to "mean over all samples".
         #   - `--shared-isoacceptors`: every sample to be used -- reference OR analyzed -- must
         #     clear `min_coverage`, so the same isoacceptor set anchors every sample.
@@ -3059,28 +3180,22 @@ class Affinitizer:
 
         if self.shared_isoacceptors:
             def passes_genome_iso_filter(iso_df):
-                passing_samples = set(
-                    iso_df.loc[iso_df['discriminator_1'] >= min_coverage, 'trnaseq_sample_name'])
+                passing_samples = set(iso_df.loc[
+                    iso_df['assigned_read_count'] >= min_coverage, 'trnaseq_sample_name'])
                 return all_samples_set.issubset(passing_samples)
         else:
             def passes_genome_iso_filter(iso_df):
-                reference_coverage = iso_df.loc[
-                    iso_df['trnaseq_sample_name'].isin(reference_set), 'discriminator_1'].sum()
-                return reference_coverage / n_reference_samples >= min_coverage
+                reference_read_count = iso_df.loc[
+                    iso_df['trnaseq_sample_name'].isin(reference_set), 'assigned_read_count'].sum()
+                return round(reference_read_count, 1) / n_reference_samples >= min_coverage
         isoacceptors_df = isoacceptors_df.groupby(
             ['genome_name', 'decoded_amino_acid', 'anticodon']).filter(
                 passes_genome_iso_filter)
 
-        # Drop isoacceptors that have coverage in only one sample, preventing the isoacceptors from
-        # contributing to affinity.
-        isoacceptors_df = isoacceptors_df.groupby(
-            ['genome_name', 'decoded_amino_acid', 'anticodon']).filter(
-                 lambda genome_isoacceptor_df: genome_isoacceptor_df[
-                     'trnaseq_sample_name'].nunique() > 1)
-
         # Drop isoacceptor data for tRNA-seq samples in which the isoacceptor does not meet the
-        # minimum coverage threshold.
-        isoacceptors_df = isoacceptors_df[isoacceptors_df['discriminator_1'] >= self.min_coverage]
+        # minimum number of reads.
+        isoacceptors_df = isoacceptors_df[
+            isoacceptors_df['assigned_read_count'] >= self.min_coverage]
 
         # Drop data for genomes in tRNA-seq samples lacking a minimum isoacceptor diversity.
         isoacceptors_df = isoacceptors_df.groupby(['genome_name', 'trnaseq_sample_name']).filter(
@@ -3091,22 +3206,26 @@ class Affinitizer:
 
         # Build the per-(analyzed sample) isoacceptor abundance ratios, plus the measurement
         # variance of each log2 ratio. For each genome and isoacceptor, the reference (denominator)
-        # is the geometric mean of `relative_discriminator_coverage` over the reference set Q --
+        # is the geometric mean of `relative_assigned_read_count` over the reference set Q --
         # specifically the Q-samples in which the isoacceptor survived the filters. Each analyzed
         # sample's ratio is its relative abundance over that reference. An isoacceptor with no
         # surviving reference-set sample has no denominator and is skipped.
 
         # The log-supply x = log2(relative abundance / reference) carries counting noise. Modeling
-        # the discriminator coverage as Poisson, Var(log2 count) = K2 / count with
-        # K2 = (1/ln2)^2 (delta method). The per-sample total used to normalize relative abundance
-        # is a sum over the whole pool -- effectively noiseless and common to all isoacceptors --
-        # so it is neglected. Writing x_s = log2(C_s) - (1/m) Σ_{t in Q} log2(C_t) (+ noiseless
-        # total terms), the variance is, with σ_t² = K2 / C_t and m = |Q|:
+        # the number of reads as Poisson, Var(log2 count) = K2 / count with K2 = (1/ln2)^2 (delta
+        # method). Only own reads are counted here. The other assigned reads were divided among
+        # seeds, so they are estimates and would make the noise seem smaller than it is. The
+        # per-sample total used to normalize relative abundance is a sum over the whole pool --
+        # effectively noiseless and common to all isoacceptors -- so it is neglected. Writing
+        # x_s = log2(C_s) - (1/m) Σ_{t in Q} log2(C_t) (+ noiseless total terms), the variance is,
+        # with σ_t² = K2 / (own reads in sample t) and m = |Q|:
         #     s not in Q : Var(x_s) = σ_s² + (1/m²) Σ_{t in Q} σ_t²
         #     s in Q     : Var(x_s) = (1 - 1/m)² σ_s² + (1/m²) Σ_{t in Q} σ_t²  -  σ_s²/m²
         # where the s-in-Q form accounts for C_s appearing in both the sample term and the
         # reference mean (partial cancellation).
+        # An isoacceptor without own reads is treated as having one, to keep the variance finite.
         K2 = (1.0 / np.log(2)) ** 2
+        isoacceptors_df['own_read_count'] = isoacceptors_df['own_read_count'].clip(lower=1)
         iso_key_cols = ['decoded_amino_acid', 'anticodon', 'effective_wobble_nucleotide']
         isoacceptor_abund_ratios_rows = []
         for genome_id, genome_df in isoacceptors_df.groupby('genome_name'):
@@ -3115,22 +3234,27 @@ class Affinitizer:
                  effective_wobble_nucleotide), iso_df in genome_df.groupby(iso_key_cols):
                 reference_rows = iso_df[iso_df['trnaseq_sample_name'].isin(reference_set)]
                 if len(reference_rows) == 0:
-                    # No reference-set coverage for this isoacceptor -- no denominator.
+                    # No reference-set reads for this isoacceptor -- no denominator.
                     continue
                 reference_abundance = np.exp(
-                    np.log(reference_rows['relative_discriminator_coverage'].values).mean())
+                    np.log(reference_rows['relative_assigned_read_count'].values).mean())
 
                 # Reference-set count variances, and the variance of log2(reference).
                 m = len(reference_rows)
                 reference_sigma_sq_by_sample = {
                     name: K2 / count for name, count in zip(
-                        reference_rows['trnaseq_sample_name'], reference_rows['discriminator_1'])}
+                        reference_rows['trnaseq_sample_name'], reference_rows['own_read_count'])}
                 reference_variance = sum(reference_sigma_sq_by_sample.values()) / (m ** 2)
 
                 analyzed_rows = iso_df[iso_df['trnaseq_sample_name'].isin(analyzed_set)]
                 for row in analyzed_rows.itertuples(index=False):
-                    sample_sigma_sq = K2 / row.discriminator_1
+                    sample_sigma_sq = K2 / row.own_read_count
                     if row.trnaseq_sample_name in reference_sigma_sq_by_sample:
+                        if m == 1 and (n_reference_samples > 1 or len(all_samples_set) == 1):
+                            # The isoacceptor only passed the filters in this reference sample.
+                            # Compared to itself, it would seem to be unchanged. This is accepted
+                            # for a single reference sample that is analyzed along with others.
+                            continue
                         # Analyzed sample is itself in the reference set: partial cancellation.
                         a_s = 1.0 - 1.0 / m
                         log_supply_variance = (
@@ -3143,7 +3267,7 @@ class Affinitizer:
                         decoded_amino_acid,
                         effective_wobble_nucleotide + anticodon[1: ],
                         row.trnaseq_sample_name,
-                        row.relative_discriminator_coverage / reference_abundance,
+                        row.relative_assigned_read_count / reference_abundance,
                         log_supply_variance))
         isoacceptor_abund_ratios_df = pd.DataFrame(
             isoacceptor_abund_ratios_rows,
@@ -3362,9 +3486,9 @@ class Affinitizer:
 
         stderrs_df : pandas.core.frame.DataFrame
             Standard errors of the affinity, aligned 1:1 with `affinities_df`, computed from the
-            discriminator coverage counts: SE(g, s) = sqrt(Σ_i demand(g, i)² · Var(x_i)), where
-            Var(x_i) is the Poisson count-noise variance of the log2 supply ratio (including the
-            reference samples' counts), supplied per isoacceptor by `get_isoacceptors`.
+            numbers of own reads: SE(g, s) = sqrt(Σ_i demand(g, i)² · Var(x_i)), where Var(x_i) is
+            the Poisson count-noise variance of the log2 supply ratio (including the reference
+            samples' counts), supplied per isoacceptor by `get_isoacceptors`.
 
         intermediates : dict, optional
             Only returned when `return_intermediates` is True. Keyed by

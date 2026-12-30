@@ -125,8 +125,8 @@ def get_args():
         "TWO FILES are required to compute affinities: "
         "(1) A 'trnaseq'-variant contigs database produced by `anvi-merge-trnaseq` and integrated "
         "with (meta)genomic contigs database(s) by `anvi-integrate-trnaseq`, "
-        "(2) a table of tRNA seed **specific** coverages produced by `anvi-tabulate-trnaseq` from "
-        "the 'trnaseq'-variant contigs database (and other inputs).")
+        "(2) a table of tRNA seed **specific** coverages and assigned reads produced by "
+        "`anvi-tabulate-trnaseq` from the 'trnaseq'-variant contigs database (and other inputs).")
     group1A.add_argument(*anvio.A('trnaseq-contigs-db'),
                          **anvio.K('trnaseq-contigs-db', {'required': False}))
     group1A.add_argument(*anvio.A('seeds-specific-txt'),
@@ -153,7 +153,9 @@ def get_args():
         help="Use the geometric mean of relative abundances across these samples as the "
              "reference. Useful when the meaningful baseline is a group of samples (e.g., all "
              "samples at one phase of a cycle). The reference set is independent of the analyzed "
-             "set (`--analyzed-samples`) and the two may overlap. Mutually exclusive with "
+             "set (`--analyzed-samples`) and the two may overlap. An isoacceptor that passes the "
+             "filters in only one of multiple reference samples is left out of the affinity of "
+             "this sample, which would otherwise be compared to itself. Mutually exclusive with "
              "`--reference-sample` and `--reference-mean`.")
     group1B.add_argument(
         '--reference-mean', default=False, action='store_true',
@@ -612,19 +614,19 @@ def get_args():
              "independent if ambiguous seeds are shared."
              "(4): `ambiguous_choose`: Try to convert ambiguous seeds to unambiguous seeds by "
              "seeking a likely genomic source for each ambiguous seed. The most likely genome is "
-             "found from the summed coverages of unambiguous seeds from the competing genomes. "
-             "For a most likely genome to be chosen, its summed coverage must exceed the "
-             "second-highest summed coverage of a genome in every tRNA-seq sample by at least the "
+             "found from the summed reads assigned to unambiguous seeds of the competing genomes. "
+             "For a most likely genome to be chosen, its summed reads must exceed the "
+             "second-highest summed reads of a genome in every tRNA-seq sample by at least the "
              "`--min-coverage-ratio`. For example, an ambiguous seed matches genomes A, B, and C, "
-             "and there are two samples, 1 and 2 (reference and analyzed). The summed "
-             "coverage of unambiguous seeds assigned to genome A is 10000 in sample 1 and 5000 in "
-             "sample 2; coverage for genome B, sample 1 is 1000 and genome B, sample 2 is 100; "
-             "coverage for genome C, sample 1 is 500 and genome C, sample 2 is 1000. For sample 1, "
-             "the ratio of highest to second-highest genome is 10000/1000 = 10, and for sample 2, "
-             "the ratio is 5000/1000 = 5. In both samples, genome A has the highest total "
-             "coverage. Therefore, with a `--min-coverage-ratio` ≤5, the ambiguous seed would be "
-             "assigned to genome A for affinity calculations. With a `--min-coverage-ratio` >5, "
-             "the ambiguous seed would be excluded from affinity calculations. "
+             "and there are two samples, 1 and 2 (reference and analyzed). The unambiguous seeds "
+             "of genome A have 10000 reads in sample 1 and 5000 in sample 2, those of genome B "
+             "have 1000 in sample 1 and 100 in sample 2, and those of genome C have 500 in sample "
+             "1 and 1000 in sample 2. For sample 1, the ratio of highest to second-highest genome "
+             "is 10000/1000 = 10, and for sample 2, the ratio is 5000/1000 = 5. In both samples, "
+             "genome A has the most reads. Therefore, with a `--min-coverage-ratio` ≤5, the "
+             "ambiguous seed would be assigned to genome A for affinity calculations. With a "
+             "`--min-coverage-ratio` >5, the ambiguous seed would be excluded from affinity "
+             "calculations. "
              "The default is `unambiguous_genome`.")
     group1H.add_argument(
         '--min-coverage-ratio', metavar='FLOAT', type=float,
@@ -635,8 +637,8 @@ def get_args():
              "calculations by assigning it to a single genome that is significantly more active "
              "than the other genomes and thereby the likely source of most of the tRNA molecules "
              "represented by the seed. The chosen genome must have at least `--min-coverage-ratio` "
-             "greater summed coverage of unambiguous seeds than any of the other genomes in every "
-             "tRNA-seq sample. The default is 5.")
+             "times as many reads assigned to its unambiguous seeds as any of the other genomes in "
+             "every tRNA-seq sample. The default is 5.")
 
     group1I = parser.add_argument_group(
         'ISOACCEPTOR PARAMETERS',
@@ -645,16 +647,16 @@ def get_args():
     group1I.add_argument(
         '--min-coverage', metavar='INT', type=int,
         default=genomictrnaseq.Affinitizer.default_min_coverage,
-        help="The coverage threshold for detection of a tRNA isoacceptor. Coverage is measured at "
-             "the 3' (discriminator) nucleotide of the isoacceptor seeds. The isoacceptor's mean "
-             "`discriminator_1` across the reference set (the samples whose geometric mean is the "
-             "reference; reference samples without a row count as zero) must clear the threshold "
-             "for the isoacceptor to enter affinity calculations -- this keeps the reference "
-             "denominator reliable. With a single `--reference-sample` this reduces to 'that "
-             "sample's coverage must clear the threshold'. Per-sample isoacceptor rows below the "
-             "threshold are then dropped, for analyzed and reference samples alike. The flag "
-             "`--shared-isoacceptors` tightens this to 'every sample used (analyzed or reference) "
-             "must clear the threshold'. The default is 10.")
+        help="The threshold number of reads for detection of a tRNA isoacceptor. The reads "
+             "assigned to the isoacceptor seeds are counted (`assigned_read_count` in the table of "
+             "seeds). The isoacceptor's mean number of reads across the reference set (the samples "
+             "whose geometric mean is the reference; reference samples without a row count as "
+             "zero) must clear the threshold for the isoacceptor to enter affinity calculations -- "
+             "this keeps the reference denominator reliable. With a single `--reference-sample` "
+             "this reduces to 'that sample's reads must clear the threshold'. Per-sample "
+             "isoacceptor rows below the threshold are then dropped, for analyzed and reference "
+             "samples alike. The flag `--shared-isoacceptors` tightens this to 'every sample used "
+             "(analyzed or reference) must clear the threshold'. The default is 10.")
     group1I.add_argument(
         '--exclude-unmodified-anticodons', nargs='+', type=str,
         help="Remove tRNA isoacceptors with the given unmodified anticodons from calculation of "
@@ -678,7 +680,7 @@ def get_args():
         help="The minimum number of tRNA isoacceptors that need to be detected in a (meta)genomic "
              "source for affinity to be calculated. For example, say the minimum number of "
              "isoacceptors is 5, there are two internal genomes, A and B, and 10 isoacceptors pass "
-             "the minimum coverage threshold in A whereas 4 isoacceptors pass the threshold in B. "
+             "the `--min-coverage` threshold in A whereas 4 isoacceptors pass the threshold in B. "
              "Affinity will be calculated for genome A but not B. The default is 4.")
     group1I.add_argument(
         '--shared-isoacceptors', default=False, action='store_true',
@@ -1064,7 +1066,7 @@ def get_affinities(args):
     stderrs_dict : dict or None
         This nested dictionary is structured as follows: genome name -> function or gene source ->
         stderr table. Each stderr table is aligned 1:1 with the corresponding raw affinity table
-        and reports the standard error of the affinity (computed from coverage counts). Standard
+        and reports the standard error of the affinity (computed from own read counts). Standard
         errors are only meaningful for raw affinities and are not propagated through normalization.
         `None` is returned in `--plot-affinity-file` mode, where affinities are loaded rather than
         recomputed.
@@ -1243,6 +1245,8 @@ def generate_affinities(args):
     if args.sample_order:
         provided = set(args.sample_order)
         actual = set(affinities_df.columns)
+        # Analyzed samples in which no genome has affinities can be listed, but have no column.
+        provided -= set(affinitizer.analyzed_sample_names) - actual
         if provided != actual:
             missing = sorted(actual - provided)
             extra = sorted(provided - actual)
@@ -1258,6 +1262,8 @@ def generate_affinities(args):
             raise ConfigError(
                 "`--sample-order` contains duplicate sample names; each analyzed sample must "
                 "appear exactly once.")
+        args.sample_order = [
+            sample_name for sample_name in args.sample_order if sample_name in actual]
         affinities_df = affinities_df[args.sample_order]
         stderrs_df = stderrs_df[args.sample_order]
         isoacceptor_abund_ratios_df = isoacceptor_abund_ratios_df[args.sample_order]
@@ -1646,11 +1652,10 @@ def write_affinity_tables(args, affinities_dict):
 
 
 def write_affinity_stderr_tables(args, stderrs_dict):
-    """Write sister tables to the raw affinity output, recording the standard error of each
-    affinity (from the discriminator coverage counts). The output structure mirrors
-    `write_affinity_tables` splits across `--separate-genomes` and `--separate-function-sources`,
-    but stderrs are reported only for raw affinities, so there is no normalization-method
-    dimension."""
+    """Write sister tables to the raw affinity output, recording the standard error of each affinity
+    (from the numbers of own reads). The output structure mirrors `write_affinity_tables` splits
+    across `--separate-genomes` and `--separate-function-sources`, but stderrs are reported only for
+    raw affinities, so there is no normalization-method dimension."""
     if args.plot_affinity_file:
         # Affinity data was loaded, not generated anew, so stderrs are unavailable.
         return

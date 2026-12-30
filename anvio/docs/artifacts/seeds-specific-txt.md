@@ -16,7 +16,7 @@ These columns are empty if the %(trnaseq-profile-db)s is from an earlier version
 
 This file is produced by %(anvi-tabulate-trnaseq)s. The artifact for that program describes this and related tables in detail.
 
-This tab-delimited file can be easily manipulated by the user. It is required input for %(anvi-plot-trnaseq)s.
+This tab-delimited file can be easily manipulated by the user. It is required input for %(anvi-integrate-trnaseq)s, %(anvi-compute-trnaseq-functional-affinity)s, and %(anvi-plot-trnaseq)s. Keep all three header rows if you change the table. The first two of these programs skip the second and third rows, and stop with an error if the data of seeds begin there.
 
 ## Example
 

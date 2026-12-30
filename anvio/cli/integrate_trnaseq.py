@@ -70,7 +70,8 @@ def get_args():
         'TRNASEQ INPUTS',
         "THREE FILES are required: "
         "(1) A 'trnaseq'-variant contigs database produced by `anvi-merge-trnaseq`, "
-        "(2) a table of **specific** coverages of seeds produced by `anvi-tabulate-trnaseq`, "
+        "(2) a table of **specific** coverages and assigned reads of seeds produced by "
+        "`anvi-tabulate-trnaseq`, "
         "(3) a table of seed modifications also produced by `anvi-tabulate-trnaseq`.")
     group1A.add_argument(*anvio.A('trnaseq-contigs-db'), **anvio.K('trnaseq-contigs-db'))
     group1A.add_argument(*anvio.A('seeds-specific-txt'),
