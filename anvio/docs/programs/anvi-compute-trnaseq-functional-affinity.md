@@ -57,7 +57,9 @@ When a tRNA-seq seed matches genes in more than one of the analyzed genomes, `--
   - `ambiguous_all` counts a shared seed toward every genome it matches. The affinities of those genomes are then not independent, because they share the same reads.
   - `ambiguous_choose` tries to assign each shared seed to one genome — the genome whose *unambiguous* seeds have the most assigned reads, provided they beat the runner-up genome's unambiguous seeds by at least a factor of `--min-coverage-ratio` (default 5) in every sample that has reads of unambiguous seeds. Seeds that fail this test are dropped.
 
-This choice only matters when seed-to-genome assignment was not already resolved in running %(anvi-integrate-trnaseq)s.
+For seeds that match several genomes, this choice only matters if %(anvi-integrate-trnaseq)s was run without `--unambiguous-genome-assignment`.
+
+`--seed-assignment` also applies to a seed that matches genes with different anticodons in one genome. This can happen if the seed starts after the anticodon, because the rest of the genes can be identical. The two unambiguous modes drop such a seed, and the two ambiguous modes count it toward each of the isoacceptors.
 
 ## Translational affinity metric
 

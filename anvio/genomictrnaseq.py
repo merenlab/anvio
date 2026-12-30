@@ -2712,17 +2712,19 @@ class Affinitizer:
         trna_gene_hits_df = trna_gene_hits_df.drop(
             ['gene_sequence', 'seed_alignment_start', 'gene_alignment_start'], axis=1)
 
-        # Dereplicate duplicate rows representing hits between the same tRNA-seq seed and
-        # different tRNA genes with identical sequences. (These rows would be distinguished by
-        # the column `gene_gene_callers_id` if that were loaded.)
-        trna_gene_hits_df = trna_gene_hits_df.drop_duplicates()
-
         for column_name in ('profile_db_sample_id', 'collection_name', 'bin_id'):
             trna_gene_hits_df[column_name] = trna_gene_hits_df[column_name].fillna('')
 
+        # A genome can have multiple genes for the same isoacceptor. Hits of a seed to these genes
+        # are identical rows, since the gene IDs are not loaded. Keep one row, so that the reads of
+        # the seed are counted once for the isoacceptor.
+        trna_gene_hits_df = trna_gene_hits_df.drop_duplicates()
+
         if self.seed_assignment == 'unambiguous_db':
             # Disregard seeds with ambiguous matches in the database, not just seeds with
-            # ambiguous matches among the possible subset of genomes input to this program.
+            # ambiguous matches among the possible subset of genomes input to this program. A seed
+            # with multiple rows was linked to multiple genomes, or to multiple isoacceptors of a
+            # genome, whose genes can be identical after the anticodon.
             trna_gene_hits_df = trna_gene_hits_df.groupby('seed_gene_callers_id').filter(
                 lambda seed_df: len(seed_df) == 1)
 
@@ -2766,22 +2768,6 @@ class Affinitizer:
             # Disregard seeds with ambiguous matches among genomes input to this program.
             trna_gene_hits_df = trna_gene_hits_df.groupby('seed_gene_callers_id').filter(
                 lambda seed_df: len(seed_df) == 1)
-
-        # Dereplicate duplicate rows representing hits between the same seed and genes with
-        # different sequences. This should only occur if the seed is a partial read of the tRNA, and
-        # the genes differ beyond the 5' end of the seed. However, confirm that the hits yielded the
-        # same anticodon wobble nucleotide, in case I'm missing something.
-        trna_gene_hits_df = trna_gene_hits_df.drop_duplicates()
-        if trna_gene_hits_df.groupby('seed_gene_callers_id').ngroups != trna_gene_hits_df.groupby(
-            ['seed_gene_callers_id', 'effective_wobble_nucleotide']).ngroups:
-            confusing_df = trna_gene_hits_df.groupby('seed_gene_callers_id').filter(
-                lambda seed_df: len(seed_df) > 1)
-            print(confusing_df.to_string())
-            raise ConfigError(
-                "A strange circumstance has occurred where a tRNA-seq seed linked to tRNA genes "
-                "with different sequences was found to have different effective wobble "
-                "nucleotides. The tabular entries for the seeds in question were printed above "
-                "this error message.")
 
         # Load the numbers of reads assigned to seeds in each sample from the tabular file. Reads
         # that fit multiple seeds are divided among them, so the numbers can have a decimal. Their
@@ -2827,7 +2813,10 @@ class Affinitizer:
                 'seed_gene_callers_id')['genome_name'].transform('nunique')
             unambiguous_hits_df = trna_gene_hits_df[n_input_genomes_per_seed == 1]
             ambiguous_hits_df = trna_gene_hits_df[n_input_genomes_per_seed > 1]
-            unambiguous_read_counts_df = unambiguous_hits_df[
+            # The reads of a seed linked to multiple isoacceptors of the genome are counted once.
+            unambiguous_read_counts_df = unambiguous_hits_df.drop_duplicates(
+                ['seed_gene_callers_id', 'trnaseq_sample_name'])
+            unambiguous_read_counts_df = unambiguous_read_counts_df[
                 ['genome_name', 'trnaseq_sample_name', 'assigned_read_count']].groupby(
                     ['genome_name', 'trnaseq_sample_name'], as_index=False).aggregate('sum')
             # Store the reads of unambiguous seeds in a nested dictionary: tRNA-seq sample -> genome
