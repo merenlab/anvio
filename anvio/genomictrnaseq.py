@@ -570,9 +570,10 @@ class Integrator(object):
                 "data using the program `anvi-migrate` with either of the flags "
                 "`--migrate-safely` or `--migrate-quickly`.")
 
-        # Right now there are no specific checks here on the format of these tables.
         filesnpaths.is_file_exists(self.seeds_specific_txt_path)
         filesnpaths.is_file_exists(self.modifications_txt_path)
+        # Right now there are no other checks here on the format of these tables.
+        check_seed_read_counts(self.seeds_specific_txt_path)
 
         # Prevent a confused user from providing a tRNA-seq contigs database in lieu of a
         # (meta)genomic contigs database.
@@ -1286,12 +1287,11 @@ class Integrator(object):
         # not be resolved as non-tRNA by the tRNA-seq workflow. To remove these artifact seeds, hits
         # to the same gene are sorted by number of mismatches in the alignment and seed abundance,
         # and only the lowest mismatch/highest seed abundance hit is retained. Seed abundance is
-        # taken as the average of relative abundance in each sample based on 3' (discriminator
-        # nucleotide) coverage of the seed. For example, if there are two tRNA-seq samples in the
-        # experiment, and two seeds hit the same gene each with one mismatch, but one seed has
-        # relative 3' abundances of 0.02 and 0.03 in the two samples and the other seed has
-        # abundances of 0.0006 and 0.00008, then the hit to the former seed will be the only one
-        # retained for this gene.
+        # taken as the average of relative abundance in each sample based on the reads assigned to
+        # the seed. For example, if there are two tRNA-seq samples in the experiment, and two seeds
+        # hit the same gene each with one mismatch, but one seed has relative abundances of 0.02 and
+        # 0.03 in the two samples and the other seed has abundances of 0.0006 and 0.00008, then the
+        # hit to the former seed will be the only one retained for this gene.
         # II. The selection of the lowest mismatch seed (see the previous section) needs two
         # adjustments for genes with A34. The A -> I34 wobble position modification is typically
         # nearly 100% complete. I is detected as G in tRNA-seq reads, so G at position 34 of the
@@ -1306,7 +1306,7 @@ class Integrator(object):
         # isoacceptors), the lowest mismatch seed with G34 is selected instead if it is at least 10x
         # more abundant.
         coverage_df = pd.read_csv(self.seeds_specific_txt_path, sep='\t', header=0, skiprows=[1, 2])
-        coverage_df = coverage_df[['contig_name', 'sample_name', 'relative_discriminator_coverage']]
+        coverage_df = coverage_df[['contig_name', 'sample_name', 'relative_assigned_read_count']]
         coverage_df = coverage_df.rename({'contig_name': 'seed_contig_name'}, axis=1)
         coverage_df = coverage_df[
             coverage_df['seed_contig_name'].isin(hits_df['seed_contig_name'].unique())]
@@ -1406,12 +1406,12 @@ class Integrator(object):
         coverage_df['effective_mismatch'] = effective_mismatches
 
         def get_lowest_mismatch_seed(gene_df):
-            # Select the seed with the fewest mismatches, and then the highest average discriminator
-            # coverage.
+            # Select the seed with the fewest mismatches, and then the highest average relative
+            # abundance.
             min_mismatch_df = gene_df[
                 gene_df['effective_mismatch'] == gene_df['effective_mismatch'].min()]
             return min_mismatch_df.groupby('seed_contig_name')[
-                'relative_discriminator_coverage'].mean().sort_values(ascending=False).index[0]
+                'relative_assigned_read_count'].mean().sort_values(ascending=False).index[0]
 
         def filter_multiple_hits_to_gene(gene_df): # inner function used in groupby apply
             seed_contig_name = get_lowest_mismatch_seed(gene_df)
@@ -1423,8 +1423,10 @@ class Integrator(object):
                 if len(g34_df):
                     g34_seed_contig_name = get_lowest_mismatch_seed(g34_df)
                     g34_seed_df = g34_df[g34_df['seed_contig_name'] == g34_seed_contig_name]
-                    if (g34_seed_df['relative_discriminator_coverage'].mean() >=
-                        10 * seed_df['relative_discriminator_coverage'].mean()):
+                    g34_abundance = g34_seed_df['relative_assigned_read_count'].mean()
+                    # The better match is kept if neither seed has assigned reads.
+                    if (g34_abundance > 0 and
+                        g34_abundance >= 10 * seed_df['relative_assigned_read_count'].mean()):
                         return g34_seed_df
             return seed_df
 
@@ -1851,6 +1853,36 @@ class Integrator(object):
             bin_ids.add(row.bin_id)
 
         return integrated_genome_dict
+
+
+def check_seed_read_counts(seeds_specific_txt_path):
+    """
+    Check that a table of tRNA-seq seeds has the numbers of reads assigned to the seeds.
+
+    The columns are missing in tables made by earlier versions of `anvi-tabulate-trnaseq`. They are
+    empty if the seeds were made by an earlier version of `anvi-merge-trnaseq`, or if the tRNA-seq
+    database of any sample was migrated from a version that lacks the data to assign reads.
+
+    Parameters
+    ==========
+    seeds_specific_txt_path : str
+        Path to the table made by `anvi-tabulate-trnaseq`.
+    """
+    column_names = ['assigned_read_count', 'relative_assigned_read_count', 'own_read_count']
+    read_counts_df = pd.read_csv(
+        seeds_specific_txt_path,
+        sep='\t',
+        header=0,
+        skiprows=[1, 2],
+        usecols=lambda column_name: column_name in column_names)
+    if len(read_counts_df.columns) < len(column_names) or read_counts_df.isna().any(axis=None):
+        raise ConfigError(
+            f"The table of specific coverages, '{seeds_specific_txt_path}', does not have the "
+            f"number of reads assigned to each seed: the columns {', '.join(column_names)} are "
+            "missing or have empty cells. Rerun `anvi-merge-trnaseq`, `anvi-tabulate-trnaseq`, and "
+            "`anvi-integrate-trnaseq`, in this order. If `anvi-merge-trnaseq` warns that the "
+            "tRNA-seq databases of some samples were migrated, rerun `anvi-trnaseq` on these "
+            "samples first.")
 
 
 class Affinitizer:
