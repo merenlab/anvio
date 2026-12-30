@@ -573,6 +573,7 @@ class Integrator(object):
         filesnpaths.is_file_exists(self.seeds_specific_txt_path)
         filesnpaths.is_file_exists(self.modifications_txt_path)
         # Right now there are no other checks here on the format of these tables.
+        check_header_rows(self.seeds_specific_txt_path)
         check_seed_read_counts(self.seeds_specific_txt_path)
 
         # Prevent a confused user from providing a tRNA-seq contigs database in lieu of a
@@ -1855,6 +1856,39 @@ class Integrator(object):
         return integrated_genome_dict
 
 
+def check_header_rows(seeds_specific_txt_path):
+    """
+    Check that a table of tRNA-seq seeds begins with three header rows.
+
+    The first row has the names of columns. The second and third rows only have positions of
+    nucleotides, and are skipped when the table is loaded. They are easily lost if the user changes
+    the table, and the first data of seeds would then be skipped instead. Such data are recognized
+    by the name of a seed or sample that is also in the rest of the table. Other text in the two
+    rows does no harm.
+
+    Parameters
+    ==========
+    seeds_specific_txt_path : str
+        Path to the table made by `anvi-tabulate-trnaseq`.
+    """
+    column_names = ['contig_name', 'sample_name']
+    read_options = {
+        'sep': '\t', 'header': 0, 'usecols': lambda column_name: column_name in column_names}
+    seeds_df = pd.read_csv(seeds_specific_txt_path, skiprows=[1, 2], **read_options)
+    # Blank lines count among the two skipped rows, so they have to be read here.
+    skipped_rows_df = pd.read_csv(
+        seeds_specific_txt_path, nrows=2, skip_blank_lines=False, **read_options)
+    names = seeds_df.stack().unique()
+    if len(seeds_df.columns) < len(column_names) or skipped_rows_df.isin(names).any(axis=None):
+        raise ConfigError(
+            f"The table of specific coverages, '{seeds_specific_txt_path}', should begin with "
+            "three header rows, but does not. The first row should have the names of columns. The "
+            "second and third rows should only have positions of nucleotides, and are skipped, so "
+            "data of seeds in them would be ignored. The header rows were probably lost or moved "
+            "when the table was changed, e.g., to select samples. Please start again from the "
+            "table made by `anvi-tabulate-trnaseq`, and keep its first three rows at the top.")
+
+
 def check_seed_read_counts(seeds_specific_txt_path):
     """
     Check that a table of tRNA-seq seeds has the numbers of reads assigned to the seeds.
@@ -2385,6 +2419,7 @@ class Affinitizer:
         ##################################################
         # Check for tRNA-seq sample selection.
         filesnpaths.is_file_exists(self.seeds_specific_txt_path)
+        check_header_rows(self.seeds_specific_txt_path)
         check_seed_read_counts(self.seeds_specific_txt_path)
         check_linked_seeds(self.trnaseq_contigs_db_info, self.seeds_specific_txt_path)
 
