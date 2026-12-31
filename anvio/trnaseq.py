@@ -9482,7 +9482,11 @@ class ResultPlotter(object):
             # Display seed coverages from bottom to top in descending order of mean specific coverage.
             sample_spec_df = sample_spec_df.sort_values('mean_coverage', ascending=False)
 
-            spec_cov_array = sample_spec_df[cov_index].values
+            # Seeds that are fragments lack the first positions of the tRNA, which are blank in the
+            # table. Set these to zero if other seeds have them, or else the sums would be missing.
+            spec_cov_df = sample_spec_df[cov_index]
+            is_missing_df = spec_cov_df.ffill(axis=1).isna() & spec_cov_df.notna().any()
+            spec_cov_array = spec_cov_df.mask(is_missing_df, 0).values
             cov_y_values = np.zeros(self.cov_length)
             for spec_covs, mean_spec_cov in zip(spec_cov_array, sample_spec_df['mean_coverage']):
                 cov_y_values += spec_covs
@@ -9519,10 +9523,13 @@ class ResultPlotter(object):
 
             for ordinal_pos, pos_df in sample_mod_df.groupby('ordinal_position'):
                 try:
-                    total_pos_cov = spec_cov_array[:, ordinal_pos - 1].sum()
+                    total_pos_cov = np.nansum(spec_cov_array[:, ordinal_pos - 1])
                 except IndexError:
                     # The ordinal position is NaN when the modification position is 5' of the
                     # 5'-most feature defined in the seed.
+                    continue
+                if not total_pos_cov:
+                    # No seed has coverage here.
                     continue
                 mod_nt_covs = pos_df[UNAMBIG_NTS_LIST].sum(axis=0)
                 nt_order = np.argsort(mod_nt_covs)[::-1]
