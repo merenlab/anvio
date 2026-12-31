@@ -9537,7 +9537,7 @@ class ResultPlotter(object):
                 prev_mod_nt_freq = 0
                 for mod_nt_cov, nt_color in zip(mod_nt_covs[nt_order], nt_colors):
                     mod_nt_freq = mod_nt_cov / total_pos_cov
-                    mod_ax.bar([ordinal_pos - 1], prev_mod_nt_freq + mod_nt_freq, width=0.5, bottom=prev_mod_nt_freq, color=nt_color)
+                    mod_ax.bar([ordinal_pos - 1], mod_nt_freq, width=0.5, bottom=prev_mod_nt_freq, color=nt_color)
                     prev_mod_nt_freq += mod_nt_freq
 
             mod_ax.set_ylim(0, 1)
