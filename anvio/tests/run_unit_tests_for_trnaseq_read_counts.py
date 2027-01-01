@@ -1,7 +1,7 @@
 #!/usr/bin/env python
-# tests for the reads that `anvi-merge-trnaseq` assigns to tRNA seeds and `anvi-tabulate-trnaseq`
-# reports. four samples with made-up reads of three tRNAs go through the programs, starting with
-# `anvi-trnaseq`
+# Tests for the reads that `anvi-merge-trnaseq` assigns to tRNA seeds and `anvi-tabulate-trnaseq`
+# reports, and for the positions of nucleotides in a seed that is a fragment. Five samples with
+# made-up reads of five tRNAs go through the programs, starting with `anvi-trnaseq`.
 
 import os
 import csv
@@ -15,10 +15,16 @@ import anvio.terminal as terminal
 
 run = terminal.Run(width=50)
 
-# the three tRNAs have the same 42 nucleotides at the 3' end, and A and B have the same 50
+# A, B, and C have the same 42 nucleotides at the 3' end, and A and B have the same 50
 A = 'GGGTGATTAGCTCAGCTGGGAGAGCACCTCCCTTACAAGGAGGGGGTCGGCGGTTCGATCCCGTCATCACCCACCA'
 B = 'GGGTGATTGGCTCAGTTGGTAGAGCGCCTCCCTTACAAGGAGGGGGTCGGCGGTTCGATCCCGTCATCACCCACCA'
 C = 'GGGTGATTAGCTCAGTTGGTAGAGCACCTCCTTGACAAGGAGGGGGTCGGCGGTTCGATCCCGTCATCACCCACCA'
+
+# L has a long variable loop. F is a fragment that starts after the anticodon and differs from L by
+# one nucleotide
+L = 'GCGGATGTGGTGGAATTGGTAGACACACACGTTTGAGGGGCGTGTGGCTTCGGCCTTGCGAGTTCAAGTCTCGCCATCCGCACCA'
+F_start = 38
+F = L[F_start:67] + 'A' + L[68:]
 
 # different kinds of reads of A
 A_reads = [
@@ -34,8 +40,8 @@ sample_reads_dict = {
     # the example in the documentation of the artifact `trnaseq-profile-db`
     'one': [*[('A', sequence, 10) for sequence in A_reads], ('B', B, 20), ('C', C[-65:], 40),
             ('AB', A[-50:], 40), ('ABC', A[-36:], 80)],
-    # the 3' fragments fit all three seeds, but only A has longer reads in this sample. the 5'
-    # fragments fit no seed, but they are in a sequence of A, so they are own reads of A
+    # the 3' fragments fit A, B, and C, but only A has longer reads in this sample. the 5' fragments
+    # fit no seed, but they are in a sequence of A, so they are own reads of A
     'two': [('A', A, 30), ('A', A[:40], 10), ('ABC', A[-36:], 10)],
     # the fragments of A and B lack longer reads, so they are divided by the own reads of the seeds
     # in all samples, 125 to 25. the shorter fragments are then divided 100 to 20 to 40
@@ -45,14 +51,17 @@ sample_reads_dict = {
     # seeds in all samples, 125 to 25. the 3' fragments fit B, and also A, because reads of A with G
     # at position 26 in sample 'one' end with them. in sample 'four', only B has longer reads that
     # end with them, so all of them are assigned to B
-    'four': [('A', A, 25), ('B', B, 5), ('AB', A[30:60], 12), ('AB', B[-56:], 14)]}
+    'four': [('A', A, 25), ('B', B, 5), ('AB', A[30:60], 12), ('AB', B[-56:], 14)],
+    # all reads fit one seed
+    'five': [('L', L, 30), ('F', F, 20)]}
 
-# assigned and own reads of the seeds
+# assigned and own reads of the seeds. seeds that are not listed have none
 expected_read_counts_dict = {
     'one': {'A': (135, 60), 'B': (45, 20), 'C': (60, 40)},
     'two': {'A': (50, 40), 'B': (0, 0), 'C': (0, 0)},
     'three': {'A': (200, 0), 'B': (40, 0), 'C': (80, 40)},
-    'four': {'A': (35, 25), 'B': (21, 5), 'C': (0, 0)}}
+    'four': {'A': (35, 25), 'B': (21, 5), 'C': (0, 0)},
+    'five': {'L': (30, 30), 'F': (20, 20)}}
 
 
 def run_program(name, *arguments):
@@ -94,13 +103,19 @@ with tempfile.TemporaryDirectory() as directory:
         header, _, _, *rows = csv.reader(seeds_file, delimiter='\t')
 
 num_tests = 0
+first_position_index = header.index('trna_his_position_0_1')
+seed_positions_dict = {}
 for row in rows:
     row_dict = dict(zip(header, row))
     sample_name = row_dict['sample_name']
     tRNA_name = row_dict['contig_name'].split('_')[0]
 
+    # cells are empty at the positions that a seed lacks
+    seed_positions_dict[tRNA_name] = [
+        position for position in header[first_position_index:] if row_dict[position]]
+
     seed_read_counts_dict = expected_read_counts_dict[sample_name]
-    assigned_read_count, own_read_count = seed_read_counts_dict[tRNA_name]
+    assigned_read_count, own_read_count = seed_read_counts_dict.get(tRNA_name, (0, 0))
     total_read_count = sum(read_counts[0] for read_counts in seed_read_counts_dict.values())
 
     expected = (assigned_read_count, assigned_read_count / total_read_count, own_read_count)
@@ -114,6 +129,15 @@ for row in rows:
         f"tRNA {tRNA_name} in sample '{sample_name}': observed {observed}, expected {expected}")
     num_tests += 1
 
-assert num_tests == 12, f"observed {num_tests} rows, expected 12 for three seeds in four samples"
+assert num_tests == 25, f"observed {num_tests} rows, expected 25 for five seeds in five samples"
 
-run.info_single(f"All {num_tests} read count tests passed.", mc='green', nl_before=1, nl_after=1)
+# nucleotides have the same positions in F as in L
+observed = seed_positions_dict['F']
+expected = seed_positions_dict['L'][F_start:]
+run.info("First position of tRNA F",
+         f"{observed[0]} (expected {expected[0]})",
+         mc='green' if observed == expected else 'red')
+assert observed == expected, f"Positions of tRNA F: observed {observed}, expected {expected}"
+
+run.info_single(f"All {num_tests} read count tests and the test of positions passed.",
+                mc='green', nl_before=1, nl_after=1)
