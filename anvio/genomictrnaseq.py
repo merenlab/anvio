@@ -1,23 +1,17 @@
 # pylint: disable=line-too-long
 """tRNA-seq integration with (meta)genomics"""
 
-import os
-import shutil
 import argparse
-import tempfile
 import numpy as np
 import pandas as pd
 import numpy.typing as npt
 
 from itertools import combinations, product
-from concurrent.futures import ThreadPoolExecutor
 from typing import Union, Iterable, Annotated, TypedDict
 
-import anvio
 import anvio.utils as utils
 import anvio.hmmops as hmmops
 import anvio.tables as tables
-import anvio.fastalib as fastalib
 import anvio.terminal as terminal
 import anvio.constants as constants
 import anvio.codonusage as codonusage
@@ -26,7 +20,6 @@ import anvio.ccollections as ccollections
 
 from anvio.dbinfo import DBInfo
 from anvio.errors import ConfigError
-from anvio.drivers.blast import BLAST
 from anvio.genomedescriptions import GenomeDescriptions
 
 
@@ -76,13 +69,13 @@ run_quiet = terminal.Run(verbose=False)
 pp = terminal.pretty_print
 
 class SeedPermuter(object):
-    """Using the `go` method, generates a FASTA file of permuted seed sequences from a tRNA-seq
-    contigs database."""
+    """Finds the nucleotides that permutations of tRNA-seq seeds can substitute at predicted
+    modification positions."""
 
     default_min_nt_frequency = 0.05
     default_max_variable_positions = 5
 
-    def __init__(self, args={}, r=run, p=progress, do_sanity_check=True):
+    def __init__(self, args={}, do_sanity_check=True):
         self.args = args
         A = lambda x: args.__dict__[x] if x in args.__dict__ else None
 
@@ -96,19 +89,8 @@ class SeedPermuter(object):
         if self.max_variable_positions is None:
             self.max_variable_positions = self.default_max_variable_positions
 
-        # paths for output files
-        self.permuted_seeds_fasta_path = A('permuted_seeds_fasta')
-        # Without a FASTA path, `go` writes the file to a new temporary directory, so that
-        # concurrent runs do not overwrite each other's files.
-        self.tmp_dir = None
-
-        self.run = r
-        self.progress = p
-
         if do_sanity_check:
             self.sanity_check()
-
-        self.contigs_db_info = DBInfo(self.contigs_db_path, expecting='contigs')
 
 
     def sanity_check(self):
@@ -137,71 +119,6 @@ class SeedPermuter(object):
             raise ConfigError(
                 "The specified maximum number of variable positions in a permuted sequence is "
                 f"'{self.max_variable_positions}', but it needs to be a positive integer.")
-
-        if self.permuted_seeds_fasta_path:
-            filesnpaths.is_output_file_writable(self.permuted_seeds_fasta_path)
-
-
-    def go(self):
-        """Permute tRNA seed sequences at predicted sites of modification-induced substitutions."""
-        if self.permuted_seeds_fasta_path is None:
-            self.tmp_dir = tempfile.mkdtemp(dir=anvio.TMP_DIR)
-            self.permuted_seeds_fasta_path = os.path.join(self.tmp_dir, 'permuted_seeds.fa')
-
-        with self.contigs_db_info.load_db() as contigs_db:
-            seed_contig_names_seqs = contigs_db.get_table_as_list_of_tuples('contig_sequences')
-
-        variable_nts_gb = self.get_variable_nts_gb()
-
-        output_fasta = fastalib.FastaOutput(self.permuted_seeds_fasta_path)
-        self.run.info("FASTA file of permuted seeds", self.permuted_seeds_fasta_path)
-
-        # Permute tRNA-seq seeds with predicted modifications.
-        # Write all seed sequences to the output FASTA along with permuted sequences.
-        seed_count = 0
-        seed_total = len(seed_contig_names_seqs)
-        permuted_seq_count = 0
-        max_permuted_seq_count = 0
-        self.progress.new("Permuting seed sequences", progress_total_items=seed_total)
-        for seed_contig_name, seed_seq in seed_contig_names_seqs:
-            self.progress.update(f"{seed_count}/{seed_total}")
-            seed_count += 1
-            self.progress.increment()
-
-            try:
-                variable_nts_df = variable_nts_gb.get_group(seed_contig_name)
-            except KeyError:
-                # No modified positions were predicted in the seed.
-                output_fasta.write_id(seed_contig_name)
-                output_fasta.write_seq(seed_seq)
-                continue
-
-            variable_nts_dict = self.get_variable_nts_dict(variable_nts_df, seed_seq)
-            if not variable_nts_dict:
-                # No nucleotides beside the most abundant had relative frequencies above the minimum
-                # threshold for permutation at any predicted modification positions in the seed.
-                output_fasta.write_id(seed_contig_name)
-                output_fasta.write_seq(seed_seq)
-                continue
-
-            permuted_seed_info = self.get_permuted_seed_info(variable_nts_dict, seed_seq)
-
-            permuted_seq_count += len(permuted_seed_info)
-            max_permuted_seq_count = max(len(permuted_seed_info), max_permuted_seq_count)
-
-            output_fasta.write_id(seed_contig_name)
-            output_fasta.write_seq(seed_seq)
-            for permuted_seq, permuted_positions, permuted_nts in permuted_seed_info:
-                permutations = [
-                    str(permuted_position) + permuted_nt
-                    for permuted_position, permuted_nt in zip(permuted_positions, permuted_nts)]
-                seq_id = f"{seed_contig_name}|{'_'.join(permutations)}"
-                output_fasta.write_id(seq_id)
-                output_fasta.write_seq(permuted_seq)
-        self.progress.end()
-
-        self.run.info("Mean permuted seqs per seed", round(permuted_seq_count / seed_total, 1))
-        self.run.info("Max permuted seqs from a seed", pp(max_permuted_seq_count))
 
 
     def get_variable_nts_gb(self):
@@ -271,53 +188,6 @@ class SeedPermuter(object):
         return variable_nts_dict
 
 
-    def get_permuted_seed_info(self, variable_nts_dict, seed_seq):
-        """Generate permuted sequences, returning not just the new sequences but also the permuted
-        positions and substituted nucleotides in the sequences.
-
-        Parameters
-        ==========
-        variable_nts_dict : dict
-            the dict recording nucleotides to substitute at positions in the seed
-
-        seed_seq : str
-            the seed sequence to permute
-
-        Returns
-        =======
-        permuted_seed_info : list
-            a list of tuples, each tuple containing a 1) permuted seed sequence string, 2) a tuple
-            of permuted position indices, and 3) a tuple of substituted nucleotide characters at
-            those positions
-        """
-        permuted_seed_info = []
-        # Loop through the different numbers of permuted positions that can be introduced in the
-        # sequence, starting with 1 permuted position.
-        for num_variable_positions in range(
-            1, min(len(variable_nts_dict), self.max_variable_positions) + 1):
-            # Find combinations of permuted positions, e.g., with 1 permuted position, and positions
-            # 8 and 32 being variable, then one combination would simply be (8, ) and the other
-            # combination (32, ).
-            permutation_combinations = combinations(variable_nts_dict, num_variable_positions)
-            # Loop through each combination.
-            for permuted_positions in permutation_combinations:
-                # Find the sets of nucleotides that will be substituted into the sequence given the
-                # combination of positions. Each loop generates a new permuted sequence and entry.
-                for permuted_nts in product(
-                    *[variable_nts_dict[position] for position in permuted_positions]):
-                    permuted_seed_seq = seed_seq
-                    # Loop through the positions to make the nucleotide substitutions.
-                    for position, nt in zip(permuted_positions, permuted_nts):
-                        permuted_seed_seq = \
-                            permuted_seed_seq[: position] + nt + permuted_seed_seq[position + 1: ]
-                    # In addition to the permuted sequence, record the permuted positions and
-                    # substituted nucleotides.
-                    permuted_seed_info.append(
-                        (permuted_seed_seq, tuple(permuted_positions), tuple(permuted_nts)))
-
-        return permuted_seed_info
-
-
 class Integrator(object):
     """Using the `go` method, links tRNA-seq seeds to tRNA genes and adds this information to the
     tRNA-seq contigs database."""
@@ -331,14 +201,6 @@ class Integrator(object):
     # Ambiguous assignment of tRNA-seq seeds to tRNA genes can be applied to all but (1).
 
     default_max_mismatches = 3
-    additional_blast_params = "-task blastn -ungapped"
-    blast_search_output_cols = [
-        'qseqid', 'sseqid', 'mismatch', 'qstart', 'qlen', 'sstart', 'send', 'slen', 'bitscore']
-    # Seeds are searched in batches rather than one at a time, as starting BLAST takes longer than
-    # searching a seed with a few permutations against a few genes. Seeds are added to a batch until
-    # the number of queries times the number of genes reaches this value, so that the time to search
-    # a batch and the size of its BLAST table do not grow with the number of genes.
-    blast_batch_query_gene_pair_limit = 10000000
 
     def __init__(self, args={}, r=run, rq=run_quiet, p=progress, do_sanity_check=True):
         self.args = args
@@ -367,18 +229,15 @@ class Integrator(object):
         if self.unambiguous_genome_assignment is None:
             self.unambiguous_genome_assignment = False
 
-        self.permuted_seeds_fasta_path = A('permuted_seeds_fasta')
-        self.blast_dir = A('blast_dir')
-        # Without a BLAST directory, `go` uses a new temporary directory, so that concurrent runs do
-        # not overwrite each other's files, and removes it at the end.
-        self.tmp_dir = None
-
-        self.num_threads = A('num_threads') or anvio.K('num-threads')['default']
         self.remove_previous_matches = A('remove_previous_matches')
 
         self.run = r
         self.run_quiet = rq
         self.progress = p
+
+        # The permuter finds the nucleotides that can be substituted at the predicted modification
+        # positions of a seed.
+        self.seed_permuter = SeedPermuter(args, do_sanity_check=do_sanity_check)
 
         # The combination of (meta)genomic input arguments determines how databases are accessed.
         self.check_genomic_input_args()
@@ -523,7 +382,7 @@ class Integrator(object):
                 "so no seed can be assigned to genes in more than one genome.")
 
 
-    def sanity_check(self, check_permuted_seeds_fasta=False):
+    def sanity_check(self):
         """Check the feasibility of args from initialization."""
         if self.trnaseq_contigs_db_info.variant != 'trnaseq':
             raise ConfigError(
@@ -531,19 +390,19 @@ class Integrator(object):
                 f"'{self.trnaseq_contigs_db_info.variant}' variant, not the required 'trnaseq' "
                 "variant.")
 
-        # Check that the table of seed/gene hits has the correct number of rows since the structure
-        # of the table changed in the development of this program without a version upgrade of the
+        # Check that the table of seed/gene hits has the correct columns, since the structure of the
+        # table changed in the development of this program without a version upgrade of the
         # database.
         trnaseq_contigs_db = self.trnaseq_contigs_db_info.load_db()
-        if (len(trnaseq_contigs_db.get_table_column_types(tables.trna_gene_hits_table_name)) !=
-            len(tables.trna_gene_hits_table_types)):
+        if (trnaseq_contigs_db.get_table_structure(tables.trna_gene_hits_table_name) !=
+            tables.trna_gene_hits_table_structure):
             if not self.remove_previous_matches:
                 raise ConfigError(
                     "The table of seed/gene matches in the tRNA-seq contigs database, "
-                    f"'{self.trnaseq_contigs_db_path}', does not have the proper number of "
-                    "columns, probably because it was created with an obsolete version of the "
-                    "program. The table can be deleted and recreated with the proper columns by "
-                    "running the program with `--remove-previous-matches`.")
+                    f"'{self.trnaseq_contigs_db_path}', does not have the proper columns, probably "
+                    "because the database was made by an earlier version of anvi'o. The table can "
+                    "be deleted and recreated with the proper columns by running the program with "
+                    "`--remove-previous-matches`.")
 
         # Existing seed/gene hits must be willfully overwritten or appended to.
         hit_count = trnaseq_contigs_db.get_row_counts_from_table(
@@ -661,56 +520,27 @@ class Integrator(object):
                 "The maximum number of mismatches allowed in a seed-gene alignment must be a "
                 f"non-negative integer, not the provided value of {self.max_mismatches}")
 
-        if self.blast_dir:
-            # Like `--tmp-dir`, the BLAST directory is created if needed in an existing directory.
-            if not os.path.exists(self.blast_dir):
-                filesnpaths.is_output_dir_writable(os.path.dirname(os.path.abspath(self.blast_dir)))
-                os.mkdir(self.blast_dir)
-            filesnpaths.is_output_dir_writable(self.blast_dir)
-
-        # Ignore this sanity check when using `genomictrnaseq.Permuter` FASTA output.
-        if check_permuted_seeds_fasta:
-            filesnpaths.is_file_fasta_formatted(self.permuted_seeds_fasta_path)
-
-        if self.num_threads < 1:
-            raise ConfigError("The number of threads (used by BLAST) must be a positive integer, "
-                              f"not the provided value of {self.num_threads}")
-
 
     def go(self):
         """Link tRNA-seq seeds to tRNA genes, adding this information to the tRNA-seq contigs
         database."""
-        if self.blast_dir is None:
-            self.tmp_dir = self.blast_dir = tempfile.mkdtemp(dir=anvio.TMP_DIR)
-        self.trna_genes_fasta_path = os.path.join(self.blast_dir, 'trna_genes.fa')
-
-        trna_gene_seq_dict = self.write_trna_genes_fasta()
-        hits_df = self.search_seeds(trna_gene_seq_dict)
+        gene_df = self.get_gene_df()
+        hits_df = self.search_seeds(gene_df)
         hits_df = self.filter_hits(hits_df)
         unmodified_nt_df = self.find_unmodified_nucleotides(hits_df)
         hits_df = self.drop_hits_outside_bins(hits_df)
         self.update_trnaseq_contigs_database(hits_df, unmodified_nt_df)
 
-        if self.tmp_dir:
-            shutil.rmtree(self.tmp_dir)
 
-
-    def write_trna_genes_fasta(self):
+    def get_gene_df(self):
         """
-        Write all tRNA gene sequences from input contigs databases to a FASTA file.
+        Get information on each tRNA gene in the input contigs databases.
 
         Returns
         =======
-        trna_gene_seq_dict : dict
-            tRNA gene sequences keyed by tuple of contigs database name and gene callers ID.
+        gene_df : pandas.core.frame.DataFrame
+            Each row contains information on a tRNA gene, indexed by the position of the row.
         """
-        trna_genes_fasta = open(self.trna_genes_fasta_path, 'w')
-
-        # Unfortunately, the full subject (tRNA gene) sequence cannot be reported in the BLAST
-        # output table, but these sequences are needed to filter alignments, so they are filed in a
-        # dictionary.
-        trna_gene_seq_dict = {}
-
         # Get the unique set of input contigs databases.
         contigs_db_paths = set()
         contigs_db_infos = []
@@ -720,281 +550,33 @@ class Integrator(object):
             contigs_db_paths.add(genome_info['contigs_db_info'].path)
             contigs_db_infos.append(genome_info['contigs_db_info'])
 
+        gene_rows = []
         for contigs_db_info in contigs_db_infos:
-            contigs_db_project_name = contigs_db_info.project_name
-            contigs_db_hash = contigs_db_info.hash
-
             trna_gene_info = hmmops.SequencesForHMMHits(
                 contigs_db_info.path, sources=set(['Transfer_RNAs']))
 
             # Split names from the database are needed here to recover the tRNA sequence strings.
             with contigs_db_info.load_db() as contigs_db:
                 splits_dict = {
-                    contigs_db_hash: list(contigs_db.smart_get(
+                    contigs_db_info.hash: list(contigs_db.smart_get(
                         tables.splits_info_table_name, 'split').keys())}
             hmm_seqs_dict = trna_gene_info.get_sequences_dict_for_hmm_hits_in_splits(splits_dict)
 
-            for gene_id, gene_entry in hmm_seqs_dict.items():
-                seq_string = hmm_seqs_dict[gene_id]['sequence']
-
+            for gene_entry in hmm_seqs_dict.values():
+                decoded_amino_acid, anticodon = gene_entry['gene_name'].split('_')[: 2]
                 # Record both the project name and hash of the contigs database: the project name is
                 # not guaranteed to be unique.
-                header = (f"{contigs_db_project_name}|"
-                          f"{contigs_db_hash}|"
-                          f"{gene_entry['contig']}|"
-                          f"{gene_entry['gene_callers_id']}|"
-                          f"{gene_entry['gene_name']}|"
-                          f"{gene_entry['e_value']}|"
-                          f"{gene_entry['start']}|"
-                          f"{gene_entry['stop']}")
-                trna_genes_fasta.write(f">{header}\n")
-                trna_genes_fasta.write(f"{seq_string}\n")
-
-                trna_gene_seq_dict[(contigs_db_hash, gene_entry['gene_callers_id'])] = seq_string
-
-        trna_genes_fasta.close()
-
-        return trna_gene_seq_dict
-
-
-    def search_seeds(self, trna_gene_seq_dict):
-        """
-        Align tRNA-seq seeds/permuted seeds to tRNA genes, reporting the hits of each query to any
-        number of genes, up to all of them. Seeds are searched in batches, and the hits of each
-        batch are filtered when its search finishes. The hits of a seed are processed independently
-        of other seeds until `filter_hits` chooses between seeds hitting the same gene.
-
-        Parameters
-        ==========
-        trna_gene_seq_dict : dict
-            tRNA gene sequences used as subjects in BLAST search keyed by tuple of contigs database
-            hash and gene callers ID.
-
-        Returns
-        =======
-        hits_df : pandas.core.frame.DataFrame
-            Each row contains a retained hit between a seed, which may be permuted, and tRNA gene.
-        """
-        query_count = 0
-        min_query_length = None
-        fasta = fastalib.SequenceSource(self.permuted_seeds_fasta_path)
-        while next(fasta):
-            query_count += 1
-            if min_query_length is None or len(fasta.seq) < min_query_length:
-                min_query_length = len(fasta.seq)
-        fasta.close()
-        # An ungapped alignment of L nucleotides with m mismatches contains a run of at least
-        # (L - m) / (m + 1) matching nucleotides, so a word no longer than that hits the diagonal of
-        # every seed aligning to a gene within the allowed mismatches, though the hit must still
-        # pass the e-value cutoff. The word is kept between the minimum for blastn, 4, and its
-        # default, 11. The shortest seed sets the word size of every search.
-        word_size = (min_query_length - self.max_mismatches) // (self.max_mismatches + 1)
-        word_size = min(max(word_size, 4), 11)
-
-        gene_df = self.get_gene_df(trna_gene_seq_dict)
-        contig_bin_df = self.get_contig_bin_df(gene_df)
-
-        blast = BLAST(self.trna_genes_fasta_path,
-                      search_program='blastn',
-                      run=self.run,
-                      progress=self.progress)
-        blast.log_file_path = os.path.join(self.blast_dir, 'blast-log.txt')
-        blast.makedb(dbtype='nucl')
-
-        self.run.warning(None, header="NCBI BLAST SEARCH", lc="green")
-        self.run.info("Additional params for BLAST", self.additional_blast_params)
-        self.run.info("BLAST word size", word_size)
-
-        # Unlike the temporary directory, a BLAST directory given by the user keeps the hits of all
-        # seeds in one table.
-        if self.tmp_dir:
-            blast_search_output_path = None
-        else:
-            blast_search_output_path = os.path.join(self.blast_dir, 'blast-search-results.txt')
-            open(blast_search_output_path, 'w').close()
-
-        # Progress is measured in queries rather than seeds, as seeds can have very different
-        # numbers of permutations.
-        seed_hits_dfs = []
-        searched_query_count = 0
-        self.progress.new("Searching seeds", progress_total_items=query_count)
-        self.progress.update(f"0/{query_count} queries")
-        for blast, batch_query_seq_dict in self.search_seed_batches(
-            word_size, len(trna_gene_seq_dict)):
-            if blast_search_output_path:
-                with open(blast_search_output_path, 'a') as blast_search_output:
-                    with open(blast.search_output_path) as batch_blast_search_output:
-                        shutil.copyfileobj(batch_blast_search_output, blast_search_output)
-
-            batch_hits_df = self.filter_seed_hits(
-                blast.search_output_path, batch_query_seq_dict, gene_df, contig_bin_df)
-            if not batch_hits_df.empty:
-                seed_hits_dfs.append(batch_hits_df)
-            for batch_path in (blast.query_fasta, blast.search_output_path, blast.log_file_path):
-                os.remove(batch_path)
-
-            searched_query_count += len(batch_query_seq_dict)
-            self.progress.increment(increment_to=searched_query_count)
-            self.progress.update(f"{searched_query_count}/{query_count} queries")
-        self.progress.end()
-
-        if blast_search_output_path:
-            self.run.info("BLAST results", blast_search_output_path)
-
-        if not seed_hits_dfs:
-            if self.full_gene:
-                full_gene_text = ", starting at the 5' end of the gene as required by `--full-gene`"
-            else:
-                full_gene_text = ""
-            raise ConfigError(
-                "No tRNA-seq seed aligned to a tRNA gene over the length of the seed and through "
-                "the 3' end of the gene (or up to a 3'-CCA in the gene) with at most "
-                f"{self.max_mismatches} mismatches{full_gene_text}. The tRNA-seq contigs database "
-                "was not changed.")
-        hits_df = pd.concat(seed_hits_dfs, ignore_index=True)
-
-        return hits_df
-
-
-    def search_seed_batches(self, word_size, trna_gene_count):
-        """
-        Search batches of seeds with single-threaded BLAST runs, as many at once as there are
-        threads, since BLAST barely speeds up the search of a batch with more threads.
-
-        Parameters
-        ==========
-        word_size : int
-            BLAST word size.
-
-        trna_gene_count : int
-            Number of tRNA genes, the maximum number of hits of a query.
-
-        Yields
-        ======
-        blast : anvio.drivers.blast.BLAST
-            BLAST driver of the finished search of a batch. Batches are yielded in order.
-
-        batch_query_seq_dict : dict
-            Query sequences of the batch keyed by query ID.
-        """
-        batch_query_count = max(self.blast_batch_query_gene_pair_limit // trna_gene_count, 1)
-        pending_searches = []
-        with ThreadPoolExecutor(max_workers=self.num_threads) as executor:
-            for batch_number, batch_query_seq_dict in enumerate(
-                self.get_seed_query_batches(batch_query_count)):
-                batch_path_prefix = os.path.join(self.blast_dir, f'batch-{batch_number}')
-                batch_queries_fasta_path = f'{batch_path_prefix}-queries.fa'
-                with open(batch_queries_fasta_path, 'w') as batch_queries_fasta:
-                    for query_id, query_seq in batch_query_seq_dict.items():
-                        batch_queries_fasta.write(f">{query_id}\n{query_seq}\n")
-
-                blast = BLAST(batch_queries_fasta_path,
-                              self.trna_genes_fasta_path,
-                              search_program='blastn',
-                              run=run_quiet,
-                              progress=terminal.Progress(verbose=False))
-                blast.search_output_path = f'{batch_path_prefix}-blast-search-results.txt'
-                blast.log_file_path = f'{batch_path_prefix}-blast-log.txt'
-                blast.additional_params_for_blast = self.additional_blast_params
-                # By default, BLAST reports hits of a query to at most 500 subject sequences.
-                blast.max_target_seqs = trna_gene_count
-                search = executor.submit(blast.blast,
-                                         outputfmt='6 ' + ' '.join(self.blast_search_output_cols),
-                                         word_size=word_size)
-                pending_searches.append((search, blast, batch_query_seq_dict))
-
-                # Queued batches keep every thread searching while the earliest batch is awaited and
-                # its hits are filtered.
-                if len(pending_searches) > 2 * self.num_threads:
-                    search, *finished_batch = pending_searches.pop(0)
-                    search.result()
-                    yield finished_batch
-
-            while pending_searches:
-                search, *finished_batch = pending_searches.pop(0)
-                search.result()
-                yield finished_batch
-
-
-    def get_seed_query_batches(self, batch_query_count):
-        """
-        Get batches of queries from the FASTA file of permuted seeds, in which the queries of each
-        seed — the seed and its permutations — are consecutive. Each batch contains the queries of
-        whole seeds, and seeds are added to the batch until it has at least `batch_query_count`
-        queries.
-
-        Parameters
-        ==========
-        batch_query_count : int
-            Minimum number of queries in a batch other than the last.
-
-        Yields
-        ======
-        batch_query_seq_dict : dict
-            Query sequences of the batch keyed by query ID.
-        """
-        seed_contig_names = set()
-        seed_contig_name = None
-        batch_query_seq_dict = {}
-        fasta = fastalib.SequenceSource(self.permuted_seeds_fasta_path)
-        while next(fasta):
-            query_seed_contig_name = fasta.id.split('|', 1)[0]
-            if query_seed_contig_name != seed_contig_name:
-                if query_seed_contig_name in seed_contig_names:
-                    raise ConfigError(
-                        "The queries of each seed, the seed and its permutations, must be "
-                        "consecutive in the FASTA file of permuted seeds, "
-                        f"'{self.permuted_seeds_fasta_path}', but those of "
-                        f"'{query_seed_contig_name}' are not.")
-                if len(batch_query_seq_dict) >= batch_query_count:
-                    yield batch_query_seq_dict
-                    batch_query_seq_dict = {}
-                seed_contig_names.add(query_seed_contig_name)
-                seed_contig_name = query_seed_contig_name
-            batch_query_seq_dict[fasta.id] = fasta.seq
-        fasta.close()
-        if batch_query_seq_dict:
-            yield batch_query_seq_dict
-
-
-    def get_gene_df(self, trna_gene_seq_dict):
-        """
-        Get information on each tRNA gene from its header in the FASTA file of genes, the subject ID
-        in BLAST output.
-
-        Parameters
-        ==========
-        trna_gene_seq_dict : dict
-            tRNA gene sequences used as subjects in BLAST search keyed by tuple of contigs database
-            hash and gene callers ID.
-
-        Returns
-        =======
-        gene_df : pandas.core.frame.DataFrame
-            Each row contains information on a tRNA gene, indexed by the subject ID.
-        """
-        gene_rows = []
-        fasta = fastalib.SequenceSource(self.trna_genes_fasta_path)
-        while next(fasta):
-            split_sseqid = fasta.id.split('|')
-            contigs_db_hash = split_sseqid[1]
-            gene_callers_id = int(split_sseqid[3])
-            gene_name = split_sseqid[4]
-            decoded_amino_acid, anticodon = gene_name.split('_')[: 2]
-            gene_rows.append([fasta.id,
-                              split_sseqid[0],
-                              contigs_db_hash,
-                              split_sseqid[2],
-                              decoded_amino_acid,
-                              anticodon,
-                              float(split_sseqid[5]),
-                              gene_callers_id,
-                              int(split_sseqid[6]),
-                              int(split_sseqid[7]),
-                              trna_gene_seq_dict[(contigs_db_hash, gene_callers_id)]])
-        fasta.close()
-        gene_df = pd.DataFrame(gene_rows, columns=['sseqid',
-                                                   'contigs_db_project_name',
+                gene_rows.append([contigs_db_info.project_name,
+                                  contigs_db_info.hash,
+                                  gene_entry['contig'],
+                                  decoded_amino_acid,
+                                  anticodon,
+                                  float(gene_entry['e_value']),
+                                  int(gene_entry['gene_callers_id']),
+                                  int(gene_entry['start']),
+                                  int(gene_entry['stop']),
+                                  gene_entry['sequence']])
+        gene_df = pd.DataFrame(gene_rows, columns=['contigs_db_project_name',
                                                    'contigs_db_hash',
                                                    'gene_contig_name',
                                                    'decoded_amino_acid',
@@ -1004,11 +586,280 @@ class Integrator(object):
                                                    'gene_start_in_contig',
                                                    'gene_stop_in_contig',
                                                    'gene_sequence'])
-        gene_df = gene_df.drop_duplicates('sseqid')
-        gene_df = gene_df.set_index('sseqid')
-        gene_df['ends_with_cca'] = gene_df['gene_sequence'].str[-3: ] == 'CCA'
+        gene_df = gene_df.drop_duplicates(ignore_index=True)
+        if gene_df.empty:
+            raise ConfigError(
+                "No tRNA genes were found in the (meta)genomic contigs databases, so no seed can "
+                "be matched to a gene. The tRNA-seq contigs database was not changed.")
 
         return gene_df
+
+
+    def get_placement_dict(self, gene_df):
+        """
+        Get the places where a seed can end in tRNA genes: at the 3' end of each gene, and just
+        short of the 3'-CCA acceptor of each gene ending in CCA, as the seed should never contain
+        the 3'-CCA acceptor.
+
+        Parameters
+        ==========
+        gene_df : pandas.core.frame.DataFrame
+            Each row contains information on a tRNA gene.
+
+        Returns
+        =======
+        placement_dict : dict
+            Arrays with an entry for each place: 'gene_index', the position of the gene in
+            `gene_df`; 'stop', the gene position at which the seed stops; 'is_his', whether the gene
+            is a tRNA-His gene; and 'nt_codes', the gene nucleotides as ASCII codes, right-aligned
+            at the stop in rows one column longer than the longest gene and padded with 0, so that a
+            seed of length L is aligned to the last L columns.
+        """
+        gene_seqs = gene_df['gene_sequence'].tolist()
+        gene_lengths = gene_df['gene_sequence'].str.len().to_numpy()
+        ends_with_cca = gene_df['gene_sequence'].str[-3: ].to_numpy() == 'CCA'
+
+        gene_indices = np.concatenate([np.arange(len(gene_df)), np.flatnonzero(ends_with_cca)])
+        stops = np.concatenate([gene_lengths, gene_lengths[ends_with_cca] - 3])
+        column_count = gene_lengths.max() + 1
+        nt_codes = np.zeros((len(gene_indices), column_count), dtype=np.uint8)
+        for row_index, (gene_index, stop) in enumerate(zip(gene_indices, stops)):
+            placed_gene_seq = gene_seqs[gene_index][: stop]
+            nt_codes[row_index, column_count - stop: ] = np.frombuffer(
+                placed_gene_seq.encode(), dtype=np.uint8)
+        is_his = gene_df['decoded_amino_acid'].to_numpy()[gene_indices] == 'His'
+        placement_dict = {
+            'gene_index': gene_indices, 'stop': stops, 'is_his': is_his, 'nt_codes': nt_codes}
+
+        return placement_dict
+
+
+    def search_seeds(self, gene_df):
+        """
+        Find the hits of tRNA-seq seeds and their permutations to tRNA genes, retaining the hits of
+        one permutation of each seed with the fewest mismatches.
+
+        A seed or permuted seed is placed on a gene without gaps. It must end at the 3' end of the
+        gene or just short of a 3'-CCA acceptor in the gene, and it must start in the gene, except
+        that the post-transcriptional G at the 5' end of a tRNA-His seed precedes the gene. With
+        `full_gene`, it must also start at the 5' end of the gene. Mismatches are counted over the
+        placement, and a hit can have up to `max_mismatches`.
+
+        Parameters
+        ==========
+        gene_df : pandas.core.frame.DataFrame
+            Each row contains information on a tRNA gene.
+
+        Returns
+        =======
+        hits_df : pandas.core.frame.DataFrame
+            Each row contains a retained hit between a seed, which may be permuted, and tRNA gene.
+        """
+        contig_bin_df = self.get_contig_bin_df(gene_df)
+        placement_dict = self.get_placement_dict(gene_df)
+
+        with self.trnaseq_contigs_db_info.load_db() as trnaseq_contigs_db:
+            seed_contig_names_seqs = trnaseq_contigs_db.get_table_as_list_of_tuples(
+                tables.contig_sequences_table_name)
+        variable_nts_gb = self.seed_permuter.get_variable_nts_gb()
+
+        seed_hit_dfs = []
+        seed_count = len(seed_contig_names_seqs)
+        self.progress.new("Matching seeds to genes", progress_total_items=seed_count)
+        for seed_number, (seed_contig_name, seed_seq) in enumerate(seed_contig_names_seqs, 1):
+            try:
+                variable_nts_df = variable_nts_gb.get_group(seed_contig_name)
+            except KeyError:
+                # No modified positions were predicted in the seed.
+                variable_nts_dict = {}
+            else:
+                variable_nts_dict = self.seed_permuter.get_variable_nts_dict(
+                    variable_nts_df, seed_seq)
+
+            seed_hit_df = self.get_seed_hit_df(seed_seq, variable_nts_dict, placement_dict)
+            if not seed_hit_df.empty:
+                seed_hit_df['seed_contig_name'] = seed_contig_name
+                seed_hit_dfs.append(seed_hit_df)
+
+            self.progress.increment()
+            if seed_number % 100 == 0 or seed_number == seed_count:
+                self.progress.update(f"{seed_number}/{seed_count} seeds")
+        self.progress.end()
+
+        if not seed_hit_dfs:
+            if self.full_gene:
+                full_gene_text = ", starting at the 5' end of the gene as required by `--full-gene`"
+            else:
+                full_gene_text = ""
+            raise ConfigError(
+                "No tRNA-seq seed aligned to a tRNA gene over the length of the seed and through "
+                "the 3' end of the gene (or up to a 3'-CCA in the gene) with at most "
+                f"{self.max_mismatches} mismatches{full_gene_text}. The tRNA-seq contigs database "
+                "was not changed.")
+        hits_df = pd.concat(seed_hit_dfs, ignore_index=True)
+        hits_df = hits_df.join(gene_df, on='gene_index')
+        hits_df = hits_df.drop('gene_index', axis=1)
+        hits_df = self.select_seed_hits(hits_df, contig_bin_df)
+
+        return hits_df
+
+
+    def get_seed_hit_df(self, seed_seq, variable_nts_dict, placement_dict):
+        """
+        Find the hits to tRNA genes with the fewest mismatches over a seed and its permutations.
+
+        A permutation differs from the seed only at variable positions, so in a placement on a gene,
+        it has the mismatches of the seed, less one for each substitution of the gene nucleotide
+        where the seed mismatches it (a fix), plus one for each substitution where the seed matches
+        the gene. The fewest mismatches of any permutation in a placement are those of the seed less
+        its fixable mismatches, of which at most `max_variable_positions` can be fixed. The
+        permutations reaching the fewest mismatches in the seed's best placements make all the fixes
+        they can. Their other substitutions are only at variable positions that mismatch the gene
+        without a fix or that are not aligned to the gene (the post-transcriptional G of tRNA-His),
+        so these permutations are few enough to be listed and compared to each best placement. Other
+        permutations have more mismatches in every placement.
+
+        Parameters
+        ==========
+        seed_seq : str
+            Seed sequence.
+
+        variable_nts_dict : dict
+            Nucleotides that can be substituted at each variable position of the seed, from
+            `SeedPermuter.get_variable_nts_dict`.
+
+        placement_dict : dict
+            Places where a seed can end in tRNA genes, from `get_placement_dict`.
+
+        Returns
+        =======
+        seed_hit_df : pandas.core.frame.DataFrame
+            Each row contains a hit with the fewest mismatches of a seed, which may be permuted, to
+            a gene, identified by its position in `gene_df`. Hits are ordered by permutation and
+            then by gene position. The seed comes first, followed by its permutations by number of
+            substitutions, then by the variable positions substituted, then by the alternative
+            nucleotides, each in the order of `variable_nts_dict`. The table is empty if the seed
+            has no hit.
+        """
+        max_permuted_position_count = min(self.seed_permuter.max_variable_positions,
+                                          len(variable_nts_dict))
+        seed_length = len(seed_seq)
+        offsets = placement_dict['stop'] - seed_length
+        is_placed = (offsets >= 0) | ((offsets == -1) & placement_dict['is_his'])
+        if self.full_gene:
+            is_placed &= offsets <= 0
+        if not is_placed.any():
+            return pd.DataFrame()
+        offsets = offsets[is_placed]
+        gene_indices = placement_dict['gene_index'][is_placed]
+        stops = placement_dict['stop'][is_placed]
+        gene_nt_codes = placement_dict['nt_codes'][is_placed, -seed_length: ]
+
+        seed_nt_codes = np.frombuffer(seed_seq.encode(), dtype=np.uint8)
+        variable_positions = np.array(list(variable_nts_dict), dtype=int)
+        variable_count = len(variable_positions)
+        alt_nt_counts = [len(alt_nts) for alt_nts in variable_nts_dict.values()]
+        alt_nt_codes = np.zeros((variable_count, 3), dtype=np.uint8)
+        for variable_index, alt_nts in enumerate(variable_nts_dict.values()):
+            alt_nt_codes[variable_index, : len(alt_nts)] = np.frombuffer(
+                ''.join(alt_nts).encode(), dtype=np.uint8)
+
+        # Unaligned gene positions, coded 0, are neither mismatches nor fixable.
+        mismatch_counts = ((gene_nt_codes != 0) & (gene_nt_codes != seed_nt_codes)).sum(axis=1)
+        gene_variable_nt_codes = gene_nt_codes[:, variable_positions]
+        is_fix = ((gene_variable_nt_codes[:, :, None] == alt_nt_codes) &
+                  (gene_variable_nt_codes[:, :, None] != 0))
+        fixable_counts = is_fix.sum(axis=(1, 2))
+        fix_counts = np.minimum(fixable_counts, max_permuted_position_count)
+        min_mismatch_counts = mismatch_counts - fix_counts
+        min_mismatch_count = min_mismatch_counts.min()
+        if min_mismatch_count > self.max_mismatches:
+            return pd.DataFrame()
+
+        is_best = min_mismatch_counts == min_mismatch_count
+        best_mismatch_counts = mismatch_counts[is_best]
+        seed_variable_nt_codes = seed_nt_codes[variable_positions]
+        is_best_variable_match = gene_variable_nt_codes[is_best] == seed_variable_nt_codes
+        is_best_fix = is_fix[is_best]
+
+        # A permutation is a tuple of substitutions, each a pair of indices of a variable position
+        # and an alternative nucleotide.
+        permutations = set()
+        for is_variable_match, is_variable_fix in zip(is_best_variable_match, is_best_fix):
+            fixes = list(zip(*np.nonzero(is_variable_fix)))
+            if len(fixes) >= max_permuted_position_count:
+                permutations.update(combinations(fixes, max_permuted_position_count))
+                continue
+            # Substitutions at free positions, which mismatch the gene without a fix or are not
+            # aligned to it, leave the mismatches unchanged.
+            is_free = ~is_variable_match & ~is_variable_fix.any(axis=1)
+            free_variable_indices = np.flatnonzero(is_free)
+            free_count_limit = min(max_permuted_position_count - len(fixes),
+                                   len(free_variable_indices))
+            for free_count in range(free_count_limit + 1):
+                for free_variable_indices_subset in combinations(free_variable_indices, free_count):
+                    alt_index_ranges = [
+                        range(alt_nt_counts[variable_index])
+                        for variable_index in free_variable_indices_subset]
+                    for free_alt_indices in product(*alt_index_ranges):
+                        free_substitutions = zip(free_variable_indices_subset, free_alt_indices)
+                        permutations.add(tuple(sorted(fixes + list(free_substitutions))))
+        permutations = sorted(permutations, key=lambda permutation: (
+            len(permutation),
+            [variable_index for variable_index, _ in permutation],
+            [alt_index for _, alt_index in permutation]))
+
+        # Substitutions are padded with the index after the last variable position, at which the
+        # change in mismatches is 0.
+        permuted_variable_indices = np.full(
+            (len(permutations), max_permuted_position_count), variable_count)
+        permuted_alt_indices = np.zeros_like(permuted_variable_indices)
+        for permutation_index, permutation in enumerate(permutations):
+            for substitution_index, (variable_index, alt_index) in enumerate(permutation):
+                permuted_variable_indices[permutation_index, substitution_index] = variable_index
+                permuted_alt_indices[permutation_index, substitution_index] = alt_index
+        mismatch_changes = np.zeros(
+            (len(best_mismatch_counts), variable_count + 1, 3), dtype=np.int8)
+        mismatch_changes[:, : variable_count] = (
+            is_best_variable_match[:, :, None].astype(np.int8) - is_best_fix)
+        substitution_mismatch_changes = mismatch_changes[
+            :, permuted_variable_indices, permuted_alt_indices]
+        permutation_mismatch_counts = (
+            best_mismatch_counts + substitution_mismatch_changes.sum(axis=2, dtype=int).T)
+        hit_permutation_indices, hit_best_indices = np.nonzero(
+            permutation_mismatch_counts == min_mismatch_count)
+
+        # Keep one placement of a permutation per gene, preferring the one just short of a 3'-CCA to
+        # the one at the end of the gene, and order the hits by permutation and then by gene.
+        hit_gene_indices = gene_indices[is_best][hit_best_indices]
+        hit_stops = stops[is_best][hit_best_indices]
+        hit_order = np.lexsort((hit_stops, hit_gene_indices, hit_permutation_indices))
+        is_first_placement = np.ones(len(hit_order), dtype=bool)
+        is_first_placement[1: ] = (
+            (np.diff(hit_permutation_indices[hit_order]) != 0) |
+            (np.diff(hit_gene_indices[hit_order]) != 0))
+        hit_order = hit_order[is_first_placement]
+        hit_permutation_indices = hit_permutation_indices[hit_order]
+        hit_gene_indices = hit_gene_indices[hit_order]
+        hit_offsets = offsets[is_best][hit_best_indices[hit_order]]
+
+        alt_nts_list = list(variable_nts_dict.values())
+        permutation_names = []
+        for permutation in permutations:
+            permutation_names.append('_'.join(
+                f'{variable_positions[variable_index]}{alt_nts_list[variable_index][alt_index]}'
+                for variable_index, alt_index in permutation))
+        # The post-transcriptional G of a tRNA-His seed preceding the gene is not aligned.
+        seed_alignment_starts = (hit_offsets == -1).astype(int)
+        seed_hit_df = pd.DataFrame({
+            'seed_permutation': [permutation_names[index] for index in hit_permutation_indices],
+            'gene_index': hit_gene_indices,
+            'mismatch': min_mismatch_count,
+            'seed_alignment_start': seed_alignment_starts,
+            'gene_alignment_start': hit_offsets + seed_alignment_starts,
+            'gene_alignment_stop': hit_offsets + seed_length})
+
+        return seed_hit_df
 
 
     def get_contig_bin_df(self, gene_df):
@@ -1092,21 +943,15 @@ class Integrator(object):
         return contig_bin_df
 
 
-    def filter_seed_hits(self, search_output_path, query_seq_dict, gene_df, contig_bin_df):
+    def select_seed_hits(self, hits_df, contig_bin_df):
         """
-        Filter BLAST alignments of a batch of seeds and their permutations to tRNA genes, retaining
-        the hits of one permutation of each seed with the fewest mismatches.
+        Retain the hits of one permutation of each seed with the fewest mismatches.
 
         Parameters
         ==========
-        search_output_path : str
-            Path to the BLAST output table of the batch.
-
-        query_seq_dict : dict
-            Query sequences of the batch keyed by query ID.
-
-        gene_df : pandas.core.frame.DataFrame
-            Each row contains information on a tRNA gene, indexed by the subject ID.
+        hits_df : pandas.core.frame.DataFrame
+            Each row contains a hit between a seed, which may be permuted, and tRNA gene, in the
+            order of `get_seed_hit_df`.
 
         contig_bin_df : pandas.core.frame.DataFrame
             Each row relates a contig bearing tRNA genes to a bin containing it.
@@ -1115,91 +960,7 @@ class Integrator(object):
         =======
         hits_df : pandas.core.frame.DataFrame
             Each row contains a retained hit between a seed, which may be permuted, and tRNA gene.
-            The table is empty if no seed in the batch has a hit.
         """
-        if not os.path.getsize(search_output_path):
-            return pd.DataFrame()
-
-        # BLAST alignments are local, stopping short of mismatches near the ends of the seed, so the
-        # whole seed/permuted seed is placed on the diagonal of each alignment, and mismatches are
-        # counted over the placement. The seed must end at the end of the gene or just short of a
-        # 3'-CCA acceptor in the gene (the seed/permuted seed should never contain the 3'-CCA
-        # acceptor), and the seed must start in the gene, except that the post-transcriptional G at
-        # the 5' end of a tRNA-His seed precedes the gene. Alignments to the reverse complement of
-        # the gene are not placed. Alignments in which BLAST counts more mismatches than allowed are
-        # not placed either, as the placement covers the alignment and can only add mismatches. The
-        # table can be large, so it is read in chunks.
-        placed_dfs = []
-        for blast_df in pd.read_csv(search_output_path, sep='\t', header=None,
-                                    names=self.blast_search_output_cols, chunksize=1000000):
-            seed_offsets = blast_df['sstart'] - blast_df['qstart']
-            gene_alignment_stops = seed_offsets + blast_df['qlen']
-            ends_with_cca = gene_df['ends_with_cca'].loc[blast_df['sseqid']].to_numpy()
-            is_his = gene_df['decoded_amino_acid'].loc[blast_df['sseqid']].to_numpy() == 'His'
-            is_placed = ((blast_df['mismatch'] <= self.max_mismatches) &
-                         (blast_df['send'] >= blast_df['sstart']) &
-                         ((gene_alignment_stops == blast_df['slen']) |
-                          ((gene_alignment_stops == blast_df['slen'] - 3) & ends_with_cca)) &
-                         ((seed_offsets >= 0) | ((seed_offsets == -1) & is_his)))
-            placed_dfs.append(blast_df[is_placed])
-        hits_df = pd.concat(placed_dfs)
-        if hits_df.empty:
-            return hits_df
-
-        # Discard (enigmatic) indistinguishable, duplicate hits if they exist.
-        hits_df = hits_df.drop_duplicates()
-
-        # Parse seed IDs and permutation info. The IDs of unpermuted seeds lack permutation info.
-        qseqid_parts = hits_df['qseqid'].str.split('|', n=1)
-        hits_df['seed_contig_name'] = qseqid_parts.str[0]
-        hits_df['seed_permutation'] = qseqid_parts.str[1].fillna('')
-
-        hits_df = hits_df.join(gene_df.drop('ends_with_cca', axis=1), on='sseqid')
-
-        seed_offsets = hits_df['sstart'] - hits_df['qstart']
-        # The post-transcriptional G of a tRNA-His seed preceding the gene is not aligned.
-        seed_alignment_starts = (seed_offsets == -1).astype(int)
-        gene_alignment_starts = seed_offsets + seed_alignment_starts
-        gene_alignment_stops = seed_offsets + hits_df['qlen']
-        mismatches = []
-        for (query_id,
-             seed_alignment_start,
-             gene_alignment_start,
-             gene_alignment_stop,
-             gene_sequence) in zip(hits_df['qseqid'],
-                                   seed_alignment_starts,
-                                   gene_alignment_starts,
-                                   gene_alignment_stops,
-                                   hits_df['gene_sequence']):
-            mismatch = 0
-            for seed_nt, gene_nt in zip(query_seq_dict[query_id][seed_alignment_start: ],
-                                        gene_sequence[gene_alignment_start: gene_alignment_stop]):
-                if seed_nt != gene_nt:
-                    mismatch += 1
-            mismatches.append(mismatch)
-        hits_df = hits_df.assign(seed_alignment_start=seed_alignment_starts,
-                                 gene_alignment_start=gene_alignment_starts,
-                                 gene_alignment_stop=gene_alignment_stops,
-                                 mismatch=mismatches)
-
-        # Discard alignments with too many mismatches.
-        hits_df = hits_df[hits_df['mismatch'] <= self.max_mismatches]
-        if self.full_gene:
-            # Discard alignments that do not start at the beginning of the gene.
-            hits_df = hits_df[hits_df['gene_alignment_start'] == 0]
-
-        # Keep one placement of a seed/permuted seed per gene. BLAST can report several local
-        # alignments on the same diagonal, which place the seed identically; the one with the
-        # highest bitscore is kept. A seed placed both at the end of the gene and just short of a
-        # 3'-CCA is kept where it has fewer mismatches, or else short of the CCA. Then restore the
-        # BLAST order of hits, which breaks ties between seed permutations below.
-        hits_df = hits_df.sort_values(
-            ['mismatch', 'gene_alignment_stop', 'bitscore'], ascending=[True, True, False])
-        hits_df = hits_df.drop_duplicates(['qseqid', 'sseqid'])
-        hits_df = hits_df.sort_index()
-        hits_df = hits_df.drop(['qseqid', 'qstart', 'qlen', 'sseqid', 'sstart', 'send', 'slen'],
-                               axis=1)
-
         # Retain the hits of each seed, over its permutations, with the fewest mismatches, and then
         # with the longest alignments (the first nucleotide of a tRNA-His seed may not be aligned).
         hits_df = hits_df[
@@ -1208,11 +969,9 @@ class Integrator(object):
         hits_df = hits_df[
             alignment_lengths.groupby(hits_df['seed_contig_name']).transform('max') ==
             alignment_lengths]
-        if hits_df.empty:
-            return hits_df
 
         # Merge the table of seed/gene hits with the table of bin membership, multiplying each row
-        # per hit by each bin containing the gene. A left merge keeps the BLAST order of hits, which
+        # per hit by each bin containing the gene. A left merge keeps the order of hits, which
         # breaks ties between seed permutations below.
         hits_df = hits_df.merge(
             contig_bin_df, how='left', on=['contigs_db_hash', 'gene_contig_name'])
@@ -1529,7 +1288,6 @@ class Integrator(object):
                            'trnascan_score',
                            'gene_sequence',
                            'mismatch', # hit info
-                           'bitscore',
                            'seed_alignment_start',
                            'gene_alignment_start',
                            'gene_alignment_stop']]
@@ -1737,15 +1495,14 @@ class Integrator(object):
                                   row.trnascan_score,
                                   row.gene_sequence,
                                   row.mismatch, # hit info
-                                  row.bitscore,
                                   row.seed_alignment_start,
                                   row.gene_alignment_start,
                                   row.gene_alignment_stop,
                                   unmodified_nt_entry])
             hit_id += 1
 
-        if (len(trnaseq_contigs_db.get_table_column_types(tables.trna_gene_hits_table_name)) !=
-            len(tables.trna_gene_hits_table_types)):
+        if (trnaseq_contigs_db.get_table_structure(tables.trna_gene_hits_table_name) !=
+            tables.trna_gene_hits_table_structure):
             # `sanity_check` would have raised an error if the structure of the table is incorrect
             # and `remove_previous_matches` is False.
             if self.remove_previous_matches:
@@ -1755,11 +1512,10 @@ class Integrator(object):
                                                 tables.trna_gene_hits_table_types)
                 self.run.warning(
                     "The existing table of seed/gene matches in the tRNA-seq contigs database, "
-                    f"'{self.trnaseq_contigs_db_path}', did not have the proper number of columns, "
-                    "probably because it was created with an obsolete version of the program, but "
-                    "anvi'o was instructed to clear the table with `--remove-previous-matches`, so "
-                    "the table has instead been deleted entirely and replaced by one with the "
-                    "proper column structure.")
+                    f"'{self.trnaseq_contigs_db_path}', did not have the proper columns, probably "
+                    "because the database was made by an earlier version of anvi'o. With "
+                    "`--remove-previous-matches`, the table was deleted and replaced by one with "
+                    "the proper columns.")
 
         trnaseq_contigs_db._exec_many(
             f'''INSERT INTO {tables.trna_gene_hits_table_name} VALUES '''
