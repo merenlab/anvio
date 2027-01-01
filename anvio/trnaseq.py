@@ -9570,8 +9570,9 @@ class ResultPlotter(object):
             # Display seed coverages from bottom to top in descending order of mean specific coverage.
             sample_spec_df = sample_spec_df.sort_values('mean_coverage', ascending=False)
 
-            # Seeds that are fragments lack the first positions of the tRNA, which are blank in the
-            # table. Set these to zero if other seeds have them, or else the sums would be missing.
+            # Seeds that are fragments lack the first positions of the tRNA, or their positions are
+            # unknown. Set these blanks in the table to zero if other seeds have the positions, or
+            # else the sums would be missing.
             spec_cov_df = sample_spec_df[cov_index]
             is_missing_df = spec_cov_df.ffill(axis=1).isna() & spec_cov_df.notna().any()
             spec_cov_array = spec_cov_df.mask(is_missing_df, 0).values
@@ -9595,7 +9596,16 @@ class ResultPlotter(object):
                 cov_ax.yaxis.set_major_locator(MaxNLocator(nbins=3, steps=[5], integer=True, prune='both', min_n_ticks=2))
 
             sum_rel_discriminator_spec_cov = sample_spec_df['relative_discriminator_coverage'].sum(axis=0)
-            cov_ax.annotate(f"{sample_name}\n\nRel abunds\nmean: {sum_rel_mean_spec_cov:.1e}\n3': {sum_rel_discriminator_spec_cov:.1e}",
+
+            # Fragments with unknown positions before the T arm are only part of the total coverage
+            # from there on. Show their share of the coverage, as the total is lower without them.
+            t_arm_index = cov_index.get_level_values(0).get_loc('fiveprime_t_stem_sequence_1')
+            t_arm_covs = spec_cov_df.iloc[:, t_arm_index]
+            unknown_covs = t_arm_covs[spec_cov_df.iloc[:, : t_arm_index].isna().all(axis=1)]
+            unknown_fraction = unknown_covs.sum() / max(t_arm_covs.sum(), 1)
+            unknown_text = f"1-48 unknown: {unknown_fraction:.0%}" if unknown_fraction >= 0.01 else ""
+
+            cov_ax.annotate(f"{sample_name}\n{unknown_text}\nRel abunds\nmean: {sum_rel_mean_spec_cov:.1e}\n3': {sum_rel_discriminator_spec_cov:.1e}",
                             xy=(1.04, 0.98),
                             xycoords=('axes fraction', 'axes fraction'),
                             va='top',
