@@ -2882,6 +2882,11 @@ class Affinitizer:
         ##################################################
         # Filter isoacceptors.
 
+        # Drop tRNA-Sec and suppressor tRNAs. Their anticodons pair with stop codons, but they only
+        # read a few of these codons, such as the ones for selenocysteine.
+        isoacceptors_df = isoacceptors_df[
+            ~isoacceptors_df['decoded_amino_acid'].isin(['SeC', 'Sup'])]
+
         # Drop isoacceptors with excluded anticodons.
         if self.exclude_unmodified_anticodons:
             isoacceptors_df = isoacceptors_df[

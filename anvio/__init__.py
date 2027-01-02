@@ -2561,7 +2561,8 @@ D = {
              'default': 20,
              'type': int,
              'help': "Minimum score to assume a hit comes from a proper tRNA gene (passed to the tRNAScan-SE). "
-                     "The default is %(default)d. It can get any value between 0-100."}
+                     "The default is %(default)d. It can get any value between 0-100. Hits that "
+                     "score below 20 are mostly pseudogenes."}
                 ),
     'trna-model': (
             ['--trna-model'],

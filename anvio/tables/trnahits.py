@@ -59,7 +59,9 @@ class TablesForTransferRNAs:
         self.num_threads = A('num_threads') or 1
         self.hits_file_path = P(A('trna_hits_file') or os.path.join(self.tmp_directory_path, 'hits_file.txt'))
         self.log_file_path = P(A('log_file') or os.path.join(self.tmp_directory_path, 'log.txt'))
-        self.cutoff_score = A('trna_cutoff_score') or 20
+        self.cutoff_score = A('trna_cutoff_score')
+        if self.cutoff_score is None:
+            self.cutoff_score = 20
         self.trna_model = A('trna_model') or 'G'
         self.just_do_it = A('just_do_it')
 
@@ -68,8 +70,7 @@ class TablesForTransferRNAs:
         for acdn, decoded_aa_types in constants.anticodon_to_decoded_AA_types.items():
             for decoded_aa_type in decoded_aa_types:
                 possible_genes.append(f'{decoded_aa_type}_{acdn}')
-        self.amino_acids = set([aa for aa in constants.AA_to_codons.keys() if aa != 'STP'])
-        self.anticodons = set([acdn for acdn in constants.anticodon_to_AA.keys() if constants.anticodon_to_AA[acdn] in self.amino_acids])
+        self.anticodons = set(constants.anticodon_to_AA)
 
         # the following variable is to meet the requirements of TablesForHMMHits to work with a new HMM
         # source.
@@ -113,13 +114,10 @@ class TablesForTransferRNAs:
 
         info_table = hmmops.SequencesForHMMHits(contigs_db_path).hmm_hits_info
 
-        if self.source_name in info_table:
-            if self.just_do_it:
-                TablesForHMMHits(contigs_db_path, run=self.run, progress=self.progress).remove_source(self.source_name)
-            else:
-                raise ConfigError("There is already information for %s in the database :/ Anvi'o will not overwrite this "
-                                  "unless you ask for it explicitly. You can either use `anvi-delete-hmms` to remove it first, "
-                                  "or run `anvi-scan-trnas` with `--just-do-it` flag so anvi'o would remove it for you." % (self.source_name))
+        if self.source_name in info_table and not self.just_do_it:
+            raise ConfigError("There is already information for %s in the database :/ Anvi'o will not overwrite this "
+                              "unless you ask for it explicitly. You can either use `anvi-delete-hmms` to remove it first, "
+                              "or run `anvi-scan-trnas` with `--just-do-it` flag so anvi'o would remove it for you." % (self.source_name))
 
         filesnpaths.is_output_file_writable(contigs_db_path, ok_if_exists=True)
 
@@ -217,17 +215,24 @@ class TablesForTransferRNAs:
 
         search_results_dict = utils.get_pruned_HMM_hits_dict(search_results_dict)
 
-        tables_for_hmm_hits = TablesForHMMHits(contigs_db_path, run=self.run, progress=self.progress)
-        search_results_dict = tables_for_hmm_hits.add_new_gene_calls_to_contigs_db_and_update_search_results_dict(self.kind_of_search,
-                                                                                                                  search_results_dict,
-                                                                                                                  skip_amino_acid_sequences=True)
-
         missing_gene_names = sorted(set([e['gene_name'] for e in search_results_dict.values()]) - set(self.all_genes_searched_against))
         if len(missing_gene_names):
             raise ConfigError(f"TablesForTransferRNAs.populate_search_tables speaking: anvi'o found one or more tRNA "
                               f"gene names that are not among the expected Transfer_RNAs gene names: "
                               f"{', '.join(missing_gene_names)}. This is likely a mismatch between the tRNA hit naming "
                               f"convention and the metadata that will be stored in the HMM hits info table.")
+
+        # the genes of an earlier scan are removed only when the new ones are ready to be stored, so
+        # that a scan that fails does not cost the user any genes
+        if self.source_name in info_table:
+            TablesForHMMHits(contigs_db_path, run=self.run, progress=self.progress).remove_source(self.source_name)
+
+        # this must follow the removal, since the class learns here which genes and ids are in the
+        # database
+        tables_for_hmm_hits = TablesForHMMHits(contigs_db_path, run=self.run, progress=self.progress)
+        search_results_dict = tables_for_hmm_hits.add_new_gene_calls_to_contigs_db_and_update_search_results_dict(self.kind_of_search,
+                                                                                                                  search_results_dict,
+                                                                                                                  skip_amino_acid_sequences=True)
 
         tables_for_hmm_hits.append_to_hmm_hits_table(self.source_name, self.reference, self.kind_of_search, self.domain, self.all_genes_searched_against, search_results_dict)
 
