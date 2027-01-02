@@ -9217,7 +9217,10 @@ class ResultPlotter(object):
                         if format_param not in DEFAULT_FORMAT_PARAM_DICT:
                             warning(f"{format_param} is not recognized. Type f for format options.", "INVALID FIELD")
                             continue
-                        self.format_param_dict[format_param] = float(split_field[1].strip())
+                        try:
+                            self.format_param_dict[format_param] = float(split_field[1].strip())
+                        except ValueError:
+                            warning(f"The value of {format_param} must be a number.", "INVALID FIELD")
                         continue
 
                     if split_field[0].strip() == 'outdir':
