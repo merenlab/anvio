@@ -9231,7 +9231,7 @@ class ResultPlotter(object):
                                 break
                         else:
                             try:
-                                os.mkdir(out_dir)
+                                os.makedirs(out_dir)
                             except OSError as e:
                                 warning(f"The directory '{out_dir}' cannot be created: {e.strerror}.", "INVALID DIRECTORY PATH")
                                 break
