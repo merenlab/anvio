@@ -156,18 +156,19 @@ class tRNAScanSE:
                                'stop': int(fields[3]),
                                'decoded_amino_acid_type': fields[4],
                                'anticodon': fields[5],
-                               'intron_start': int(fields[6]),
-                               'intron_end': int(fields[7]),
+                               'intron_starts': [0],
+                               'intron_ends': [0],
                                'score': float(fields[8])}
 
-                if d[entry_no]['intron_start']:
+                if fields[6] != '0':
                     num_introns += 1
-                    if d[entry_no]['start'] < d[entry_no]['stop']:
-                        d[entry_no]['intron_start'] = int(fields[6]) - d[entry_no]['start']
-                        d[entry_no]['intron_end'] = int(fields[7]) - int(fields[6])
-                    else:
-                        d[entry_no]['intron_start'] = d[entry_no]['start'] - int(fields[6])
-                        d[entry_no]['intron_end'] = int(fields[6]) - int(fields[7])
+                    # the archaeal model can find several introns in a gene, and their positions are
+                    # then separated by commas
+                    intron_starts = [int(position) for position in fields[6].split(',')]
+                    intron_ends = [int(position) for position in fields[7].split(',')]
+                    # positions decrease in genes on the reverse strand
+                    d[entry_no]['intron_starts'] = [abs(start - d[entry_no]['start']) for start in intron_starts]
+                    d[entry_no]['intron_ends'] = [abs(end - start) for start, end in zip(intron_starts, intron_ends)]
 
         self.progress.end()
 
