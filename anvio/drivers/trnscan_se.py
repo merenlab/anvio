@@ -170,7 +170,8 @@ class tRNAScanSE:
                     intron_ends = [int(position) for position in fields[7].split(',')]
                     # positions decrease in genes on the reverse strand
                     d[entry_no]['intron_starts'] = [abs(start - d[entry_no]['start']) for start in intron_starts]
-                    d[entry_no]['intron_ends'] = [abs(end - start) for start, end in zip(intron_starts, intron_ends)]
+                    # like the stop positions of genes, the end is the position after the intron
+                    d[entry_no]['intron_ends'] = [abs(end - d[entry_no]['start']) + 1 for end in intron_ends]
 
         self.progress.end()
 
