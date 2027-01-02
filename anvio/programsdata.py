@@ -642,6 +642,42 @@ ANVIO_ARTIFACTS ={
         "provided_by_anvio": True,
         "provided_by_user": False
     },
+    "user-annotation-db": {
+        "name": "USER ANNOTATION DATABASES",
+        "type": "DATA",
+        "provided_by_anvio": True,
+        "provided_by_user": False
+    },
+    "user-annotation-hmm-cutoffs-txt": {
+        "name": "USER ANNOTATION HMM CUTOFFS",
+        "type": "TXT",
+        "provided_by_anvio": True,
+        "provided_by_user": False
+    },
+    "user-annotation-diamond-cutoffs-txt": {
+        "name": "USER ANNOTATION DIAMOND CUTOFFS",
+        "type": "TXT",
+        "provided_by_anvio": True,
+        "provided_by_user": False
+    },
+    "user-annotation-blastp-cutoffs-txt": {
+        "name": "USER ANNOTATION BLASTP CUTOFFS",
+        "type": "TXT",
+        "provided_by_anvio": True,
+        "provided_by_user": False
+    },
+    "user-annotation-hmm-cutoff-overrides-txt": {
+        "name": "USER ANNOTATION HMM CUTOFF OVERRIDES",
+        "type": "TXT",
+        "provided_by_anvio": False,
+        "provided_by_user": True
+    },
+    "user-annotation-sources-txt": {
+        "name": "USER ANNOTATION SOURCES",
+        "type": "TXT",
+        "provided_by_anvio": False,
+        "provided_by_user": True
+    },
     "functions": {
         "name": "GENE FUNCTIONS",
         "type": "CONCEPT",

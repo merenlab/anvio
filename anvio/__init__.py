@@ -1190,6 +1190,12 @@ D = {
                      "collection to annotate potential ligand-binding positions in protein "
                      "sequences. The default is '%(default)s'."}
                 ),
+    'annotation-db-dir': (
+            ['--annotation-db-dir'],
+            {'default': None,
+             'metavar': 'DIR',
+             'help': "Directory containing prepared custom annotation databases. Anvi'o uses its standard user-annotation data directory when omitted."}
+                ),
     'kegg-data-dir': (
             ['--kegg-data-dir'],
             {'default': None,

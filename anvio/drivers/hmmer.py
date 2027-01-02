@@ -36,7 +36,7 @@ P = terminal.pluralize
 
 
 class HMMer:
-    def __init__(self, target_files_dict, num_threads_to_use=1, program_to_use='hmmscan', progress=progress, run=run, total_number_of_sequences_per_target = {}):
+    def __init__(self, target_files_dict, num_threads_to_use=1, program_to_use='hmmscan', progress=progress, run=run, total_number_of_sequences_per_target = {}, work_dir=None):
         """A class to streamline HMM runs.
 
         Notes
@@ -52,6 +52,9 @@ class HMMer:
             multiprocess.Process object
         program_to_use : str
             Either 'hmmscan' or 'hmmsearch'.
+        work_dir : str, optional
+            Caller-owned workspace for split sequences, logs, and outputs. The caller is responsible
+            for cleanup. If omitted, temporary directories and cleanup behave as before.
         total_number_of_sequences_per_target : dict
             An optional dictionary indicating the total number of sequences associated with a given target set (using
             the same keys as target_files_dict). If provided, will be used to set --Z and --domZ. Important for proper
@@ -64,6 +67,8 @@ class HMMer:
         self.progress = progress
         self.run = run
 
+        self.work_dir = work_dir
+        self.target_work_dirs = {}
         self.tmp_dirs = []
         self.target_files_dict = {}
         self.number_of_sequences = {}
@@ -73,8 +78,13 @@ class HMMer:
             raise ConfigError("HMMer class here. You are attempting to use the program %s to run HMMs, but we don't recognize it. The currently "
                               "supported programs are: %s" % (self.program_to_use, ", ".join(acceptable_programs)))
 
-        for source in target_files_dict:
-            tmp_dir = filesnpaths.get_temp_directory_path()
+        for target_index, source in enumerate(target_files_dict):
+            if work_dir is None:
+                tmp_dir = filesnpaths.get_temp_directory_path()
+            else:
+                tmp_dir = os.path.join(work_dir, f'target_{target_index}')
+                os.makedirs(tmp_dir, exist_ok=True)
+            self.target_work_dirs[source] = tmp_dir
             self.tmp_dirs.append(tmp_dir)
 
             # create splitted fasta files inside tmp directory
@@ -213,7 +223,7 @@ class HMMer:
         else:
             self.run.info('HMMer program used for search', self.program_to_use)
 
-        tmp_dir = os.path.dirname(self.target_files_dict[target][0])
+        tmp_dir = self.target_work_dirs[target] if self.work_dir is not None else os.path.dirname(self.target_files_dict[target][0])
         self.run.info('Temporary work dir', tmp_dir)
 
         # check if all hmmpress files are in the HMM directory
@@ -252,11 +262,12 @@ class HMMer:
 
         thread_num = 0
         for partial_input_file in self.target_files_dict[target]:
-            log_file = partial_input_file + '_log'
-            output_file = partial_input_file + '_output'
-            table_file = partial_input_file + '_table'
+            output_prefix = os.path.join(tmp_dir, os.path.basename(partial_input_file)) if self.work_dir is not None else partial_input_file
+            log_file = output_prefix + '_log'
+            output_file = output_prefix + '_output'
+            table_file = output_prefix + '_table'
             if 'domtable' in desired_output:
-                domtable_file = partial_input_file + '_domtable'
+                domtable_file = output_prefix + '_domtable'
             else:
                 domtable_file = None
 
@@ -518,5 +529,7 @@ class HMMer:
 
 
     def clean_tmp_dirs(self):
+        if self.work_dir is not None:
+            return
         for tmp_dir in self.tmp_dirs:
             shutil.rmtree(tmp_dir)

@@ -142,7 +142,17 @@ class TablesForHMMHits(Table):
         return hmmpressed_file_paths
 
 
-    def populate_search_tables(self, sources={}):
+    def populate_search_tables(self, sources={}, target_files_dict=None, work_dir=None):
+        """Populate search tables, optionally reusing caller-owned targets and workspace.
+
+        Parameters
+        ==========
+        target_files_dict : dict, optional
+            Prepared target FASTA paths keyed by alphabet:context. These inputs are never removed.
+        work_dir : str, optional
+            Existing writable workspace. All generated files belong to the caller, which handles cleanup.
+            Omitting both options preserves the usual export and temporary-directory behavior.
+        """
         # make sure the output file is OK to write.
         filesnpaths.is_output_file_writable(self.db_path, ok_if_exists=True)
 
@@ -156,9 +166,12 @@ class TablesForHMMHits(Table):
 
         self.check_sources(sources)
 
+        provided_target_files = target_files_dict or {}
         target_files_dict = {}
 
-        tmp_directory_path = filesnpaths.get_temp_directory_path()
+        tmp_directory_path = work_dir if work_dir is not None else filesnpaths.get_temp_directory_path()
+        if work_dir is not None:
+            filesnpaths.is_output_dir_writable(work_dir)
 
         hmmpressed_files = self.hmmpress_sources(sources, tmp_directory_path)
 
@@ -182,6 +195,11 @@ class TablesForHMMHits(Table):
 
             if context == 'CONTIG' and alphabet != 'RNA':
                 have_hmm_sources_with_non_RNA_contig_context =True
+
+            if target in provided_target_files and (alphabet, context) != ('AA', 'CONTIG'):
+                filesnpaths.is_file_exists(provided_target_files[target])
+                target_files_dict[target] = provided_target_files[target]
+                continue
 
             class Args: pass
             args = Args()
@@ -231,7 +249,8 @@ class TablesForHMMHits(Table):
                              "you can move on yet remember to remember this if things look somewhat weird later on.",
                              header="THE MORE YOU KNOW 🌈", lc="green")
 
-        commander = HMMer(target_files_dict, num_threads_to_use=self.num_threads_to_use, program_to_use=self.hmm_program)
+        commander = HMMer(target_files_dict, num_threads_to_use=self.num_threads_to_use, program_to_use=self.hmm_program,
+                          work_dir=os.path.join(work_dir, 'search') if work_dir is not None else None)
 
         for source in sources:
             alphabet, context = utils.anvio_hmm_target_term_to_alphabet_and_context(sources[source]['target'])
@@ -319,10 +338,11 @@ class TablesForHMMHits(Table):
         #        but without this, mini test fails becasue "`anvio.DEBUG` is being used
         #        before initialization". nonsense.
         import anvio
-        if not anvio.DEBUG:
+        if not anvio.DEBUG and work_dir is None:
             commander.clean_tmp_dirs()
             for v in list(target_files_dict.values()):
-                os.remove(v)
+                if v not in provided_target_files.values():
+                    os.remove(v)
 
             shutil.rmtree(tmp_directory_path)
 
