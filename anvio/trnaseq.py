@@ -9480,9 +9480,9 @@ class ResultPlotter(object):
         info_single("The available parameters, such as tick label size, may need to be tuned to make everything fit.", cut_after=120, mc='magenta', level=2)
         info_single("A format command affects all subsequent plots.", mc='magenta', level=2)
         info_single("A format command starts with f;", mc='magenta', level=2)
-        info_single("Example: f; sample_rel_abund_size, 2; group_id_y, 1.1; seed_count_y, 1.1", mc='magenta', cut_after=120, level=2)
+        info_single("Example: f; sample_rel_abund_font_size, 2; group_id_y, 1.1; seed_count_y, 1.1", mc='magenta', cut_after=120, level=2)
         info_single("A format command should not include a command to make a plot.", mc='magenta', level=2)
-        info_single("Invalid: f; sample_rel_abund_size, 2; class", mc='red', level=2)
+        info_single("Invalid: f; sample_rel_abund_font_size, 2; class", mc='red', level=2)
         info_single("Reset format options to their default values: f; reset", mc='magenta', level=2, nl_after=1)
 
         info_single("Type f for format options.")
