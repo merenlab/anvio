@@ -41,7 +41,7 @@ def get_args():
     group1.add_argument(*anvio.A('modifications-txt'), **anvio.K('modifications-txt'))
 
     group2 = parser.add_argument_group('OPTIONAL')
-    group2.add_argument(*anvio.A('output-dir'), **anvio.K('output-dir'))
+    group2.add_argument(*anvio.A('output-dir'), **anvio.K('output-dir', {'default': '.'}))
 
     return parser.get_args(parser)
 
