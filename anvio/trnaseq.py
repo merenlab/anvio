@@ -9146,7 +9146,7 @@ class ResultPlotter(object):
         if not self.mod_txt_path:
             raise ConfigError("Please provide the path to a tRNA modifications table using `--modifications-txt` or `-m`.")
 
-        self.format_param_dict = self.DEFAULT_FORMAT_PARAM_DICT
+        self.format_param_dict = self.DEFAULT_FORMAT_PARAM_DICT.copy()
 
 
     def go(self):
@@ -9205,7 +9205,7 @@ class ResultPlotter(object):
                         single_anticodon = single_field
                     elif format_command:
                         if single_field == 'reset':
-                            self.format_param_dict = DEFAULT_FORMAT_PARAM_DICT
+                            self.format_param_dict = DEFAULT_FORMAT_PARAM_DICT.copy()
                         else:
                             warning("A format option must have a value of 'reset' or be similar to 'nt_key_y, 1.1'", "INVALID FIELD")
                     else:
