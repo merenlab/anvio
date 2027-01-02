@@ -75,6 +75,8 @@ Decoding weights can be changed from the defaults to test the sensitivity of aff
 
 The abundance of an isoacceptor in a sample is the fraction of the sample's assigned reads that belong to its seeds (`relative_assigned_read_count` in %(seeds-specific-txt)s). Many tRNA-seq reads are short fragments that fit multiple seeds. Such a read is divided among these seeds in proportion to their longer reads (see %(trnaseq-profile-db)s). Specific coverage would leave out these reads. In a sample with more short fragments, some tRNAs would then lose more of their coverage than others, and would seem to change relative to the reference even if they did not.
 
+Some tRNAs do not contribute to affinity. Initiator tRNAs only read start codons, which are not counted in the codon usage of genes. tRNA-Sec and suppressor tRNAs are left out because they only read a few of the stop codons that pair with their anticodons.
+
 ### Reference
 
 The nature of tRNA-seq data requires comparison between samples to measure translational affinity. The user must provide **two or more** tRNA-seq samples in the %(trnaseq-contigs-db)s/%(seeds-specific-txt)s and choose a **reference** against which samples are compared. The reference is the geometric mean of isoacceptor relative abundances over a chosen set of samples, defined by providing exactly one of three mutually exclusive options:

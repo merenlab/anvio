@@ -30,6 +30,8 @@ anvi-scan-trnas -c %(contigs-db)s \
 
 The model also affects how tRNA genes with the anticodon `CAT` are named. The general model calls all of them `Met`. The other models can tell initiator tRNAs from elongator tRNAs: the bacterial model calls initiators `fMet`, and the archaeal and eukaryotic models call them `iMet`. The bacterial and archaeal models can also recognize `Ile2`, a tRNA with this anticodon that decodes isoleucine rather than methionine. %(anvi-compute-trnaseq-functional-affinity)s relies on these names to leave out initiator tRNAs and to tell `Ile2` from `Met`, so scan genomes for this program with the model of their domain.
 
+The anticodons `TCA`, `CTA`, and `TTA` pair with stop codons. Genes with these anticodons belong to tRNA-Sec, which decodes selenocysteine, or to suppressor tRNAs, which read a stop codon as an amino acid. The general model cannot tell them apart and calls all of them `Sup`. The other models call genes of tRNA-Sec `SeC`.
+
 ### Other options
 
 - It is easy to modify where the outputs will go:

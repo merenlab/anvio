@@ -70,8 +70,7 @@ class TablesForTransferRNAs:
         for acdn, decoded_aa_types in constants.anticodon_to_decoded_AA_types.items():
             for decoded_aa_type in decoded_aa_types:
                 possible_genes.append(f'{decoded_aa_type}_{acdn}')
-        self.amino_acids = set([aa for aa in constants.AA_to_codons.keys() if aa != 'STP'])
-        self.anticodons = set([acdn for acdn in constants.anticodon_to_AA.keys() if constants.anticodon_to_AA[acdn] in self.amino_acids])
+        self.anticodons = set(constants.anticodon_to_AA)
 
         # the following variable is to meet the requirements of TablesForHMMHits to work with a new HMM
         # source.
