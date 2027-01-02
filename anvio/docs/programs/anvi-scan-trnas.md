@@ -40,7 +40,7 @@ The anticodons `TCA`, `CTA`, and `TTA` pair with stop codons. Genes with these a
 
     - Use the parameter `--trna-hits-file` to provide a path for the raw tRNA scan data to go.
 
-- Like many anvi'o programs, you can use the tag `--just-do-it` to not have to look at questions or warnings
+- Like many anvi'o programs, you can use the tag `--just-do-it` to not have to look at questions or warnings. If the %(contigs-db)s was scanned before, the new tRNA genes then replace the old ones. The taxonomy of the old genes is removed with them, so run %(anvi-run-trna-taxonomy)s again afterwards.
 
 - You can also try to multithread whenever possible by setting the `--num-threads` parameter (it is 1 by default). This can be used to speed up runtime, but please be aware of your system and its limitations before trying this.
 

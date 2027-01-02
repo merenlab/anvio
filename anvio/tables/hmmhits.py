@@ -22,6 +22,7 @@ from anvio.parsers import parser_modules
 from anvio.dbops import ContigsSuperclass
 from anvio.errors import ConfigError, StupidHMMError
 from anvio.tables.genecalls import TablesForGeneCalls
+from anvio.tables.trnataxonomy import TableForTRNATaxonomy
 from anvio.tables.genefunctions import TableForGeneFunctions
 
 
@@ -427,6 +428,27 @@ class TablesForHMMHits(Table):
 
             run.warning("%d gene caller ids that were added via the HMM source have been removed from \"%s\""
                         % (len(gene_caller_ids_to_remove), ', '.join(tables_with_gene_callers_id)))
+
+            if source in constants.default_hmm_source_for_trna_genes:
+                self.remove_trna_taxonomy()
+
+
+    def remove_trna_taxonomy(self):
+        """Remove the taxonomy of tRNA genes. It is outdated once the genes are removed, and new
+        genes can get the same gene caller ids."""
+
+        contigs_db = db.DB(self.db_path, utils.get_required_version_for_db(self.db_path))
+        trna_taxonomy_was_run = contigs_db.get_meta_value('trna_taxonomy_was_run')
+        contigs_db.disconnect()
+
+        tables_for_taxonomy = TableForTRNATaxonomy(self.db_path, self.run, self.progress)
+        tables_for_taxonomy.delete_contents_of_table(t.trna_taxonomy_table_name, warning=False)
+        tables_for_taxonomy.update_db_self_table_values(taxonomy_was_run=False, database_version=None)
+
+        if trna_taxonomy_was_run:
+            self.run.warning("The taxonomy of these tRNA genes has been removed, too. Once the "
+                             "database has tRNA genes again, please run `anvi-run-trna-taxonomy` "
+                             "to get their taxonomy.")
 
 
     def append_to_gene_functions_table(self, source, search_results_dict):
