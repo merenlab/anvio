@@ -9247,7 +9247,7 @@ class ResultPlotter(object):
                         break
                     taxon_filter = split_field[1].strip()
                 else:
-                    warning(f"A field with {len(split_field)} commas was given: '{field}'.", "INVALID FIELD")
+                    warning(f"A field with {len(split_field) - 1} commas was given: '{field}'.", "INVALID FIELD")
                     break
             else:
                 if format_command:
