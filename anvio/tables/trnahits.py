@@ -59,7 +59,9 @@ class TablesForTransferRNAs:
         self.num_threads = A('num_threads') or 1
         self.hits_file_path = P(A('trna_hits_file') or os.path.join(self.tmp_directory_path, 'hits_file.txt'))
         self.log_file_path = P(A('log_file') or os.path.join(self.tmp_directory_path, 'log.txt'))
-        self.cutoff_score = A('trna_cutoff_score') or 20
+        self.cutoff_score = A('trna_cutoff_score')
+        if self.cutoff_score is None:
+            self.cutoff_score = 20
         self.trna_model = A('trna_model') or 'G'
         self.just_do_it = A('just_do_it')
 

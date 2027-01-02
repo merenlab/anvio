@@ -17,6 +17,8 @@ anvi-scan-trnas -c %(contigs-db)s \
                 --trna-cutoff-score 10
 {{ codestop }}
 
+Hits that score below 20 are mostly pseudogenes. Anvi'o stores them like any other tRNA gene and does not mark them as pseudogenes, so only lower the cutoff if you are interested in such hits.
+
 ### Choosing the tRNA model
 
 tRNAScan-SE searches for tRNA genes with a model of tRNA sequence and structure. By default, this program uses the general model, which includes cytosolic tRNAs from all three domains of life. If all of your contigs come from one domain, you can use `--trna-model` to choose the bacterial (`B`), archaeal (`A`), or eukaryotic (`E`) model instead of the general one (`G`). For example, you could scan a bacterial genome as follows:

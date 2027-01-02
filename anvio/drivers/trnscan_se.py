@@ -37,7 +37,9 @@ class tRNAScanSE:
         self.fasta_file_path = A('fasta_file')
         self.trna_hits_file_path = A('trna_hits_file')
         self.log_file_path = A('log_file')
-        self.cutoff_score = A('trna_cutoff_score') or 20
+        self.cutoff_score = A('trna_cutoff_score')
+        if self.cutoff_score is None:
+            self.cutoff_score = 20
         self.trna_model = A('trna_model') or 'G'
         self.quiet = A('quiet')
 
@@ -74,8 +76,8 @@ class tRNAScanSE:
         except:
             raise ConfigError("Cutoff score must be a float.")
 
-        if self.cutoff_score < 20 or self.cutoff_score > 100:
-            raise ConfigError("The cutoff score must be between 20 and 100.")
+        if self.cutoff_score < 0 or self.cutoff_score > 100:
+            raise ConfigError("The cutoff score must be between 0 and 100.")
 
         if self.trna_model not in ['G', 'E', 'B', 'A']:
             raise ConfigError("The tRNAScan-SE model must be one of G (general), E (eukaryotic), B (bacterial), or A (archaeal).")
