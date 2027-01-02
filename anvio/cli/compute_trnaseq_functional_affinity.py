@@ -586,17 +586,16 @@ def get_args():
         "clades. By default, affinity calculations for functions in a genome conservatively use "
         "only those seeds with unique matches to tRNA genes in the genome, ignoring seeds that "
         "also match other genomes or unbinned contigs. Alternatively, either all or some seeds "
-        "with an ambiguous source can be included in affinity calculations. "
-        "`anvi-integrate-trnaseq` cannot have been run with the flag, "
-        "`--unambiguous-genome-assignment`, as is the case by default, for the issue of seed "
-        "ambiguity to factor into affinity calculations.")
+        "with an ambiguous source can be included in affinity calculations. Seeds can only match "
+        "multiple genomes if `anvi-integrate-trnaseq` was run without the flag, "
+        "`--unambiguous-genome-assignment`, as is the case by default.")
     group1H.add_argument(
         '--seed-assignment',
         choices=['unambiguous_genome', 'unambiguous_db', 'ambiguous_all', 'ambiguous_choose'],
         type=str, default='unambiguous_genome',
         help="Control how tRNA-seq seeds assigned to tRNA genes that are not confined to a single "
              "genome -- \"ambiguous\" seeds -- affect affinity calculations. Ambiguous seeds may "
-             "assigned to multiple genomes or a single genome and unbinned contigs. "
+             "be assigned to multiple genomes or a single genome and unbinned contigs. "
              "(1) `unambiguous_genome`: Only seeds assigned to a single INPUT (META)GENOME are "
              "used in affinity calculations. "
              "(2) `unambiguous_db`: Only seeds unambiguously assigned to each (meta)genome IN THE "
@@ -627,6 +626,9 @@ def get_args():
              "ambiguous seed would be assigned to genome A for affinity calculations. With a "
              "`--min-coverage-ratio` >5, the ambiguous seed would be excluded from affinity "
              "calculations. "
+             "A seed can also be assigned to tRNA genes with different anticodons in one genome, "
+             "as these genes can be identical after the anticodon. (1) and (2) exclude such a seed "
+             "from affinity calculations, and (3) and (4) count it toward each isoacceptor. "
              "The default is `unambiguous_genome`.")
     group1H.add_argument(
         '--min-coverage-ratio', metavar='FLOAT', type=float,

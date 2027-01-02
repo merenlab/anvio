@@ -90,13 +90,6 @@ class SeedReadCountsTestCase(unittest.TestCase):
         trnaseq_contigs_db.insert_many(
             tables.genes_in_contigs_table_name,
             [(seed_id, seed_name) for seed_name, seed_id in self.seed_id_dict.items()])
-        trnaseq_contigs_db.create_table(
-            tables.trna_seed_feature_table_name,
-            ['gene_callers_id', 'anticodon_loop_start'],
-            ['numeric', 'numeric'])
-        trnaseq_contigs_db.insert_many(
-            tables.trna_seed_feature_table_name,
-            [(seed_id, 31) for seed_id in self.seed_id_dict.values()])
         trnaseq_contigs_db.disconnect()
 
         rows = []
@@ -236,8 +229,11 @@ class TestSeedTable(SeedReadCountsTestCase):
 class TestSeedChoice(SeedReadCountsTestCase):
     """A gene gets the seed with the fewest mismatches, and then the highest relative abundance."""
 
-    def get_chosen_seed(self, anticodon, mismatch_dict):
-        """Get the seed that is chosen for a gene, given the mismatches of the seeds to the gene"""
+    def get_chosen_seed(self, anticodon, mismatch_dict, permutation_dict={}):
+        """
+        Get the seed that is chosen for a gene, given the mismatches of the seeds to the gene and
+        the substitutions in permuted seeds.
+        """
         integrator = Integrator.__new__(Integrator)
         integrator.trnaseq_contigs_db_info = self.trnaseq_contigs_db_info
         integrator.seeds_specific_txt_path = self.seeds_specific_txt_path
@@ -251,7 +247,7 @@ class TestSeedChoice(SeedReadCountsTestCase):
             row = dict.fromkeys(tables.trna_gene_hits_table_structure, '')
             row.update({
                 'seed_contig_name': seed_name,
-                'seed_permutation': '',
+                'seed_permutation': permutation_dict.get(seed_name, ''),
                 'contigs_db_project_name': 'genome',
                 'contigs_db_hash': 'genome_hash',
                 'gene_callers_id': 0,
@@ -284,25 +280,49 @@ class TestSeedChoice(SeedReadCountsTestCase):
             {'a34': get_trna_sequence('ACG'), 'g34': get_trna_sequence('GCG')},
             {'a34': {'s1': (100, 100)}, 'g34': {'s1': (10, 10)}})
         self.assertEqual(self.get_chosen_seed('ACG', {'a34': 1, 'g34': 1}), 'g34')
+        # If the seed is permuted to A34, the mismatch is already gone.
+        self.assertEqual(
+            self.get_chosen_seed('ACG', {'a34': 0, 'g34': 0}, {'g34': '33A'}), 'a34')
 
 
     def test_seed_with_inosine_is_chosen_if_ten_times_more_abundant(self):
         # The seed with G34 also has a mismatch at position 37.
         a34_sequence = get_trna_sequence('ACG')
         g34_sequence = a34_sequence[:33] + 'GCGT' + a34_sequence[37:]
-        for a34_read_count, g34_read_count, chosen_seed_name in (
-            (10, 110, 'g34'), (10, 90, 'a34'), (0, 0, 'a34')):
+        # It still counts as a seed with G34 if it is permuted to A34.
+        for a34_read_count, g34_read_count, mismatch, permutation, chosen_seed_name in (
+            (10, 110, 2, '', 'g34'), (10, 110, 1, '33A', 'g34'), (10, 90, 2, '', 'a34'),
+            (0, 0, 2, '', 'a34')):
             self.write_seeds(
                 {'a34': a34_sequence, 'g34': g34_sequence},
                 {'a34': {'s1': (a34_read_count, 0), 's2': (2 * a34_read_count, 0)},
                  'g34': {'s1': (g34_read_count, 0), 's2': (2 * g34_read_count, 0)}})
-            self.assertEqual(self.get_chosen_seed('ACG', {'a34': 0, 'g34': 2}), chosen_seed_name)
+            self.assertEqual(
+                self.get_chosen_seed('ACG', {'a34': 0, 'g34': mismatch}, {'g34': permutation}),
+                chosen_seed_name)
+
+
+    def test_fragment_after_anticodon_is_only_replaced_by_seed_that_contains_it(self):
+        # Both seeds with G34 also have a mismatch at position 1. One comes from another tRNA, which
+        # differs from the fragment.
+        gene_sequence = get_trna_sequence('ACG')
+        g34_sequence = 'A' + get_trna_sequence('GCG')[1:]
+        other_sequence = g34_sequence[:60] + 'A' + g34_sequence[61:]
+        for sequence, mismatch, chosen_seed_name in (
+            (g34_sequence, 2, 'g34'), (other_sequence, 3, 'fragment')):
+            self.write_seeds(
+                {'fragment': gene_sequence[36:], 'g34': sequence},
+                {'fragment': {'s1': (10, 10)}, 'g34': {'s1': (110, 110)}})
+            self.assertEqual(
+                self.get_chosen_seed('ACG', {'fragment': 0, 'g34': mismatch}), chosen_seed_name)
 
 
 class TestIsoacceptors(SeedReadCountsTestCase):
     """Isoacceptors are compared between samples by the reads assigned to their seeds."""
 
-    def get_isoacceptors(self, seed_genes_dict, read_counts_dict, **parameters):
+    def get_isoacceptors(
+        self, seed_genes_dict, read_counts_dict, fragment_genes_dict={}, seed_anticodon_dict={},
+        **parameters):
         """
         Get the isoacceptors of genomes in samples relative to the reference.
 
@@ -314,6 +334,13 @@ class TestIsoacceptors(SeedReadCountsTestCase):
         read_counts_dict : dict
             See `write_seeds`.
 
+        fragment_genes_dict : dict
+            For each seed that starts after the anticodon, the names of the genomes that have its
+            genes, by the anticodons of these genes.
+
+        seed_anticodon_dict : dict
+            The anticodon in the sequence of each seed in which it differs from that of the gene.
+
         parameters : dict
             Attributes of `Affinitizer` that differ from those below.
 
@@ -323,14 +350,21 @@ class TestIsoacceptors(SeedReadCountsTestCase):
             The ratio to the reference and the variance of its logarithm by genome name, anticodon,
             and sample name.
         """
-        self.write_seeds(
-            {seed_name: get_trna_sequence(anticodon)
-             for seed_name, (anticodon, _) in seed_genes_dict.items()},
-            read_counts_dict)
+        seed_genes = [
+            (seed_name, 0, anticodon, seed_genome_names)
+            for seed_name, (anticodon, seed_genome_names) in seed_genes_dict.items()]
+        for seed_name, anticodon_genomes_dict in fragment_genes_dict.items():
+            for anticodon, seed_genome_names in anticodon_genomes_dict.items():
+                seed_genes.append((seed_name, 36, anticodon, seed_genome_names))
+        seed_sequence_dict = {}
+        for seed_name, gene_alignment_start, anticodon, _ in seed_genes:
+            trna_sequence = get_trna_sequence(seed_anticodon_dict.get(seed_name, anticodon))
+            seed_sequence_dict[seed_name] = trna_sequence[gene_alignment_start:]
+        self.write_seeds(seed_sequence_dict, read_counts_dict)
 
         rows = []
         genome_names = set()
-        for seed_name, (anticodon, seed_genome_names) in seed_genes_dict.items():
+        for seed_name, gene_alignment_start, anticodon, seed_genome_names in seed_genes:
             for genome_name in seed_genome_names:
                 genome_names.add(genome_name)
                 rows.append({
@@ -343,7 +377,7 @@ class TestIsoacceptors(SeedReadCountsTestCase):
                     'gene_sequence': get_trna_sequence(anticodon),
                     'mismatch': 0,
                     'seed_alignment_start': 0,
-                    'gene_alignment_start': 0})
+                    'gene_alignment_start': gene_alignment_start})
         table_name = tables.trna_gene_hits_table_name
         table_structure = tables.trna_gene_hits_table_structure
         with self.trnaseq_contigs_db_info.load_db() as trnaseq_contigs_db:
@@ -482,6 +516,66 @@ class TestIsoacceptors(SeedReadCountsTestCase):
                 {genome_name for genome_name, anticodon, _ in isoacceptor_dict
                  if anticodon == 'GCC'},
                 genome_names)
+
+
+    def test_seed_of_identical_genes_is_counted_once_in_genome(self):
+        for seed_assignment in (
+            'unambiguous_genome', 'unambiguous_db', 'ambiguous_all', 'ambiguous_choose'):
+            for min_coverage, is_detected in ((15, True), (16, False)):
+                isoacceptor_dict = self.get_isoacceptors(
+                    {'x': ('GTC', ['gA', 'gA'])},
+                    {'x': {'s1': (15, 15), 's2': (15, 15)}},
+                    seed_assignment=seed_assignment,
+                    min_coverage=min_coverage)
+                self.assertEqual(('gA', 'GTC', 's2') in isoacceptor_dict, is_detected)
+
+
+    def test_inosine_is_recognized_in_seed(self):
+        # The gene has A34, and inosine is read as G.
+        for seed_anticodon, anticodon in (('ACG', 'ACG'), ('GCG', 'ICG')):
+            isoacceptor_dict = self.get_isoacceptors(
+                {'x': ('ACG', ['gA'])},
+                {'x': {'s1': (100, 100), 's2': (100, 100)}},
+                seed_anticodon_dict={'x': seed_anticodon})
+            self.assertEqual(list(isoacceptor_dict), [('gA', anticodon, 's2')])
+
+
+    def test_inosine_is_assumed_in_fragment_after_anticodon(self):
+        isoacceptor_dict = self.get_isoacceptors(
+            {}, {'f': {'s1': (100, 100), 's2': (100, 100)}}, {'f': {'ACG': ['gA']}})
+        self.assertEqual(list(isoacceptor_dict), [('gA', 'ICG', 's2')])
+
+
+    def test_fragment_can_be_shared_by_isoacceptors_of_genome(self):
+        # The fragment is only in 's2', where it adds 50 reads to the 100 of an isoacceptor.
+        for seed_assignment, expected_ratio in (
+            ('unambiguous_genome', 0.5), ('unambiguous_db', 0.5),
+            ('ambiguous_all', 0.75), ('ambiguous_choose', 0.75)):
+            isoacceptor_dict = self.get_isoacceptors(
+                {'x': ('GTC', ['gA']), 'y': ('TGC', ['gA'])},
+                {'x': {'s1': (100, 100), 's2': (100, 100)},
+                 'y': {'s1': (100, 100), 's2': (100, 100)},
+                 'f': {'s1': (0, 0), 's2': (50, 50)}},
+                {'f': {'GTC': ['gA'], 'TGC': ['gA']}},
+                seed_assignment=seed_assignment)
+            self.assertEqual(set(isoacceptor_dict), {('gA', 'GTC', 's2'), ('gA', 'TGC', 's2')})
+            for ratio, _ in isoacceptor_dict.values():
+                self.assertAlmostEqual(ratio, expected_ratio)
+
+
+    def test_fragment_shared_by_isoacceptors_is_counted_once_in_genome(self):
+        # Genome A has 100 + 30 reads of seeds that are not in genome B, which has 30.
+        read_counts_dict = {
+            seed_name: {'s1': (read_count, 10), 's2': (read_count, 10)}
+            for seed_name, read_count in (('a', 100), ('b', 30), ('ab', 50), ('f', 30))}
+        for min_coverage_ratio, is_detected in ((4, True), (5, False)):
+            isoacceptor_dict = self.get_isoacceptors(
+                {'a': ('GTC', ['gA']), 'b': ('GTC', ['gB']), 'ab': ('TGC', ['gA', 'gB'])},
+                read_counts_dict,
+                {'f': {'GTC': ['gA'], 'GCC': ['gA']}},
+                seed_assignment='ambiguous_choose',
+                min_coverage_ratio=min_coverage_ratio)
+            self.assertEqual(('gA', 'TGC', 's2') in isoacceptor_dict, is_detected)
 
 
 if __name__ == '__main__':
