@@ -261,6 +261,17 @@ rule anvi_run_scg_taxonomy:
 rule anvi_run_trna_scan:
     """Scan contigs for tRNA genes."""
     input:
+        # HMMs must be done before this rule starts, since hits that both rules store at the same
+        # time can get the same ids
+        hmms_done=(
+            ancient(
+                os.path.join(
+                    dirs_dict["CONTIGS_DIR"], "{group}-steps", "anvi_run_hmms.done"
+                )
+            )
+            if M.get_param_value_from_config(["anvi_run_hmms", "run"])
+            else []
+        ),
         contigs=ancient(M.get_contigs_db_path()),
     output:
         done=touch(
@@ -278,11 +289,13 @@ rule anvi_run_trna_scan:
         #trna_scan_hits_file = M.get_rule_param('anvi_run_trna_scan', '--trna-hits-file'),
         trna_cutoff_score=M.get_rule_param("anvi_run_trna_scan", "--trna-cutoff-score"),
         trna_model=M.get_rule_param("anvi_run_trna_scan", "--trna-model"),
+    # with `--just-do-it`, a second run of this rule replaces the tRNA genes of the first one
     shell:
         w.r("""anvi-scan-trnas -c {input.contigs} \
                                   -T {threads} \
                                   {params.trna_cutoff_score} \
-                                  {params.trna_model} >> {log} 2>&1""")
+                                  {params.trna_model} \
+                                  --just-do-it >> {log} 2>&1""")
 
 
 rule anvi_get_sequences_for_gene_calls:

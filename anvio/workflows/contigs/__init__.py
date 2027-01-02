@@ -71,6 +71,8 @@ class ContigsDBWorkflow(StructureModule, WorkflowSuperClass):
 
         self.sanity_check_contigs_project_name()
 
+        self.make_sure_trnas_are_scanned_once()
+
         self.init_structure()
 
         # check and warn user regarding risky change of parameters with wildcards as default values
@@ -166,6 +168,20 @@ class ContigsDBWorkflow(StructureModule, WorkflowSuperClass):
                         'the same name, unless you incloded "{group}" in the name you provided '
                         'but even then, we did not test that option and we are not sure it would '
                         'work...' % contigs_project_name)
+
+
+    def make_sure_trnas_are_scanned_once(self):
+        """If the rule `anvi_run_trna_scan` is on, turn off the tRNA scan of `anvi_run_hmms`, since
+        its genes would only be replaced."""
+
+        if (self.get_param_value_from_config(["anvi_run_trna_scan", "run"]) == True
+            and self.get_param_value_from_config(["anvi_run_hmms", "run"]) == True
+            and self.get_param_value_from_config(["anvi_run_hmms", "--also-scan-trnas"]) == True):
+            self.set_config_param(["anvi_run_hmms", "--also-scan-trnas"], False)
+            self.run.warning("In your config file, the rules `anvi_run_trna_scan` and "
+                             "`anvi_run_hmms` are both set to look for tRNA genes. Anvi'o will "
+                             "leave this to `anvi_run_trna_scan`, and run `anvi_run_hmms` without "
+                             "`--also-scan-trnas`.")
 
 
     def get_contigs_db_path(self):

@@ -6,6 +6,8 @@ If you have not yet run anvi'o programs %(anvi-setup-ncbi-cogs)s and %(anvi-setu
 
 Some annotation rules are turned off by default. You can turn them on by setting `run` to `true` in your %(workflow-config)s. Other rules may only be effective if you already have set up their databases prior.
 
+In the default %(workflow-config)s, the rule `anvi_run_hmms` also looks for tRNA genes. To choose the cutoff score or the model of this search, turn on the rule `anvi_run_trna_scan`, which runs %(anvi-scan-trnas)s. `anvi_run_hmms` then leaves the tRNA genes to this rule.
+
 To start things going with this workflow, first ask anvi'o to give you a default %(workflow-config)s file for the contigs workflow:
 
 ```bash
