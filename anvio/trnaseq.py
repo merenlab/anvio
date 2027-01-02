@@ -9232,8 +9232,8 @@ class ResultPlotter(object):
                         else:
                             try:
                                 os.mkdir(out_dir)
-                            except FileNotFoundError:
-                                warning(f"{out_dir}", "INVALID DIRECTORY PATH")
+                            except OSError as e:
+                                warning(f"The directory '{out_dir}' cannot be created: {e.strerror}.", "INVALID DIRECTORY PATH")
                                 break
                         continue
 
