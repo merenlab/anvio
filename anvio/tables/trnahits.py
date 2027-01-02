@@ -252,8 +252,10 @@ class TablesForTransferRNAs:
         for entry_id in search_results_dict:
             entry = search_results_dict[entry_id]
 
-            function_text = 'tRNA gene for amino acid %s (anticodon:%s; score:%.1f; intron_start:%d; intron_end:%d)' \
-                                            % (entry['decoded_amino_acid_type'], entry['anticodon'], entry['score'], entry['intron_start'], entry['intron_end'])
+            intron_starts = ','.join([str(start) for start in entry['intron_starts']])
+            intron_ends = ','.join([str(end) for end in entry['intron_ends']])
+            function_text = 'tRNA gene for amino acid %s (anticodon:%s; score:%.1f; intron_start:%s; intron_end:%s)' \
+                                            % (entry['decoded_amino_acid_type'], entry['anticodon'], entry['score'], intron_starts, intron_ends)
 
             functions_dict[entry_id] = {'gene_callers_id': entry['gene_callers_id'],
                                         'source': self.source_name,

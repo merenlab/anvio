@@ -17,6 +17,17 @@ anvi-scan-trnas -c %(contigs-db)s \
                 --trna-cutoff-score 10
 {{ codestop }}
 
+### Choosing the tRNA model
+
+tRNAScan-SE searches for tRNA genes with a model of tRNA sequence and structure. By default, this program uses the general model, which includes cytosolic tRNAs from all three domains of life. If all of your contigs come from one domain, you can use `--trna-model` to choose the bacterial (`B`), archaeal (`A`), or eukaryotic (`E`) model instead of the general one (`G`). For example, you could scan a bacterial genome as follows:
+
+{{ codestart }}
+anvi-scan-trnas -c %(contigs-db)s \
+                --trna-model B
+{{ codestop }}
+
+The model also affects how tRNA genes with the anticodon `CAT` are named. The general model calls all of them `Met`. The other models can tell initiator tRNAs from elongator tRNAs: the bacterial model calls initiators `fMet`, and the archaeal and eukaryotic models call them `iMet`. The bacterial and archaeal models can also recognize `Ile2`, a tRNA with this anticodon that decodes isoleucine rather than methionine. %(anvi-compute-trnaseq-functional-affinity)s relies on these names to leave out initiator tRNAs and to tell `Ile2` from `Met`, so scan genomes for this program with the model of their domain.
+
 ### Other options
 
 - It is easy to modify where the outputs will go:
