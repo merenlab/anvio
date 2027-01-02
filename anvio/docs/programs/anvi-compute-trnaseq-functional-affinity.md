@@ -57,13 +57,17 @@ When a tRNA-seq seed matches genes in more than one of the analyzed genomes, `--
   - `ambiguous_all` counts a shared seed toward every genome it matches. The affinities of those genomes are then not independent, because they share the same reads.
   - `ambiguous_choose` tries to assign each shared seed to one genome — the genome whose *unambiguous* seeds have the most assigned reads, provided they beat the runner-up genome's unambiguous seeds by at least a factor of `--min-coverage-ratio` (default 5) in every sample that has reads of unambiguous seeds. Seeds that fail this test are dropped.
 
-This choice only matters when seed-to-genome assignment was not already resolved in running %(anvi-integrate-trnaseq)s.
+For seeds that match several genomes, this choice only matters if %(anvi-integrate-trnaseq)s was run without `--unambiguous-genome-assignment`.
+
+`--seed-assignment` also applies to a seed that matches genes with different anticodons in one genome. This can happen if the seed starts after the anticodon, because the rest of the genes can be identical. The two unambiguous modes drop such a seed, and the two ambiguous modes count it toward each of the isoacceptors.
 
 ## Translational affinity metric
 
 ### Wobble weights
 
 Like the tRNA Adaptation Index ([dos Reis et al., 2004](https://doi.org/10.1093/nar/gkh834)), affinity weights each codon-anticodon pairing by a *decoding weight* rather than by counting every pairing equally. A decoding weight estimates the selective constraint on the efficiency of codon-anticodon coupling — how efficiently a tRNA anticodon reads a codon it pairs with. Watson-Crick base pairs (A-U, C-G) couple with 100%% efficiency. Wobble pairs are less efficient; for example, G-U has an estimated efficiency of ~37%% ([Sabi and Tuller, 2014](https://doi.org/10.1093/dnares/dsu017)).
+
+Inosine (I34), the modification of adenosine at wobble position 34 (A34), pairs with more codons and appears as G in tRNA-seq reads. A tRNA whose gene has A34 is taken to have I34 if its seed has G at this position. If %(anvi-integrate-trnaseq)s chose a fragment that starts after this position as the seed of the gene, nucleotide 34 is unknown. I34 is then assumed, because the modification is usually nearly complete.
 
 Decoding weights can be changed from the defaults to test the sensitivity of affinity measurements to this parameterization: run the program with `--get-default-decoding-weights` to write out the default table, edit the weights, and supply the new table back to the program with `--decoding-weights-txt`. There is uncertainty in wobble weights as they were not measured directly but inferred by optimizing the correlation between tAI and codon usage bias (CUB), assuming that highly expressed genes like ribosomal proteins with high CUB are best adapted to the genomic tRNA repertoire ([Sabi and Tuller, 2014](https://doi.org/10.1093/dnares/dsu017)).
 

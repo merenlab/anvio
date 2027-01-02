@@ -8369,6 +8369,88 @@ class DatabaseMerger(object):
             from_matrix_form=True)
 
 
+def correct_fragment_features(feature_table_dict, seed_sequence_dict):
+    """
+    Correct where features are in tRNA seeds that are fragments.
+
+    Seeds are profiled from the 3' end. The variable loop has 4 to 23 nucleotides and the D loop 7
+    to 11, and their lengths in a seed are only certain if its profile is complete, i.e., includes
+    the 5' strand of the acceptor stem. In other seeds, which are called fragments here, features
+    can be misplaced, e.g., the anticodon arm in a long variable loop. A fragment therefore takes
+    its features from the most similar complete seed. All seeds end at the discriminator, so their
+    sequences are compared from this end.
+
+    Parameters
+    ==========
+    feature_table_dict : dict
+        Rows of the table of tRNA features in a tRNA-seq contigs database, keyed by seed ID. The
+        rows of fragments are changed. A negative position means that the fragment starts after it.
+        If all complete seeds have more than 3 mismatches, a fragment with the D loop keeps its own
+        features. Without the D loop, the features from the 5' end through the variable loop are
+        unknown and set to None.
+
+    seed_sequence_dict : dict
+        Sequence of each seed in the table, keyed by seed ID.
+    """
+    max_mismatches = 3
+
+    complete_seed_ids = []
+    fragment_ids = []
+    for seed_id, feature_dict in feature_table_dict.items():
+        if feature_dict['fiveprime_acceptor_stem_sequence_start'] is None:
+            fragment_ids.append(seed_id)
+        else:
+            complete_seed_ids.append(seed_id)
+
+    if not fragment_ids:
+        return
+
+    max_length = max(map(len, seed_sequence_dict.values()))
+    complete_seeds_string = ''.join(
+        seed_sequence_dict[seed_id].rjust(max_length) for seed_id in complete_seed_ids)
+    complete_seeds_array = np.frombuffer(
+        complete_seeds_string.encode(), dtype=np.uint8).reshape(-1, max_length)
+
+    uncertain_columns = []
+    for feature in TRNA_FEATURE_NAMES[: TRNA_FEATURE_NAMES.index('t_arm')]:
+        uncertain_columns += [f'{feature}_start', f'{feature}_stop']
+
+    for fragment_id in fragment_ids:
+        feature_dict = feature_table_dict[fragment_id]
+        fragment_sequence = seed_sequence_dict[fragment_id]
+        fragment_length = len(fragment_sequence)
+        fragment_array = np.frombuffer(fragment_sequence.encode(), dtype=np.uint8)
+        mismatch_counts = np.count_nonzero(
+            complete_seeds_array[:, -fragment_length: ] != fragment_array, axis=1)
+        similar_seed_indices = np.flatnonzero(mismatch_counts <= max_mismatches)
+
+        if similar_seed_indices.size:
+            # Seeds are in descending order of coverage. If multiple seeds are the most similar,
+            # this is the most abundant.
+            best_seed_index = min(similar_seed_indices, key=lambda index: mismatch_counts[index])
+            best_seed_id = complete_seed_ids[best_seed_index]
+            length_difference = len(seed_sequence_dict[best_seed_id]) - fragment_length
+            for column, position in feature_table_dict[best_seed_id].items():
+                # Leave out the stems, which have two positions in a string. Their strands are also
+                # features.
+                is_position = isinstance(position, int)
+                feature_dict[column] = position - length_difference if is_position else None
+        elif feature_dict['d_loop_start'] is None:
+            feature_dict.update(dict.fromkeys(uncertain_columns))
+        else:
+            # The profile can lack features at the 5' end, although the fragment has nucleotides
+            # there. The features before the D loop have fixed lengths.
+            stop = feature_dict['d_loop_start'] - 1
+            for feature, length in (
+                ('fiveprime_d_stem_sequence', 4),
+                ('position_9', 1),
+                ('position_8', 1),
+                ('fiveprime_acceptor_stem_sequence', 7)):
+                feature_dict[f'{feature}_start'] = stop - length + 1
+                feature_dict[f'{feature}_stop'] = stop
+                stop -= length
+
+
 def trnaseq_db_loader(input_queue, output_queue_Nu_summaries, output_queue_M_summaries, db_merger):
     """This client for `DatabaseMerger.load_trnaseq_database_sequence_summaries` is located outside the
     `DatabaseMerger` class to allow multiprocessing."""
@@ -8563,6 +8645,12 @@ class ResultTabulator(object):
     def generate_seed_output(self):
         contig_name_iter = iter(self.contig_names)
         feature_table_dict = self.contigs_db.db.get_table_as_dict(tables.trna_seed_feature_table_name)
+        contig_sequence_dict = self.contigs_db.db.get_table_as_dict(
+            tables.contig_sequences_table_name)
+        seed_sequence_dict = {
+            gene_callers_id: contig_sequence_dict[contig_name]['sequence']
+            for gene_callers_id, contig_name in zip(feature_table_dict, self.contig_names)}
+        correct_fragment_features(feature_table_dict, seed_sequence_dict)
         self.taxonomy_table_dict = taxonomy_table_dict = {}
         for taxonomy_item in self.contigs_db.db.get_table_as_dataframe(tables.trna_taxonomy_table_name,
                                                                        error_if_no_data=False,
@@ -8963,7 +9051,7 @@ class ResultTabulator(object):
                     ordinal_name, ordinal_pos = feature_coord_dict[seed_pos]
                 except KeyError:
                     # The modification position may be 5' of the 5'-most feature defined in the
-                    # seed.
+                    # seed, or features may be unknown because the seed is a fragment.
                     ordinal_name = 'NA'
                     ordinal_pos = 'NA'
                 str_seed_pos = str(seed_pos)
@@ -9482,7 +9570,12 @@ class ResultPlotter(object):
             # Display seed coverages from bottom to top in descending order of mean specific coverage.
             sample_spec_df = sample_spec_df.sort_values('mean_coverage', ascending=False)
 
-            spec_cov_array = sample_spec_df[cov_index].values
+            # Seeds that are fragments lack the first positions of the tRNA, or their positions are
+            # unknown. Set these blanks in the table to zero if other seeds have the positions, or
+            # else the sums would be missing.
+            spec_cov_df = sample_spec_df[cov_index]
+            is_missing_df = spec_cov_df.ffill(axis=1).isna() & spec_cov_df.notna().any()
+            spec_cov_array = spec_cov_df.mask(is_missing_df, 0).values
             cov_y_values = np.zeros(self.cov_length)
             for spec_covs, mean_spec_cov in zip(spec_cov_array, sample_spec_df['mean_coverage']):
                 cov_y_values += spec_covs
@@ -9503,7 +9596,16 @@ class ResultPlotter(object):
                 cov_ax.yaxis.set_major_locator(MaxNLocator(nbins=3, steps=[5], integer=True, prune='both', min_n_ticks=2))
 
             sum_rel_discriminator_spec_cov = sample_spec_df['relative_discriminator_coverage'].sum(axis=0)
-            cov_ax.annotate(f"{sample_name}\n\nRel abunds\nmean: {sum_rel_mean_spec_cov:.1e}\n3': {sum_rel_discriminator_spec_cov:.1e}",
+
+            # Fragments with unknown positions before the T arm are only part of the total coverage
+            # from there on. Show their share of the coverage, as the total is lower without them.
+            t_arm_index = cov_index.get_level_values(0).get_loc('fiveprime_t_stem_sequence_1')
+            t_arm_covs = spec_cov_df.iloc[:, t_arm_index]
+            unknown_covs = t_arm_covs[spec_cov_df.iloc[:, : t_arm_index].isna().all(axis=1)]
+            unknown_fraction = unknown_covs.sum() / max(t_arm_covs.sum(), 1)
+            unknown_text = f"1-48 unknown: {unknown_fraction:.0%}" if unknown_fraction >= 0.01 else ""
+
+            cov_ax.annotate(f"{sample_name}\n{unknown_text}\nRel abunds\nmean: {sum_rel_mean_spec_cov:.1e}\n3': {sum_rel_discriminator_spec_cov:.1e}",
                             xy=(1.04, 0.98),
                             xycoords=('axes fraction', 'axes fraction'),
                             va='top',
@@ -9519,10 +9621,13 @@ class ResultPlotter(object):
 
             for ordinal_pos, pos_df in sample_mod_df.groupby('ordinal_position'):
                 try:
-                    total_pos_cov = spec_cov_array[:, ordinal_pos - 1].sum()
+                    total_pos_cov = np.nansum(spec_cov_array[:, ordinal_pos - 1])
                 except IndexError:
                     # The ordinal position is NaN when the modification position is 5' of the
                     # 5'-most feature defined in the seed.
+                    continue
+                if not total_pos_cov:
+                    # No seed has coverage here.
                     continue
                 mod_nt_covs = pos_df[UNAMBIG_NTS_LIST].sum(axis=0)
                 nt_order = np.argsort(mod_nt_covs)[::-1]
@@ -9530,7 +9635,7 @@ class ResultPlotter(object):
                 prev_mod_nt_freq = 0
                 for mod_nt_cov, nt_color in zip(mod_nt_covs[nt_order], nt_colors):
                     mod_nt_freq = mod_nt_cov / total_pos_cov
-                    mod_ax.bar([ordinal_pos - 1], prev_mod_nt_freq + mod_nt_freq, width=0.5, bottom=prev_mod_nt_freq, color=nt_color)
+                    mod_ax.bar([ordinal_pos - 1], mod_nt_freq, width=0.5, bottom=prev_mod_nt_freq, color=nt_color)
                     prev_mod_nt_freq += mod_nt_freq
 
             mod_ax.set_ylim(0, 1)

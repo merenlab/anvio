@@ -68,6 +68,63 @@ run_quiet = terminal.Run(verbose=False)
 
 pp = terminal.pretty_print
 
+
+def get_seed_wobble_position(gene_sequence, anticodon, gene_alignment_start, seed_alignment_start):
+    """
+    Find wobble position 34, the first nucleotide of the anticodon, in a tRNA-seq seed.
+
+    The anticodon of the gene is known from the gene call. The anticodon of the seed is not
+    necessarily known. A seed can be a fragment that starts after position 34, yet its feature
+    profile can still have an anticodon, which is false. This mistake is most common in tRNAs with
+    long variable loops: tRNA-Leu, -Ser, and bacterial -Tyr.
+
+    Position 34 is therefore located in the gene, and the alignment of the seed to the gene gives
+    the matching position in the seed, if the seed contains it.
+
+    Parameters
+    ==========
+    gene_sequence : str
+        Sequence of the tRNA gene.
+
+    anticodon : str
+        Anticodon of the tRNA gene.
+
+    gene_alignment_start : int
+        Position in the gene at which the alignment starts.
+
+    seed_alignment_start : int
+        Position in the seed at which the alignment starts.
+
+    Returns
+    =======
+    seed_wobble_position : int
+        Position 34 in the seed, or None if the seed starts after it or the anticodon is not found
+        in the gene.
+    """
+    # The nucleotides of the anticodon can also occur elsewhere in the gene. Choose the place with
+    # the most base pairs in the anticodon stem, and then the one closest to the canonical position
+    # (index 33). The strands of the stem, each of 5 nucleotides, are 2 nucleotides away from the
+    # anticodon. Ignore places after index 45, where the anticodon almost never is. One of them
+    # could be chosen by mistake in a gene with an intron, which separates the strands.
+    ranked_positions = []
+    for position in range(7, min(46, len(gene_sequence) - 9)):
+        if gene_sequence[position: position + 3] != anticodon:
+            continue
+        fiveprime_strand = gene_sequence[position - 7: position - 2]
+        threeprime_strand = gene_sequence[position + 5: position + 10]
+        pair_count = sum(
+            threeprime_nt in constants.WC_PLUS_WOBBLE_BASE_PAIRS.get(fiveprime_nt, ())
+            for fiveprime_nt, threeprime_nt in zip(fiveprime_strand, threeprime_strand[:: -1]))
+        ranked_positions.append((pair_count, -abs(position - 33), position))
+    if not ranked_positions:
+        return None
+    gene_wobble_position = max(ranked_positions)[-1]
+
+    if gene_wobble_position < gene_alignment_start:
+        return None
+    return gene_wobble_position - gene_alignment_start + seed_alignment_start
+
+
 class SeedPermuter(object):
     """Finds the nucleotides that permutations of tRNA-seq seeds can substitute at predicted
     modification positions."""
@@ -597,9 +654,11 @@ class Integrator(object):
 
     def get_placement_dict(self, gene_df):
         """
-        Get the places where a seed can end in tRNA genes: at the 3' end of each gene, and just
-        short of the 3'-CCA acceptor of each gene ending in CCA, as the seed should never contain
-        the 3'-CCA acceptor.
+        Get the places where a seed can end in tRNA genes: at the 3' end of each gene, and 1-4
+        nucleotides before it. Some genes contain the 3'-CCA acceptor, which the seed should never
+        contain, and some initiator tRNA genes are called with one more nucleotide after it.
+        `anvi-scan-trnas` also calls some genes 1-3 nucleotides too long, mostly because the
+        sequence after the tRNA resembles CCA, e.g., CA.
 
         Parameters
         ==========
@@ -617,10 +676,9 @@ class Integrator(object):
         """
         gene_seqs = gene_df['gene_sequence'].tolist()
         gene_lengths = gene_df['gene_sequence'].str.len().to_numpy()
-        ends_with_cca = gene_df['gene_sequence'].str[-3: ].to_numpy() == 'CCA'
 
-        gene_indices = np.concatenate([np.arange(len(gene_df)), np.flatnonzero(ends_with_cca)])
-        stops = np.concatenate([gene_lengths, gene_lengths[ends_with_cca] - 3])
+        gene_indices = np.tile(np.arange(len(gene_df)), 5)
+        stops = np.concatenate([gene_lengths - extra_nt_count for extra_nt_count in range(5)])
         column_count = gene_lengths.max() + 1
         nt_codes = np.zeros((len(gene_indices), column_count), dtype=np.uint8)
         for row_index, (gene_index, stop) in enumerate(zip(gene_indices, stops)):
@@ -640,10 +698,10 @@ class Integrator(object):
         one permutation of each seed with the fewest mismatches.
 
         A seed or permuted seed is placed on a gene without gaps. It must end at the 3' end of the
-        gene or just short of a 3'-CCA acceptor in the gene, and it must start in the gene, except
-        that the post-transcriptional G at the 5' end of a tRNA-His seed precedes the gene. With
-        `full_gene`, it must also start at the 5' end of the gene. Mismatches are counted over the
-        placement, and a hit can have up to `max_mismatches`.
+        gene or up to 4 nucleotides before it, and it must start in the gene, except that the
+        post-transcriptional G at the 5' end of a tRNA-His seed precedes the gene. With `full_gene`,
+        it must also start at the 5' end of the gene. Mismatches are counted over the placement, and
+        a hit can have up to `max_mismatches`.
 
         Parameters
         ==========
@@ -692,8 +750,8 @@ class Integrator(object):
             else:
                 full_gene_text = ""
             raise ConfigError(
-                "No tRNA-seq seed aligned to a tRNA gene over the length of the seed and through "
-                "the 3' end of the gene (or up to a 3'-CCA in the gene) with at most "
+                "No tRNA-seq seed aligned to a tRNA gene over the length of the seed, ending at "
+                "the 3' end of the gene or up to 4 nucleotides before it, with at most "
                 f"{self.max_mismatches} mismatches{full_gene_text}. The tRNA-seq contigs database "
                 "was not changed.")
         hits_df = pd.concat(seed_hit_dfs, ignore_index=True)
@@ -829,8 +887,9 @@ class Integrator(object):
         hit_permutation_indices, hit_best_indices = np.nonzero(
             permutation_mismatch_counts == min_mismatch_count)
 
-        # Keep one placement of a permutation per gene, preferring the one just short of a 3'-CCA to
-        # the one at the end of the gene, and order the hits by permutation and then by gene.
+        # Keep one placement of a permutation per gene. In a tie, prefer the placement farthest from
+        # the 3' end of the gene, as the gene can end with a CCA that the seed lacks. Order the hits
+        # by permutation and then by gene.
         hit_gene_indices = gene_indices[is_best][hit_best_indices]
         hit_stops = stops[is_best][hit_best_indices]
         hit_order = np.lexsort((hit_stops, hit_gene_indices, hit_permutation_indices))
@@ -1064,7 +1123,8 @@ class Integrator(object):
         # modified position, e.g., m1I37 in eukaryotic tRNA-Ala-AGC. Therefore, if the seed selected
         # for a gene with A34 does not have G34 (seeds with C or U34 being transcripts of other
         # isoacceptors), the lowest mismatch seed with G34 is selected instead if it is at least 10x
-        # more abundant.
+        # more abundant. If the selected seed is a fragment that starts after position 34, only a
+        # seed that contains it can take its place, as other seeds may be from a different tRNA.
         coverage_df = pd.read_csv(self.seeds_specific_txt_path, sep='\t', header=0, skiprows=[1, 2])
         coverage_df = coverage_df[['contig_name', 'sample_name', 'relative_assigned_read_count']]
         coverage_df = coverage_df.rename({'contig_name': 'seed_contig_name'}, axis=1)
@@ -1081,88 +1141,37 @@ class Integrator(object):
                 "contigs database was not changed.")
         coverage_df = hits_df.merge(coverage_df, on='seed_contig_name')
 
-        # Isolate the nucleotide at wobble position 34 in seeds that hit tRNAs with A34.
-        trnaseq_contigs_db = self.trnaseq_contigs_db_info.load_db()
-        # Convert seed contigs names to gene callers IDs.
-        seed_contig_names_string = ','.join(
-            ["'%s'" % seed_contig_name for seed_contig_name in
-             hits_df[hits_df['anticodon'].str[0] == 'A']['seed_contig_name'].unique()])
-        contigs_where_clause = f'''contig IN ({seed_contig_names_string})'''
-        seed_id_df = trnaseq_contigs_db.get_table_as_dataframe(
-            'genes_in_contigs',
-            columns_of_interest=['gene_callers_id', 'contig'],
-            where_clause=contigs_where_clause,
-            error_if_no_data=False)
-        seed_id_df = seed_id_df.rename(
-            {'gene_callers_id': 'seed_gene_callers_id', 'contig': 'seed_contig_name'}, axis=1)
-        # Find the index of position 34 in each of the seed sequences.
-        seed_ids_string = ','.join([str(int(seed_gene_callers_id)) for seed_gene_callers_id in
-                                    seed_id_df['seed_gene_callers_id'].unique()])
-        ids_where_clause = f'''gene_callers_id IN ({seed_ids_string})'''
-        seed_wobble_df = trnaseq_contigs_db.get_table_as_dataframe(
-            'trna_feature',
-            columns_of_interest=['gene_callers_id', 'anticodon_loop_start'],
-            where_clause=ids_where_clause,
-            error_if_no_data=False)
-        seed_wobble_df = seed_wobble_df.rename(
-            {'gene_callers_id': 'seed_gene_callers_id',
-             'anticodon_loop_start': 'seed_anticodon_loop_start'}, axis=1)
-        seed_wobble_df['seed_anticodon_start'] = seed_wobble_df['seed_anticodon_loop_start'] + 2
-        seed_wobble_df = seed_wobble_df.drop('seed_anticodon_loop_start', axis=1)
-        seed_wobble_df = seed_id_df.merge(seed_wobble_df, on='seed_gene_callers_id')
-        # Get the seed consensus sequence strings.
-        seed_consensus_sequence_df = trnaseq_contigs_db.get_table_as_dataframe(
-            'contig_sequences', where_clause=contigs_where_clause, error_if_no_data=False)
-        trnaseq_contigs_db.disconnect()
-        seed_consensus_sequence_df = seed_consensus_sequence_df.rename(
-            {'contig': 'seed_contig_name', 'sequence': 'seed_sequence'}, axis=1)
-        seed_wobble_df = seed_wobble_df.merge(seed_consensus_sequence_df, on='seed_contig_name')
-        # Find the nucleotides read at wobble position 34 in the seeds.
-        anticodon_wobble_nucleotides = []
-        for anticodon_start, seed_consensus_sequence in zip(
-            seed_wobble_df['seed_anticodon_start'], seed_wobble_df['seed_sequence']):
-            anticodon_wobble_nucleotides.append(seed_consensus_sequence[anticodon_start])
-        seed_wobble_df['seed_anticodon_wobble_nucleotide'] = anticodon_wobble_nucleotides
-
-        # Count G at position 34 of the aligned seed sequence as I34 matching A34 in the gene. The
-        # nucleotide is that of the seed consensus sequence unless the position was permuted.
-        coverage_df = coverage_df.merge(
-            seed_wobble_df[
-                ['seed_contig_name', 'seed_anticodon_start', 'seed_anticodon_wobble_nucleotide']],
-            how='left', on='seed_contig_name')
+        # Find the nucleotide at wobble position 34 of the consensus sequence in seeds that hit
+        # genes with A34, leaving it blank in seeds that start after this position. Count G at
+        # position 34 of the aligned seed sequence, which may be permuted, as I34 matching A34 in
+        # the gene.
+        with self.trnaseq_contigs_db_info.load_db() as trnaseq_contigs_db:
+            seed_sequence_dict = dict(trnaseq_contigs_db.get_table_as_list_of_tuples(
+                tables.contig_sequences_table_name))
+        seed_wobble_nucleotides = []
         effective_mismatches = []
-        for (mismatch,
-             anticodon,
-             seed_permutation,
-             seed_anticodon_start,
-             seed_anticodon_wobble_nucleotide,
-             seed_alignment_start,
-             gene_alignment_start,
-             gene_sequence) in zip(coverage_df['mismatch'],
-                                   coverage_df['anticodon'],
-                                   coverage_df['seed_permutation'],
-                                   coverage_df['seed_anticodon_start'],
-                                   coverage_df['seed_anticodon_wobble_nucleotide'],
-                                   coverage_df['seed_alignment_start'],
-                                   coverage_df['gene_alignment_start'],
-                                   coverage_df['gene_sequence']):
-            if anticodon[0] != 'A' or pd.isna(seed_anticodon_start):
-                effective_mismatches.append(mismatch)
-                continue
-            seed_anticodon_start = int(seed_anticodon_start)
-            query_wobble_nucleotide = seed_anticodon_wobble_nucleotide
-            permutations = seed_permutation.split('_') if seed_permutation else []
-            for permutation in permutations:
-                if int(permutation[: -1]) == seed_anticodon_start:
-                    query_wobble_nucleotide = permutation[-1]
-            gene_wobble_position = (
-                seed_anticodon_start - seed_alignment_start + gene_alignment_start)
-            if (query_wobble_nucleotide == 'G' and
-                0 <= gene_wobble_position < len(gene_sequence) and
-                gene_sequence[gene_wobble_position] == 'A'):
-                effective_mismatches.append(mismatch - 1)
-            else:
-                effective_mismatches.append(mismatch)
+        for row in coverage_df.itertuples(index=False):
+            seed_wobble_nucleotide = ''
+            effective_mismatch = row.mismatch
+            seed_wobble_position = None
+            if row.anticodon[0] == 'A':
+                seed_wobble_position = get_seed_wobble_position(
+                    row.gene_sequence,
+                    row.anticodon,
+                    row.gene_alignment_start,
+                    row.seed_alignment_start)
+            if seed_wobble_position is not None:
+                seed_sequence = seed_sequence_dict[row.seed_contig_name]
+                seed_wobble_nucleotide = seed_sequence[seed_wobble_position]
+                aligned_wobble_nucleotide = seed_wobble_nucleotide
+                for substitution in row.seed_permutation.split('_'):
+                    if substitution[: -1] == str(seed_wobble_position):
+                        aligned_wobble_nucleotide = substitution[-1]
+                if aligned_wobble_nucleotide == 'G':
+                    effective_mismatch -= 1
+            seed_wobble_nucleotides.append(seed_wobble_nucleotide)
+            effective_mismatches.append(effective_mismatch)
+        coverage_df['seed_anticodon_wobble_nucleotide'] = seed_wobble_nucleotides
         coverage_df['effective_mismatch'] = effective_mismatches
 
         def get_lowest_mismatch_seed(gene_df):
@@ -1180,6 +1189,12 @@ class Integrator(object):
                 seed_df['seed_anticodon_wobble_nucleotide'].iloc[0] != 'G'):
                 # Case II: Address possibility that the seed with I34 has more mismatches.
                 g34_df = gene_df[gene_df['seed_anticodon_wobble_nucleotide'] == 'G']
+                if not seed_df['seed_anticodon_wobble_nucleotide'].iloc[0]:
+                    fragment_sequence = seed_sequence_dict[seed_contig_name]
+                    contains_fragment = [
+                        seed_sequence_dict[g34_seed_contig_name].endswith(fragment_sequence)
+                        for g34_seed_contig_name in g34_df['seed_contig_name']]
+                    g34_df = g34_df.loc[contains_fragment]
                 if len(g34_df):
                     g34_seed_contig_name = get_lowest_mismatch_seed(g34_df)
                     g34_seed_df = g34_df[g34_df['seed_contig_name'] == g34_seed_contig_name]
@@ -2659,19 +2674,57 @@ class Affinitizer:
                 'collection_name',
                 'bin_id',
                 'decoded_amino_acid',
-                'anticodon'])
+                'anticodon',
+                'gene_sequence',
+                'seed_alignment_start',
+                'gene_alignment_start'])
+        seed_sequence_dict = dict(trnaseq_contigs_db.get_table_as_list_of_tuples(
+            tables.contig_sequences_table_name))
+        trnaseq_contigs_db.disconnect()
 
-        # Dereplicate duplicate rows representing hits between the same tRNA-seq seed and
-        # different tRNA genes with identical sequences. (These rows would be distinguished by
-        # the column `gene_gene_callers_id` if that were loaded.)
-        trna_gene_hits_df = trna_gene_hits_df.drop_duplicates()
+        # Evaluate the anticodon wobble nucleotide in each seed.
+        effective_wobble_nucleotides = []
+        for row in trna_gene_hits_df.itertuples(index=False):
+            if row.decoded_amino_acid == 'Ile2':
+                # tRNA-Ile2 has a wobble nucleotide of lysidine in bacteria or agmatidine in
+                # archaea, which are given the same decoding weight and both symbolized by 'L'.
+                effective_wobble_nucleotides.append('L')
+                continue
+            elif row.anticodon[0] == 'A':
+                # Check for modification of A34 to I, which is detected as G in tRNA-seq reads.
+                # tRNA-Arg-ACG and tRNA-Leu-AAG are the only bacterial tRNAs known to contain I34.
+                # No archaeal tRNAs are known to contain I34. I34 has been found in 8 eukaryotic
+                # tRNAs. As far as I know, the I modification is pervasive at position 34 in the
+                # tRNAs that have it, so presence of G34 in the seed consensus sequence is assumed
+                # to be 100% modification. For the same reason, I34 is assumed in a seed that starts
+                # after position 34.
+                seed_wobble_position = get_seed_wobble_position(
+                    row.gene_sequence,
+                    row.anticodon,
+                    row.gene_alignment_start,
+                    row.seed_alignment_start)
+                if (seed_wobble_position is None or
+                    seed_sequence_dict[row.seed_contig_name][seed_wobble_position] == 'G'):
+                    effective_wobble_nucleotides.append('I')
+                    continue
+            effective_wobble_nucleotides.append(row.anticodon[0])
+        trna_gene_hits_df['effective_wobble_nucleotide'] = effective_wobble_nucleotides
+        trna_gene_hits_df = trna_gene_hits_df.drop(
+            ['gene_sequence', 'seed_alignment_start', 'gene_alignment_start'], axis=1)
 
         for column_name in ('profile_db_sample_id', 'collection_name', 'bin_id'):
             trna_gene_hits_df[column_name] = trna_gene_hits_df[column_name].fillna('')
 
+        # A genome can have multiple genes for the same isoacceptor. Hits of a seed to these genes
+        # are identical rows, since the gene IDs are not loaded. Keep one row, so that the reads of
+        # the seed are counted once for the isoacceptor.
+        trna_gene_hits_df = trna_gene_hits_df.drop_duplicates()
+
         if self.seed_assignment == 'unambiguous_db':
             # Disregard seeds with ambiguous matches in the database, not just seeds with
-            # ambiguous matches among the possible subset of genomes input to this program.
+            # ambiguous matches among the possible subset of genomes input to this program. A seed
+            # with multiple rows was linked to multiple genomes, or to multiple isoacceptors of a
+            # genome, whose genes can be identical after the anticodon.
             trna_gene_hits_df = trna_gene_hits_df.groupby('seed_gene_callers_id').filter(
                 lambda seed_df: len(seed_df) == 1)
 
@@ -2715,86 +2768,6 @@ class Affinitizer:
             # Disregard seeds with ambiguous matches among genomes input to this program.
             trna_gene_hits_df = trna_gene_hits_df.groupby('seed_gene_callers_id').filter(
                 lambda seed_df: len(seed_df) == 1)
-
-        ##################################################
-        # Find the nucleotide at anticodon wobble position 34 in each seed consensus sequence.
-        seed_ids_string = ','.join([str(int(gene_callers_id)) for gene_callers_id in
-                                    trna_gene_hits_df['seed_gene_callers_id'].unique()])
-        ids_where_clause = f'''gene_callers_id IN ({seed_ids_string})'''
-        wobble_position_df = trnaseq_contigs_db.get_table_as_dataframe(
-            'trna_feature',
-            columns_of_interest=['gene_callers_id', 'anticodon_loop_start'],
-            where_clause=ids_where_clause)
-        wobble_position_df = wobble_position_df.rename(
-            {'gene_callers_id': 'seed_gene_callers_id'}, axis=1)
-        wobble_position_df['anticodon_start'] = wobble_position_df['anticodon_loop_start'] + 2
-        wobble_position_df = wobble_position_df.drop('anticodon_loop_start', axis=1)
-        trna_gene_hits_df = trna_gene_hits_df.merge(
-            wobble_position_df, on='seed_gene_callers_id')
-
-        seed_contig_names_string = ','.join(["'%s'" % seed_contig_name for seed_contig_name in
-                                                trna_gene_hits_df['seed_contig_name'].unique()])
-        contigs_where_clause = f'''contig IN ({seed_contig_names_string})'''
-        seed_consensus_sequence_df = trnaseq_contigs_db.get_table_as_dataframe(
-            'contig_sequences', where_clause=contigs_where_clause)
-        seed_consensus_sequence_df = seed_consensus_sequence_df.rename(
-            {'contig': 'seed_contig_name', 'sequence': 'seed_sequence'}, axis=1)
-        trna_gene_hits_df = trna_gene_hits_df.merge(
-            seed_consensus_sequence_df, on='seed_contig_name')
-
-        anticodon_wobble_nucleotides = []
-        for anticodon_start, seed_consensus_sequence in zip(
-            trna_gene_hits_df['anticodon_start'], trna_gene_hits_df['seed_sequence']):
-            anticodon_wobble_nucleotides.append(seed_consensus_sequence[anticodon_start])
-        trna_gene_hits_df['seed_anticodon_wobble_nucleotide'] = anticodon_wobble_nucleotides
-
-        trna_gene_hits_df = trna_gene_hits_df.drop(['anticodon_start', 'seed_sequence'], axis=1)
-
-        # Evaluate the anticodon wobble nucleotide in the seed.
-        effective_wobble_nucleotides = []
-        for decoded_aa_type, anticodon, seed_wobble_nucleotide in zip(
-            trna_gene_hits_df['decoded_amino_acid'],
-            trna_gene_hits_df['anticodon'],
-            trna_gene_hits_df['seed_anticodon_wobble_nucleotide']):
-            if decoded_aa_type == 'Ile2':
-                # tRNA-Ile2 has a wobble nucleotide of lysidine in bacteria or agmatidine in
-                # archaea, which are given the same decoding weight and both symbolized by 'L'.
-                effective_wobble_nucleotides.append('L')
-                continue
-            elif anticodon[0] == 'A':
-                # Check for modification of A34 to I, which is detected as G in tRNA-seq reads.
-                # tRNA-Arg-ACG and tRNA-Leu-AAG are the only bacterial tRNAs known to contain I34.
-                # No archaeal tRNAs are known to contain I34. I34 has been found in 8 eukaryotic
-                # tRNAs. As far as I know, the I modification is pervasive at position 34 in the
-                # tRNAs that have it, so presence of G34 in the seed consensus sequence is assumed
-                # to be 100% modification.
-                if seed_wobble_nucleotide == 'G':
-                    effective_wobble_nucleotides.append('I')
-                    continue
-            effective_wobble_nucleotides.append(anticodon[0])
-
-        trna_gene_hits_df['effective_wobble_nucleotide'] = effective_wobble_nucleotides
-        trna_gene_hits_df = trna_gene_hits_df.drop('seed_anticodon_wobble_nucleotide', axis=1)
-        ##################################################
-
-        # No more data is loaded from the tRNA-seq contigs database.
-        trnaseq_contigs_db.disconnect()
-
-        # Dereplicate duplicate rows representing hits between the same seed and genes with
-        # different sequences. This should only occur if the seed is a partial read of the tRNA, and
-        # the genes differ beyond the 5' end of the seed. However, confirm that the hits yielded the
-        # same anticodon wobble nucleotide, in case I'm missing something.
-        trna_gene_hits_df = trna_gene_hits_df.drop_duplicates()
-        if trna_gene_hits_df.groupby('seed_gene_callers_id').ngroups != trna_gene_hits_df.groupby(
-            ['seed_gene_callers_id', 'effective_wobble_nucleotide']).ngroups:
-            confusing_df = trna_gene_hits_df.groupby('seed_gene_callers_id').filter(
-                lambda seed_df: len(seed_df) > 1)
-            print(confusing_df.to_string())
-            raise ConfigError(
-                "A strange circumstance has occurred where a tRNA-seq seed linked to tRNA genes "
-                "with different sequences was found to have different effective wobble "
-                "nucleotides. The tabular entries for the seeds in question were printed above "
-                "this error message.")
 
         # Load the numbers of reads assigned to seeds in each sample from the tabular file. Reads
         # that fit multiple seeds are divided among them, so the numbers can have a decimal. Their
@@ -2840,7 +2813,10 @@ class Affinitizer:
                 'seed_gene_callers_id')['genome_name'].transform('nunique')
             unambiguous_hits_df = trna_gene_hits_df[n_input_genomes_per_seed == 1]
             ambiguous_hits_df = trna_gene_hits_df[n_input_genomes_per_seed > 1]
-            unambiguous_read_counts_df = unambiguous_hits_df[
+            # The reads of a seed linked to multiple isoacceptors of the genome are counted once.
+            unambiguous_read_counts_df = unambiguous_hits_df.drop_duplicates(
+                ['seed_gene_callers_id', 'trnaseq_sample_name'])
+            unambiguous_read_counts_df = unambiguous_read_counts_df[
                 ['genome_name', 'trnaseq_sample_name', 'assigned_read_count']].groupby(
                     ['genome_name', 'trnaseq_sample_name'], as_index=False).aggregate('sum')
             # Store the reads of unambiguous seeds in a nested dictionary: tRNA-seq sample -> genome
