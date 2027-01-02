@@ -42,6 +42,7 @@ def get_args():
     parser.add_argument(*anvio.A('log-file'), **anvio.K('log-file'))
     parser.add_argument(*anvio.A('trna-hits-file'), **anvio.K('trna-hits-file'))
     parser.add_argument(*anvio.A('trna-cutoff-score'), **anvio.K('trna-cutoff-score'))
+    parser.add_argument(*anvio.A('trna-model'), **anvio.K('trna-model'))
     parser.add_argument(*anvio.A('just-do-it'), **anvio.K('just-do-it'))
 
     return parser.get_args(parser)
