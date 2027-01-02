@@ -9146,7 +9146,7 @@ class ResultPlotter(object):
         if not self.mod_txt_path:
             raise ConfigError("Please provide the path to a tRNA modifications table using `--modifications-txt` or `-m`.")
 
-        self.format_param_dict = self.DEFAULT_FORMAT_PARAM_DICT
+        self.format_param_dict = self.DEFAULT_FORMAT_PARAM_DICT.copy()
 
 
     def go(self):
@@ -9205,7 +9205,7 @@ class ResultPlotter(object):
                         single_anticodon = single_field
                     elif format_command:
                         if single_field == 'reset':
-                            self.format_param_dict = DEFAULT_FORMAT_PARAM_DICT
+                            self.format_param_dict = DEFAULT_FORMAT_PARAM_DICT.copy()
                         else:
                             warning("A format option must have a value of 'reset' or be similar to 'nt_key_y, 1.1'", "INVALID FIELD")
                     else:
@@ -9216,7 +9216,11 @@ class ResultPlotter(object):
                         format_param = split_field[0].strip()
                         if format_param not in DEFAULT_FORMAT_PARAM_DICT:
                             warning(f"{format_param} is not recognized. Type f for format options.", "INVALID FIELD")
-                        self.format_param_dict[format_param] = float(split_field[1].strip())
+                            continue
+                        try:
+                            self.format_param_dict[format_param] = float(split_field[1].strip())
+                        except ValueError:
+                            warning(f"The value of {format_param} must be a number.", "INVALID FIELD")
                         continue
 
                     if split_field[0].strip() == 'outdir':
@@ -9227,9 +9231,9 @@ class ResultPlotter(object):
                                 break
                         else:
                             try:
-                                os.mkdir(out_dir)
-                            except FileNotFoundError:
-                                warning(f"{out_dir}", "INVALID DIRECTORY PATH")
+                                os.makedirs(out_dir)
+                            except OSError as e:
+                                warning(f"The directory '{out_dir}' cannot be created: {e.strerror}.", "INVALID DIRECTORY PATH")
                                 break
                         continue
 
@@ -9243,7 +9247,7 @@ class ResultPlotter(object):
                         break
                     taxon_filter = split_field[1].strip()
                 else:
-                    warning(f"A field with {len(split_field)} commas was given: '{field}'.", "INVALID FIELD")
+                    warning(f"A field with {len(split_field) - 1} commas was given: '{field}'.", "INVALID FIELD")
                     break
             else:
                 if format_command:
@@ -9272,15 +9276,15 @@ class ResultPlotter(object):
                 nonspec_df = self.nonspec_df if self.nonspec_txt_path else None
 
                 if single_anticodon:
-                    spec_df = spec_df[(spec_df['anticodon'] == single_anticodon).squeeze()]
+                    spec_df = spec_df[(spec_df['anticodon'] == single_anticodon)]
                     mod_df = mod_df[(mod_df['anticodon'] == single_anticodon)]
-                    nonspec_df = nonspec_df[(nonspec_df['anticodon'] == single_anticodon).squeeze()] if self.nonspec_txt_path else None
+                    nonspec_df = nonspec_df[(nonspec_df['anticodon'] == single_anticodon)] if self.nonspec_txt_path else None
 
                 if taxon_rank_filter:
                     # Subset the data to the taxon of interest.
-                    spec_df = spec_df[(spec_df[taxon_rank_filter] == taxon_filter).squeeze()]
+                    spec_df = spec_df[(spec_df[taxon_rank_filter] == taxon_filter)]
                     mod_df = mod_df[(mod_df[taxon_rank_filter] == taxon_filter)]
-                    nonspec_df = nonspec_df[(nonspec_df[taxon_rank_filter] == taxon_filter).squeeze()] if self.nonspec_txt_path else None
+                    nonspec_df = nonspec_df[(nonspec_df[taxon_rank_filter] == taxon_filter)] if self.nonspec_txt_path else None
 
                 if single_anticodon:
                     if taxon_filter:
@@ -9314,9 +9318,9 @@ class ResultPlotter(object):
                 else: # (potentially) multiple anticodons
                     if single_aa:
                         for anticodon in AA_ANTICODON_DICT[single_aa]:
-                            anticodon_spec_df = spec_df[(spec_df['anticodon'] == anticodon).squeeze()]
+                            anticodon_spec_df = spec_df[(spec_df['anticodon'] == anticodon)]
                             anticodon_mod_df = mod_df[(mod_df['anticodon'] == anticodon)]
-                            anticodon_nonspec_df = nonspec_df[(nonspec_df['anticodon'] == anticodon).squeeze()] if self.nonspec_txt_path else None
+                            anticodon_nonspec_df = nonspec_df[(nonspec_df['anticodon'] == anticodon)] if self.nonspec_txt_path else None
                             if taxon_filter:
                                 if loop_ranks: # (potentially) multiple taxa at ranks below the taxon filter
                                     for rank in loop_ranks:
@@ -9348,9 +9352,9 @@ class ResultPlotter(object):
                     else: # all anticodons
                         for aa, anticodons in AA_ANTICODON_DICT.items():
                             for anticodon in anticodons:
-                                anticodon_spec_df = spec_df[(spec_df['anticodon'] == anticodon).squeeze()]
+                                anticodon_spec_df = spec_df[(spec_df['anticodon'] == anticodon)]
                                 anticodon_mod_df = mod_df[(mod_df['anticodon'] == anticodon)]
-                                anticodon_nonspec_df = nonspec_df[(nonspec_df['anticodon'] == anticodon).squeeze()] if self.nonspec_txt_path else None
+                                anticodon_nonspec_df = nonspec_df[(nonspec_df['anticodon'] == anticodon)] if self.nonspec_txt_path else None
                                 if taxon_filter:
                                     if loop_ranks: # (potentially) multiple taxa at ranks below the taxon filter
                                         for rank in loop_ranks:
@@ -9433,8 +9437,8 @@ class ResultPlotter(object):
 
         # Each seed in a seeds coverage table has rows for all samples in the same order. Get sample
         # names from the first seed in the table.
-        self.num_samples = len(set(spec_df['sample_name'].squeeze()))
-        self.sample_names = spec_df['sample_name'].squeeze().iloc[: self.num_samples].tolist()
+        self.num_samples = len(set(spec_df['sample_name']))
+        self.sample_names = spec_df['sample_name'].iloc[: self.num_samples].tolist()
 
         dtype_dict = {rank: str for rank in self.RANKS}
         dtype_dict['ordinal_position'] = pd.Int16Dtype()
@@ -9479,9 +9483,9 @@ class ResultPlotter(object):
         info_single("The available parameters, such as tick label size, may need to be tuned to make everything fit.", cut_after=120, mc='magenta', level=2)
         info_single("A format command affects all subsequent plots.", mc='magenta', level=2)
         info_single("A format command starts with f;", mc='magenta', level=2)
-        info_single("Example: f; sample_rel_abund_size, 2; group_id_y, 1.1; seed_count_y, 1.1", mc='magenta', cut_after=120, level=2)
+        info_single("Example: f; sample_rel_abund_font_size, 2; group_id_y, 1.1; seed_count_y, 1.1", mc='magenta', cut_after=120, level=2)
         info_single("A format command should not include a command to make a plot.", mc='magenta', level=2)
-        info_single("Invalid: f; sample_rel_abund_size, 2; class", mc='red', level=2)
+        info_single("Invalid: f; sample_rel_abund_font_size, 2; class", mc='red', level=2)
         info_single("Reset format options to their default values: f; reset", mc='magenta', level=2, nl_after=1)
 
         info_single("Type f for format options.")
@@ -9584,7 +9588,9 @@ class ResultPlotter(object):
             # Plot a line showing the total specific coverage of all seeds under consideration.
             cov_ax.plot(cov_x_values, spec_cov_array.sum(axis=0), linewidth=0.15, color='purple')
 
-            cov_ax.set_ylim(0)
+            # Leave space above the highest coverage, or else a line that is nearly flat looks like
+            # the upper edge of the subplot.
+            cov_ax.set_ylim(0, 1.05 * cov_ax.dataLim.ymax)
             cov_ax.yaxis.set_tick_params(labelsize=format_param_dict['cov_tick_font_size'], length=2, pad=0)
             if ax_count == 0 and ax_count == len(cov_axs) - 1:
                 cov_ax.yaxis.set_major_locator(MaxNLocator(nbins=3, steps=[5], integer=True, min_n_ticks=2))
@@ -9681,5 +9687,11 @@ class ResultPlotter(object):
         filename = f"{aa}_{anticodon}_{rank}_{taxon}.png"
         out_path = os.path.join(out_dir, filename)
         overwritten = True if os.path.exists(out_path) else False
-        plt.savefig(out_path, dpi=600, bbox_inches='tight')
+        try:
+            plt.savefig(out_path, dpi=600, bbox_inches='tight')
+        except ValueError as e:
+            # Labels far from the subplots can make the image too large to be drawn.
+            self.run.warning(f"{out_path} was not written. {e} Check the format options of labels, or type "
+                             "f; reset to restore the default format.", "INVALID FORMAT")
+            return
         self.run.info_single(f"{out_path}{' overwritten' if overwritten else ''}", mc='green')
