@@ -9272,15 +9272,15 @@ class ResultPlotter(object):
                 nonspec_df = self.nonspec_df if self.nonspec_txt_path else None
 
                 if single_anticodon:
-                    spec_df = spec_df[(spec_df['anticodon'] == single_anticodon).squeeze()]
+                    spec_df = spec_df[(spec_df['anticodon'] == single_anticodon)]
                     mod_df = mod_df[(mod_df['anticodon'] == single_anticodon)]
-                    nonspec_df = nonspec_df[(nonspec_df['anticodon'] == single_anticodon).squeeze()] if self.nonspec_txt_path else None
+                    nonspec_df = nonspec_df[(nonspec_df['anticodon'] == single_anticodon)] if self.nonspec_txt_path else None
 
                 if taxon_rank_filter:
                     # Subset the data to the taxon of interest.
-                    spec_df = spec_df[(spec_df[taxon_rank_filter] == taxon_filter).squeeze()]
+                    spec_df = spec_df[(spec_df[taxon_rank_filter] == taxon_filter)]
                     mod_df = mod_df[(mod_df[taxon_rank_filter] == taxon_filter)]
-                    nonspec_df = nonspec_df[(nonspec_df[taxon_rank_filter] == taxon_filter).squeeze()] if self.nonspec_txt_path else None
+                    nonspec_df = nonspec_df[(nonspec_df[taxon_rank_filter] == taxon_filter)] if self.nonspec_txt_path else None
 
                 if single_anticodon:
                     if taxon_filter:
@@ -9314,9 +9314,9 @@ class ResultPlotter(object):
                 else: # (potentially) multiple anticodons
                     if single_aa:
                         for anticodon in AA_ANTICODON_DICT[single_aa]:
-                            anticodon_spec_df = spec_df[(spec_df['anticodon'] == anticodon).squeeze()]
+                            anticodon_spec_df = spec_df[(spec_df['anticodon'] == anticodon)]
                             anticodon_mod_df = mod_df[(mod_df['anticodon'] == anticodon)]
-                            anticodon_nonspec_df = nonspec_df[(nonspec_df['anticodon'] == anticodon).squeeze()] if self.nonspec_txt_path else None
+                            anticodon_nonspec_df = nonspec_df[(nonspec_df['anticodon'] == anticodon)] if self.nonspec_txt_path else None
                             if taxon_filter:
                                 if loop_ranks: # (potentially) multiple taxa at ranks below the taxon filter
                                     for rank in loop_ranks:
@@ -9348,9 +9348,9 @@ class ResultPlotter(object):
                     else: # all anticodons
                         for aa, anticodons in AA_ANTICODON_DICT.items():
                             for anticodon in anticodons:
-                                anticodon_spec_df = spec_df[(spec_df['anticodon'] == anticodon).squeeze()]
+                                anticodon_spec_df = spec_df[(spec_df['anticodon'] == anticodon)]
                                 anticodon_mod_df = mod_df[(mod_df['anticodon'] == anticodon)]
-                                anticodon_nonspec_df = nonspec_df[(nonspec_df['anticodon'] == anticodon).squeeze()] if self.nonspec_txt_path else None
+                                anticodon_nonspec_df = nonspec_df[(nonspec_df['anticodon'] == anticodon)] if self.nonspec_txt_path else None
                                 if taxon_filter:
                                     if loop_ranks: # (potentially) multiple taxa at ranks below the taxon filter
                                         for rank in loop_ranks:
@@ -9433,8 +9433,8 @@ class ResultPlotter(object):
 
         # Each seed in a seeds coverage table has rows for all samples in the same order. Get sample
         # names from the first seed in the table.
-        self.num_samples = len(set(spec_df['sample_name'].squeeze()))
-        self.sample_names = spec_df['sample_name'].squeeze().iloc[: self.num_samples].tolist()
+        self.num_samples = len(set(spec_df['sample_name']))
+        self.sample_names = spec_df['sample_name'].iloc[: self.num_samples].tolist()
 
         dtype_dict = {rank: str for rank in self.RANKS}
         dtype_dict['ordinal_position'] = pd.Int16Dtype()
