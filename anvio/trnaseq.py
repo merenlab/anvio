@@ -9588,7 +9588,9 @@ class ResultPlotter(object):
             # Plot a line showing the total specific coverage of all seeds under consideration.
             cov_ax.plot(cov_x_values, spec_cov_array.sum(axis=0), linewidth=0.15, color='purple')
 
-            cov_ax.set_ylim(0)
+            # Leave space above the highest coverage, or else a line that is nearly flat looks like
+            # the upper edge of the subplot.
+            cov_ax.set_ylim(0, 1.05 * cov_ax.dataLim.ymax)
             cov_ax.yaxis.set_tick_params(labelsize=format_param_dict['cov_tick_font_size'], length=2, pad=0)
             if ax_count == 0 and ax_count == len(cov_axs) - 1:
                 cov_ax.yaxis.set_major_locator(MaxNLocator(nbins=3, steps=[5], integer=True, min_n_ticks=2))
