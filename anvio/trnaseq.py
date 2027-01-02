@@ -9685,5 +9685,11 @@ class ResultPlotter(object):
         filename = f"{aa}_{anticodon}_{rank}_{taxon}.png"
         out_path = os.path.join(out_dir, filename)
         overwritten = True if os.path.exists(out_path) else False
-        plt.savefig(out_path, dpi=600, bbox_inches='tight')
+        try:
+            plt.savefig(out_path, dpi=600, bbox_inches='tight')
+        except ValueError as e:
+            # Labels far from the subplots can make the image too large to be drawn.
+            self.run.warning(f"{out_path} was not written. {e} Check the format options of labels, or type "
+                             "f; reset to restore the default format.", "INVALID FORMAT")
+            return
         self.run.info_single(f"{out_path}{' overwritten' if overwritten else ''}", mc='green')
